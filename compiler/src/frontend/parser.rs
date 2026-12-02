@@ -775,6 +775,8 @@ impl<'a> Parser<'a> {
         loop {
             if self.eat(TokenKind::Where) {
                 clauses.push(ForClause::Where(self.parse_expression()?));
+            } else if self.eat(TokenKind::While) {
+                clauses.push(ForClause::While(self.parse_expression()?));
             } else if self.eat(TokenKind::With) {
                 // A name not followed by another name has no type.
                 let untyped = self.at(TokenKind::Ident) && !self.nth_is(1, TokenKind::Ident);

@@ -1511,3 +1511,97 @@ fn tiny_with_counters() {
         }
     }
 }
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn for_while_runs() {
+    for (array, body, expected) in [
+        // Stops at the first element that fails; its body does not run.
+        ("[3,8,0,5,9,9]", "for x in a while x != 0 { s += x; }", 11),
+        // Never fails, or fails on the first element.
+        ("[3,8,1,5,0,0]", "for x in a while x != 0 { s += x; }", 17),
+        ("[0,8,1,5,9,9]", "for x in a while x != 0 { s += x; }", 0),
+        // A `where` skips, a `while` stops: 2, 4, then 8 stops (9 is only skipped).
+        (
+            "[2,3,4,9,8,6]",
+            "for x in a where x % 2 == 0 while x < 8 { s += x; }",
+            6,
+        ),
+        // Clauses after the `while` see only elements that passed it.
+        (
+            "[1,5,2,7,0,9]",
+            "for x in a while x != 0 where x > 2 { s += x; }",
+            12,
+        ),
+        // A `while` on a counter: the first three elements.
+        (
+            "[1,2,3,4,5,6]",
+            "for x in a with i while i < 3 { s += x; }",
+            6,
+        ),
+        // A counter after the `while` counts the elements that passed it.
+        (
+            "[4,4,4,0,4,4]",
+            "for x in a while x != 0 with k { s = k as u8 + 1; }",
+            3,
+        ),
+        // Two `while`s: the first one to fail stops the loop.
+        (
+            "[1,2,3,4,5,6]",
+            "for x in a while x < 5 with i while i < 2 { s += x; }",
+            3,
+        ),
+        (
+            "[1,2,3,4,5,6]",
+            "for x in a while x < 3 with i while i < 4 { s += x; }",
+            3,
+        ),
+        // `continue` and `break` in the body still work.
+        (
+            "[1,2,3,4,5,6]",
+            "for x in a while x < 6 { continue if x == 2; break if x == 4; s += x; }",
+            4,
+        ),
+        // A `while` stops only its own loop.
+        (
+            "[1,2,3,4,5,6]",
+            "for x in a { for u8 i in 0 to 9 while i < x { s += 1; } }",
+            21,
+        ),
+    ] {
+        let body = format!("let [6]u8 a = {array}; let u8 s = 0; {body} return s;");
+        assert_eq!(main_exit(&body), expected, "{body}");
+    }
+    // Over ranges, both directions.
+    for (body, expected) in [
+        (
+            "let u8 s = 0; for u16 i in 0 to 1000 while i * i < 50 { s += 1; } return s;",
+            8,
+        ),
+        (
+            "let u8 s = 0; for u8 i in 255 to 0 while i > 250 { s += 1; } return s;",
+            5,
+        ),
+        (
+            "let u8 s = 0; for u8 i in 0 until 100 by 7 while i < 30 { s += 1; } return s;",
+            5,
+        ),
+    ] {
+        assert_eq!(main_exit(body), expected, "{body}");
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn for_clauses_evaluate_left_to_right() {
+    // Each clause appends a digit to a log. An element that a `while` stops
+    // evaluates no clause after it, and a skipped one none after its `where`.
+    let items = "fn note(*u32 log, u32 digit, bool result) -> bool {
+                     *log = *log * 10 + digit;
+                     return result;
+                 }";
+    let body = "let [3]u8 a = [1, 2, 3]; let u32 log = 0;
+                for x in a where note(@log, 1, x != 2) while note(@log, 2, x != 3) where note(@log, 3, true) { }
+                return 0 if log == 123112 else 1;";
+    assert_eq!(main_exit_with(items, body), 0);
+}

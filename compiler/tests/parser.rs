@@ -1980,3 +1980,29 @@ fn for_header_accepts_conditional_expressions() {
     // An `if` without `else` is not a header.
     assert!(parse_fails("fn f() { for x in xs if c { } }"));
 }
+
+#[test]
+fn for_while_clause() {
+    let header = for_header(
+        "fn f() { for x in xs with i while x != 0 where x > 1 while i < 9 if c else 3 { } }",
+    );
+    assert_eq!(header.clauses.len(), 4);
+    assert!(matches!(&header.clauses[0], ForClause::With { .. }));
+    assert!(
+        matches!(&header.clauses[1], ForClause::While(e) if matches!(e.kind, ExprKind::BinOp { op: BinOp::NotEq, .. }))
+    );
+    assert!(matches!(&header.clauses[2], ForClause::Where(_)));
+    assert!(
+        matches!(&header.clauses[3], ForClause::While(e) if matches!(e.kind, ExprKind::IfElse { .. }))
+    );
+    // After a range and its step.
+    let header = for_header("fn f() { for u8 i in 0 to 9 by 3 while i < 7 { } }");
+    assert!(matches!(&header.iterable, ForIterable::Range(_)));
+    assert!(matches!(&header.clauses[..], [ForClause::While(_)]));
+    // `until` cannot be a clause: after a value it is a range.
+    assert!(matches!(
+        &for_header("fn f() { for x in a until b { } }").iterable,
+        ForIterable::Range(_)
+    ));
+    assert!(parse_fails("fn f() { for x in xs while { } }"));
+}

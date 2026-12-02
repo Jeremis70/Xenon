@@ -750,3 +750,17 @@ fn with_counter_over_array_is_zero_cost() {
     );
     assert_eq!(function_body(&ir, "a"), function_body(&ir, "b"), "{ir}");
 }
+
+/// A `while` clause costs what a hand-written `break` does.
+#[test]
+fn for_while_is_zero_cost() {
+    let ir = optimized_ir(
+        "fn a(&[64]u32 v) -> u32 { let u32 s = 0; for x in v while x != 0 { s += x; } return s; }\n\
+         fn b(&[64]u32 v) -> u32 {\n\
+             let u32 s = 0; let usize i = 0;\n\
+             while i < 64 { let u32 x = v[i]; break if x == 0; s += x; i += 1; }\n\
+             return s;\n\
+         }\n",
+    );
+    assert_eq!(function_body(&ir, "a"), function_body(&ir, "b"), "{ir}");
+}
