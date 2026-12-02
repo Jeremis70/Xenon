@@ -262,6 +262,9 @@ pub enum ForClause {
     },
     /// `where condition`: skips the elements the condition rejects.
     Where(Expr),
+    /// `while condition`: ends the loop at the first element the condition
+    /// rejects.
+    While(Expr),
 }
 
 impl PartialEq for ForClause {
@@ -271,6 +274,7 @@ impl PartialEq for ForClause {
                 a == b && x == y
             }
             (ForClause::Where(a), ForClause::Where(b)) => a == b,
+            (ForClause::While(a), ForClause::While(b)) => a == b,
             _ => false,
         }
     }

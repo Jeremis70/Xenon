@@ -341,7 +341,7 @@ impl FnCtxt<'_, '_> {
         });
     }
 
-    /// Checks the `with` and `where` clauses of `header`, in order.
+    /// Checks the `with`, `where` and `while` clauses of `header`, in order.
     ///
     /// `stmts` is the body of the loop, where the loop variable is already
     /// declared; `before` receives what must run once, before the loop.
@@ -351,9 +351,11 @@ impl FnCtxt<'_, '_> {
     ///   one: `let name = counter as T; counter += 1;`.
     /// - `where condition` skips the element when the condition is false:
     ///   `if condition { } else { continue; }`.
+    /// - `while condition` ends the loop when the condition is false:
+    ///   `if condition { } else { break; }`.
     ///
-    /// A clause only sees the names declared before it, and a skipped
-    /// element never reaches the counters after the `where`.
+    /// A clause only sees the names declared before it, and an element
+    /// that a `where` skips or a `while` stops reaches no clause after it.
     fn check_clauses(
         &mut self,
         header: &ast::ForHeader,
@@ -394,25 +396,12 @@ impl FnCtxt<'_, '_> {
                     stmts.push(self.advance(counter, &BigInt::from(1), false, span));
                 }
                 ast::ForClause::Where(condition) => {
-                    let span = condition.span;
-                    let skip = Stmt {
-                        kind: StmtKind::Continue,
-                        span,
-                    };
-                    stmts.push(Stmt {
-                        kind: StmtKind::If {
-                            condition: self.check_condition(condition)?,
-                            then_block: Block {
-                                stmts: Vec::new(),
-                                span,
-                            },
-                            else_block: Some(Block {
-                                stmts: vec![skip],
-                                span,
-                            }),
-                        },
-                        span,
-                    });
+                    let condition = self.check_condition(condition)?;
+                    stmts.push(unless(condition, StmtKind::Continue));
+                }
+                ast::ForClause::While(condition) => {
+                    let condition = self.check_condition(condition)?;
+                    stmts.push(unless(condition, StmtKind::Break(None)));
                 }
             }
         }
@@ -666,6 +655,26 @@ pub(super) fn range_direction(range: &ast::RangeExpr) -> SemanticResult<Directio
         descending,
         magnitude: BigInt::from(1),
     })
+}
+
+/// `if condition { } else { leave; }`, where `leave` is `continue` or
+/// `break`.
+fn unless(condition: Expr, leave: StmtKind) -> Stmt {
+    let span = condition.span;
+    Stmt {
+        kind: StmtKind::If {
+            condition,
+            then_block: Block {
+                stmts: Vec::new(),
+                span,
+            },
+            else_block: Some(Block {
+                stmts: vec![Stmt { kind: leave, span }],
+                span,
+            }),
+        },
+        span,
+    }
 }
 
 /// `if condition { break; }`

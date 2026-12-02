@@ -40,9 +40,9 @@ loop.
 `break` and `continue` work as in `while`; `continue` moves on to the next
 element. The loop variable cannot be assigned.
 
-### `with` and `where`
+### `with`, `where` and `while`
 
-Any number of `with` and `where` clauses may follow, in any order.
+Any number of `with`, `where` and `while` clauses may follow, in any order.
 
 ```xe
 for number in numbers with index where number.is_prime() with nth {
@@ -56,9 +56,40 @@ for number in numbers with index where number.is_prime() with nth {
   elements that passed. The counter is a `usize` unless a type is written
   (`with u8 i`). Counting more elements than its type holds panics.
 - `where condition` skips the element when the condition is false.
+- `while condition` ends the loop at the first element for which the
+  condition is false. That element's body does not run.
+
+```xe
+for x in readings with i while x != 0 where x > 0 with k {
+    // stops at the first 0 and skips the negative readings before it;
+    // `i` is the position of `x`, `k` counts the positive readings so far
+}
+```
 
 A clause sees the loop variable and the `with` names before it, not those
 after. Counters cannot be assigned.
+
+There is no `until` clause, because `for x in a until b` is a range. Write
+`while not condition` instead.
+
+### Order of evaluation
+
+For each element:
+
+1. Look at the element without taking it from what is being walked.
+2. Evaluate the clauses from left to right.
+3. Take the element right after the last `while`, or before the first
+   clause when there is no `while`. Later clauses and the body see the
+   element taken.
+4. A `where` that fails moves on to the next element, taking this one
+   first if it has not been taken yet.
+5. A `while` that fails ends the loop and leaves the element where it is.
+
+An element that a `where` skips or a `while` stops reaches no clause after
+it. Ranges and arrays start over in every loop, so for them taking an
+element only matters to the order above. The rule exists for iterators
+that outlive a loop, which are planned: an element a `while` stops will
+still be there for the next loop over the same iterator.
 
 ## `repeat`
 

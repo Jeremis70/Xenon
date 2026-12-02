@@ -1892,3 +1892,27 @@ fn with_counters_count_one_past_their_type() {
         );
     }
 }
+
+#[test]
+fn for_while_rules() {
+    assert!(check("fn f([4]u8 a) { for x in a while x != 0 { } }").is_ok());
+    assert!(
+        check("fn f([4]u8 a) { for x in a with i while i < 2 with k { let usize j = k; } }")
+            .is_ok()
+    );
+    assert!(check("fn f([0]u8 a) { for x in a while x > 0 { } }").is_ok());
+    assert!(matches!(
+        error("fn f([4]u8 a) { for x in a while x { } }"),
+        SemanticError::ConditionNotBool { .. }
+    ));
+    // A `while` sees the names before it, not those after.
+    assert!(matches!(
+        error("fn f([4]u8 a) { for x in a while k < 2 with k { } }"),
+        SemanticError::UndefinedVariable { .. }
+    ));
+    // The loop it stops is the `for`, whatever surrounds it.
+    assert!(
+        check("fn f() -> u8 { loop { for u8 i in 0 to 9 while i < 3 { } break 1; } return 0; }")
+            .is_ok()
+    );
+}

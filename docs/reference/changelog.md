@@ -16,6 +16,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   it counts up and a start past the end is empty.
 - `with` and `where` clauses on `for`: `with name` counts the elements that
   reach it, `where condition` skips those it rejects.
+- `while` clauses on `for`: `while condition` ends the loop at the first
+  element it rejects. Clauses are evaluated left to right.
 - `repeat count { }` runs a body a number of times.
 - `in`, `to`, `by`, `with`, `where` and `repeat` are now keywords.
 - Tuples: tuple types `(T1, T2)`, the unit type `()`, one-element tuples
