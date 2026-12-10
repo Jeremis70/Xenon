@@ -334,7 +334,8 @@ impl Guards<'_> {
     /// ```
     ///
     /// The base is not squared after the last bit, so a square that is not
-    /// needed never reports an overflow.
+    /// needed never reports an overflow. Types that cannot hold `1` take
+    /// [`Self::expand_narrow_pow`] instead.
     fn expand_pow(
         &mut self,
         base: Operand,
@@ -342,14 +343,6 @@ impl Guards<'_> {
     ) -> Result<Operand, RuntimeCheckError> {
         let ty = typing::operand_ty(&base, &*self.body, self.structs)?.clone();
         let exponent_ty = typing::operand_ty(&exponent, &*self.body, self.structs)?.clone();
-
-        // `i0` and `u0` hold only `0`: `0 ** 0` is `1`, out of range.
-        if ty.is_zero_sized(self.structs) {
-            let zero = Operand::constant(Constant::int(0, exponent_ty.clone()));
-            let is_zero = self.temp(Type::Bool, Rvalue::binary(BinOp::Eq, exponent, zero));
-            self.trap_if(is_zero, AssertKind::Overflow(BinOp::Pow));
-            return Ok(Operand::constant(Constant::int(0, ty)));
-        }
 
         // `e >> 1` needs a width of at least 2 bits; widen narrow exponents.
         let width = self
@@ -367,14 +360,23 @@ impl Guards<'_> {
             Rvalue::Cast(CastKind::IntToInt, exponent, e_ty.clone())
         };
 
-        let acc = self.local(
-            ty.clone(),
-            Rvalue::Use(Operand::constant(Constant::int(1, ty.clone()))),
-        );
         let b = self.local(ty.clone(), Rvalue::Use(base));
         let e = self.local(e_ty.clone(), exponent);
         let copy = |local: Local| Operand::Copy(local.into());
         let int = |value: i32| Operand::constant(Constant::int(value, e_ty.clone()));
+
+        let (min, max) = self
+            .target
+            .int_bounds(&ty)
+            .ok_or_else(|| RuntimeCheckError::MissingIntegerBounds(ty.clone()))?;
+        if max < BigInt::from(1) {
+            return Ok(self.expand_narrow_pow(&ty, min, b, e, &e_ty));
+        }
+
+        let acc = self.local(
+            ty.clone(),
+            Rvalue::Use(Operand::constant(Constant::int(1, ty.clone()))),
+        );
 
         let step = self.new_block();
         let multiply = self.new_block();
@@ -407,6 +409,55 @@ impl Guards<'_> {
 
         self.block = done;
         Ok(copy(acc))
+    }
+
+    /// `b ** e` for `i1`, `i0`, and `u0`, which cannot hold `1`: the base is
+    /// `0` or `-1`, so the result is `b` for an odd exponent and `b * b`
+    /// for a non-zero even one. `b ** 0` is `1`, which overflows: it traps
+    /// in checked mode and wraps to the type's minimum otherwise.
+    fn expand_narrow_pow(
+        &mut self,
+        ty: &Type,
+        min: BigInt,
+        b: Local,
+        e: Local,
+        e_ty: &Type,
+    ) -> Operand {
+        let copy = |local: Local| Operand::Copy(local.into());
+        let int = |value: i32| Operand::constant(Constant::int(value, e_ty.clone()));
+        let result = self.body.new_temp(ty.clone(), self.source_info.span);
+        let done = self.new_block();
+
+        let is_zero = self.temp(Type::Bool, Rvalue::binary(BinOp::Eq, copy(e), int(0)));
+        if self.policy.overflow == OverflowMode::Checked {
+            self.trap_if(is_zero, AssertKind::Overflow(BinOp::Pow));
+        } else {
+            let zero = self.new_block();
+            let nonzero = self.new_block();
+            self.switch(is_zero, zero, nonzero);
+            self.block = zero;
+            let wrapped_one = Operand::constant(Constant::int(min, ty.clone()));
+            self.assign(result, Rvalue::Use(wrapped_one));
+            self.goto(done);
+            self.block = nonzero;
+        }
+
+        let odd_block = self.new_block();
+        let even_block = self.new_block();
+        let bit = self.temp(e_ty.clone(), Rvalue::binary(BinOp::BitAnd, copy(e), int(1)));
+        let odd = self.temp(Type::Bool, Rvalue::binary(BinOp::Ne, bit, int(0)));
+        self.switch(odd, odd_block, even_block);
+
+        self.block = odd_block;
+        self.assign(result, Rvalue::Use(copy(b)));
+        self.goto(done);
+
+        self.block = even_block;
+        self.checked_mul(result, copy(b), copy(b));
+        self.goto(done);
+
+        self.block = done;
+        copy(result)
     }
 
     /// `dest = lhs * rhs`, trapping as a power overflow in checked mode.

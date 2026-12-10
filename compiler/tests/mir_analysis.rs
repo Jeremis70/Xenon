@@ -777,3 +777,29 @@ fn zero_sized_power_normalizes() {
     let dump = mir_program_to_string(&program);
     assert!(!dump.contains("Pow("), "{dump}");
 }
+
+/// `i1` cannot hold `1`, the usual starting value of a power.
+#[test]
+fn narrow_powers_normalize_in_both_modes() {
+    for src in [
+        "fn f(i1 b, u32 e)->i1 { return b ** e; }",
+        "fn f(u0 b, u32 e)->u0 { return b ** e; }",
+        "fn f(i0 b, u1 e)->i0 { return b ** e; }",
+    ] {
+        for policy in [checked_overflow(), wrapping()] {
+            let mut program = checked(src);
+            normalize_runtime_checks(&mut program, &TARGET, policy)
+                .unwrap_or_else(|error| panic!("{src}: {error}"));
+        }
+    }
+}
+
+/// In wrapping mode, `0 ** 0` in `u0` is `1` truncated to `0`, not a trap.
+#[test]
+fn wrapping_zero_sized_power_does_not_trap() {
+    let mut program = checked("fn f(u0 b, u32 e)->u0 { return b ** e; }");
+    normalize_runtime_checks(&mut program, &TARGET, wrapping())
+        .expect("runtime normalization should work");
+    let dump = mir_program_to_string(&program);
+    assert!(!dump.contains("assert("), "{dump}");
+}

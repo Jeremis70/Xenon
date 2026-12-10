@@ -17,7 +17,7 @@
 //! An operation that traps whatever its unknown operand holds, such as a
 //! division by a known `0`, is still reported as a trap.
 
-use num_bigint::{BigInt, Sign};
+use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{One, Zero};
 
 use crate::middle::target::TargetSpec;
@@ -370,23 +370,7 @@ fn eval_binary(
         // Signed values shift arithmetically; unsigned values are never
         // negative, so the same rounding applies to both.
         BinOp::Shr => int_value(Some(a >> usize::try_from(&b).unwrap_or(0)), ty),
-        // `x ** 0 == 1`, including `0 ** 0`.
-        BinOp::Pow if b.is_zero() => checked(BigInt::one(), ty, target, AssertKind::Overflow(op)),
-        // `0`, `1`, and `-1` stay in range whatever the exponent.
-        BinOp::Pow if a.is_zero() || a.is_one() => int_value(Some(a), ty),
-        BinOp::Pow if a == -BigInt::one() => {
-            int_value(Some(if b.bit(0) { a } else { BigInt::one() }), ty)
-        }
-        // Any other base gives at least `2^b`, out of range once `b`
-        // reaches the width; checking first keeps the computation small.
-        BinOp::Pow => match target.int_width(ty) {
-            Some(width) if b < BigInt::from(width) => {
-                let exponent = u32::try_from(&b).unwrap_or(u32::MAX);
-                checked(a.pow(exponent), ty, target, AssertKind::Overflow(op))
-            }
-            Some(_) => EvalResult::Trap(AssertKind::Overflow(op)),
-            None => EvalResult::Unknown,
-        },
+        BinOp::Pow => checked_pow(&a, &b, ty, target),
         BinOp::Eq => compare(a == b),
         BinOp::Ne => compare(a != b),
         BinOp::Lt => compare(a < b),
@@ -423,6 +407,50 @@ fn checked(value: BigInt, ty: &Type, target: &TargetSpec, kind: AssertKind) -> E
         Some(_) => EvalResult::Trap(kind),
         None => EvalResult::Unknown,
     }
+}
+
+/// `base ** exponent` if it fits `ty`, else an overflow trap.
+///
+/// Squares by magnitude and stops as soon as a factor the result needs
+/// leaves the range: for `|base| >= 2` every such factor is at most the
+/// result's magnitude, so the result overflows too. That keeps each
+/// intermediate within twice the width of `ty`.
+fn checked_pow(base: &BigInt, exponent: &BigInt, ty: &Type, target: &TargetSpec) -> EvalResult {
+    let overflow = EvalResult::Trap(AssertKind::Overflow(BinOp::Pow));
+    let Some((min, max)) = target.int_bounds(ty) else {
+        return EvalResult::Unknown;
+    };
+    let limit = min.magnitude().max(max.magnitude()).clone();
+    let mut factor = base.magnitude().clone();
+    let mut magnitude = BigUint::one();
+    let mut remaining = exponent.magnitude().clone();
+    while !remaining.is_zero() {
+        if remaining.bit(0) {
+            magnitude *= &factor;
+            if magnitude > limit {
+                return overflow;
+            }
+        }
+        remaining >>= 1;
+        if !remaining.is_zero() {
+            factor = &factor * &factor;
+            if factor > limit {
+                return overflow;
+            }
+        }
+    }
+    let sign = if base.sign() == Sign::Minus && exponent.bit(0) {
+        Sign::Minus
+    } else {
+        Sign::Plus
+    };
+    // `1` itself does not fit `i1`, `i0`, or `u0`.
+    checked(
+        BigInt::from_biguint(sign, magnitude),
+        ty,
+        target,
+        AssertKind::Overflow(BinOp::Pow),
+    )
 }
 
 fn is_min(value: &BigInt, ty: &Type, target: &TargetSpec) -> bool {

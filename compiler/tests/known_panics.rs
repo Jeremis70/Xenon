@@ -517,3 +517,34 @@ fn constant_power_overflow_is_a_known_panic() {
         assert_eq!(known_panics(src), [], "{src}");
     }
 }
+
+/// `1` does not fit `i1`, `i0` or `u0`, so a result of `1` overflows.
+#[test]
+fn powers_of_one_overflow_types_that_cannot_hold_one() {
+    assert_eq!(
+        power(-1, 2, Type::Int(1)),
+        EvalResult::Trap(AssertKind::Overflow(BinOp::Pow))
+    );
+    assert_eq!(power(-1, 3, Type::Int(1)), value(-1, Type::Int(1)));
+    assert_eq!(power(0, 2, Type::Int(1)), value(0, Type::Int(1)));
+    for ty in [Type::Int(1), Type::Int(0), Type::UInt(0)] {
+        assert_eq!(
+            power(0, 0, ty.clone()),
+            EvalResult::Trap(AssertKind::Overflow(BinOp::Pow)),
+            "{ty}"
+        );
+    }
+}
+
+/// Evaluation stops once overflow is certain instead of computing the
+/// full power: this one would need a 128 GiB integer.
+#[test]
+fn huge_power_overflow_is_found_without_computing_it() {
+    let ty = Type::UInt(1 << 20);
+    let base = Operand::constant(Constant::int(BigInt::from(1) << ((1 << 20) - 1), ty));
+    let rvalue = Rvalue::binary(BinOp::Pow, base, int((1 << 20) - 1, Type::UInt(32)));
+    assert_eq!(
+        eval(rvalue),
+        EvalResult::Trap(AssertKind::Overflow(BinOp::Pow))
+    );
+}
