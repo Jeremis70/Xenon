@@ -11,11 +11,11 @@ use thiserror::Error;
 
 use crate::middle::cast;
 use crate::middle::mir::analysis::zero_sized::erase_zero_sized_computation;
-use crate::middle::mir::body::{BasicBlock, BasicBlockData, Body, MirPhase, SourceInfo};
+use crate::middle::mir::body::{BasicBlock, BasicBlockData, Body, Local, MirPhase, SourceInfo};
 use crate::middle::mir::program::MirProgram;
 use crate::middle::mir::syntax::{
-    AssertKind, BinOp, CastKind, Constant, Operand, Rvalue, Statement, StatementKind, Terminator,
-    TerminatorKind, UnOp,
+    AssertKind, BinOp, CastKind, Constant, Operand, Rvalue, Statement, StatementKind,
+    SwitchTargets, Terminator, TerminatorKind, UnOp,
 };
 use crate::middle::mir::typing::{self, TypingError};
 use crate::middle::mir::verify::{VerifyErrors, verify_program};
@@ -173,6 +173,11 @@ impl Guards<'_> {
     /// where a guard reads them too.
     fn guard_rvalue(&mut self, rvalue: &mut Rvalue) -> Result<(), RuntimeCheckError> {
         match rvalue {
+            Rvalue::BinaryOp(BinOp::Pow, operands) => {
+                let (base, exponent) = (**operands).clone();
+                *rvalue = Rvalue::Use(self.expand_pow(base, exponent)?);
+                Ok(())
+            }
             Rvalue::BinaryOp(op, operands) => {
                 let (lhs, rhs) = &mut **operands;
                 self.guard_binary(*op, lhs, rhs)
@@ -313,6 +318,149 @@ impl Guards<'_> {
         let too_large = self.temp(Type::Bool, Rvalue::binary(BinOp::Ge, amount, limit));
         self.trap_if(too_large, AssertKind::ShiftOutOfRange);
         Ok(())
+    }
+
+    /// Computes `base ** exponent` by squaring, with a guarded
+    /// multiplication per step, and returns the result.
+    ///
+    /// ```text
+    /// acc = 1; b = base; e = exponent
+    /// head:   if e == 0 goto done
+    /// step:   if e & 1 != 0 { acc = acc * b }
+    ///         e = e >> 1
+    ///         if e == 0 goto done
+    ///         b = b * b; goto step
+    /// done:
+    /// ```
+    ///
+    /// The base is not squared after the last bit, so a square that is not
+    /// needed never reports an overflow.
+    fn expand_pow(
+        &mut self,
+        base: Operand,
+        exponent: Operand,
+    ) -> Result<Operand, RuntimeCheckError> {
+        let ty = typing::operand_ty(&base, &*self.body, self.structs)?.clone();
+        let exponent_ty = typing::operand_ty(&exponent, &*self.body, self.structs)?.clone();
+
+        // `i0` and `u0` hold only `0`: `0 ** 0` is `1`, out of range.
+        if ty.is_zero_sized(self.structs) {
+            let zero = Operand::constant(Constant::int(0, exponent_ty.clone()));
+            let is_zero = self.temp(Type::Bool, Rvalue::binary(BinOp::Eq, exponent, zero));
+            self.trap_if(is_zero, AssertKind::Overflow(BinOp::Pow));
+            return Ok(Operand::constant(Constant::int(0, ty)));
+        }
+
+        // `e >> 1` needs a width of at least 2 bits; widen narrow exponents.
+        let width = self
+            .target
+            .int_width(&exponent_ty)
+            .ok_or_else(|| RuntimeCheckError::MissingIntegerWidth(exponent_ty.clone()))?;
+        let e_ty = if width < 8 {
+            Type::UInt(8)
+        } else {
+            exponent_ty.clone()
+        };
+        let exponent = if e_ty == exponent_ty {
+            Rvalue::Use(exponent)
+        } else {
+            Rvalue::Cast(CastKind::IntToInt, exponent, e_ty.clone())
+        };
+
+        let acc = self.local(
+            ty.clone(),
+            Rvalue::Use(Operand::constant(Constant::int(1, ty.clone()))),
+        );
+        let b = self.local(ty.clone(), Rvalue::Use(base));
+        let e = self.local(e_ty.clone(), exponent);
+        let copy = |local: Local| Operand::Copy(local.into());
+        let int = |value: i32| Operand::constant(Constant::int(value, e_ty.clone()));
+
+        let step = self.new_block();
+        let multiply = self.new_block();
+        let shift = self.new_block();
+        let square = self.new_block();
+        let done = self.new_block();
+
+        // head
+        let is_zero = self.temp(Type::Bool, Rvalue::binary(BinOp::Eq, copy(e), int(0)));
+        self.switch(is_zero, done, step);
+
+        // step
+        self.block = step;
+        let bit = self.temp(e_ty.clone(), Rvalue::binary(BinOp::BitAnd, copy(e), int(1)));
+        let odd = self.temp(Type::Bool, Rvalue::binary(BinOp::Ne, bit, int(0)));
+        self.switch(odd, multiply, shift);
+
+        self.block = multiply;
+        self.checked_mul(acc, copy(acc), copy(b));
+        self.goto(shift);
+
+        self.block = shift;
+        self.assign(e, Rvalue::binary(BinOp::Shr, copy(e), int(1)));
+        let is_zero = self.temp(Type::Bool, Rvalue::binary(BinOp::Eq, copy(e), int(0)));
+        self.switch(is_zero, done, square);
+
+        self.block = square;
+        self.checked_mul(b, copy(b), copy(b));
+        self.goto(step);
+
+        self.block = done;
+        Ok(copy(acc))
+    }
+
+    /// `dest = lhs * rhs`, trapping as a power overflow in checked mode.
+    fn checked_mul(&mut self, dest: Local, lhs: Operand, rhs: Operand) {
+        if self.policy.overflow == OverflowMode::Checked {
+            let overflows = self.temp(
+                Type::Bool,
+                Rvalue::overflows(BinOp::Mul, lhs.clone(), rhs.clone()),
+            );
+            self.trap_if(overflows, AssertKind::Overflow(BinOp::Pow));
+        }
+        self.assign(dest, Rvalue::binary(BinOp::Mul, lhs, rhs));
+    }
+
+    /// A fresh local of type `ty` initialized to `rvalue`.
+    fn local(&mut self, ty: Type, rvalue: Rvalue) -> Local {
+        let local = self.body.new_temp(ty, self.source_info.span);
+        self.assign(local, rvalue);
+        local
+    }
+
+    fn assign(&mut self, local: Local, rvalue: Rvalue) {
+        self.statements
+            .push(Statement::assign(self.source_info, local.into(), rvalue));
+    }
+
+    /// An empty block, filled in later.
+    fn new_block(&mut self) -> BasicBlock {
+        self.body.basic_blocks_mut().push(BasicBlockData {
+            statements: Vec::new(),
+            terminator: Terminator {
+                source_info: self.source_info,
+                kind: TerminatorKind::Unreachable,
+            },
+        })
+    }
+
+    fn goto(&mut self, target: BasicBlock) {
+        self.finish(Terminator {
+            source_info: self.source_info,
+            kind: TerminatorKind::Goto { target },
+        });
+    }
+
+    /// Ends the current block, going to `then` if `condition` holds and to
+    /// `else_` otherwise.
+    fn switch(&mut self, condition: Operand, then: BasicBlock, else_: BasicBlock) {
+        self.finish(Terminator {
+            source_info: self.source_info,
+            kind: TerminatorKind::SwitchInt {
+                discr: condition,
+                targets: SwitchTargets::bool(then, else_),
+            },
+        });
     }
 
     /// Evaluates `rvalue` into a fresh temporary of type `ty`.

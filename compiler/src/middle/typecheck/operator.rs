@@ -18,6 +18,8 @@ enum OpClass {
     Bitwise(BinOp),
     /// `<< >>`: integer value, integer amount of any type.
     Shift(BinOp),
+    /// `**`: integer base, unsigned integer exponent of any type.
+    Power,
     /// `== != < > <= >=`: see [`FnCtxt::comparison`].
     Comparison(BinOp),
     /// `&& || ^^`: two `bool`s.
@@ -36,6 +38,7 @@ fn classify(op: &AstOp) -> OpClass {
         AstOp::BitwiseXor => OpClass::Bitwise(BinOp::BitXor),
         AstOp::LShift => OpClass::Shift(BinOp::Shl),
         AstOp::RShift => OpClass::Shift(BinOp::Shr),
+        AstOp::Pow => OpClass::Power,
         AstOp::Eq => OpClass::Comparison(BinOp::Eq),
         AstOp::NotEq => OpClass::Comparison(BinOp::Ne),
         AstOp::Lt => OpClass::Comparison(BinOp::Lt),
@@ -69,6 +72,12 @@ impl FnCtxt<'_, '_> {
                 let rhs = self.check_shift_amount(rhs, &lhs.ty)?;
                 require_shift_operands(op, &lhs.ty, &rhs.ty, span)?;
                 Ok(binary(bin_op, lhs.ty.clone(), lhs, rhs, span))
+            }
+            OpClass::Power => {
+                let lhs = self.check_expr(lhs, expected)?;
+                let rhs = self.check_exponent(rhs)?;
+                require_power_operands(&lhs.ty, &rhs.ty, span)?;
+                Ok(binary(BinOp::Pow, lhs.ty.clone(), lhs, rhs, span))
             }
             OpClass::Comparison(bin_op) => {
                 let (lhs, rhs) = self.check_pair(lhs, rhs, None)?;
@@ -119,6 +128,11 @@ impl FnCtxt<'_, '_> {
                 require_shift_operands(op, &place.ty, &value.ty, span)?;
                 Ok((bin_op, value))
             }
+            OpClass::Power => {
+                let value = self.check_exponent(value)?;
+                require_power_operands(&place.ty, &value.ty, span)?;
+                Ok((BinOp::Pow, value))
+            }
             OpClass::Comparison(_) | OpClass::Logical(_) => Err(SemanticError::InvalidOperands {
                 op: format!("{op:?}"),
                 detail: "not a compound assignment operator".to_owned(),
@@ -132,6 +146,13 @@ impl FnCtxt<'_, '_> {
     fn check_shift_amount(&mut self, amount: &ast::Expr, value_ty: &Type) -> SemanticResult<Expr> {
         let expected = literal_class(amount).map(|_| value_ty);
         self.check_expr(amount, expected)
+    }
+
+    /// Checks an exponent; an untyped literal exponent is a `u32`.
+    fn check_exponent(&mut self, exponent: &ast::Expr) -> SemanticResult<Expr> {
+        let u32_ty = Type::UInt(32);
+        let expected = literal_class(exponent).map(|_| &u32_ty);
+        self.check_expr(exponent, expected)
     }
 
     /// Checks a comparison, making any operand conversion explicit.
@@ -324,6 +345,27 @@ fn require_shift_operands(
     Err(SemanticError::InvalidOperands {
         op: format!("{op:?}"),
         detail: format!("expected integer operands, got `{value}` and `{amount}`"),
+        span,
+    })
+}
+
+/// Requires an integer base and an unsigned integer exponent.
+fn require_power_operands(base: &Type, exponent: &Type, span: Span) -> SemanticResult<()> {
+    let detail = if !base.is_integer() {
+        format!("the base must be an integer (floats are not supported yet), got `{base}`")
+    } else if exponent.is_indirect() {
+        format!(
+            "the exponent must be an unsigned integer, got `{exponent}`; \
+             did you mean `a * *p` (multiply by a dereference)?"
+        )
+    } else if !exponent.is_unsigned_integer() {
+        format!("the exponent must be an unsigned integer, got `{exponent}`")
+    } else {
+        return Ok(());
+    };
+    Err(SemanticError::InvalidOperands {
+        op: "Pow".to_owned(),
+        detail,
         span,
     })
 }

@@ -5,7 +5,7 @@ use crate::frontend::ast::{
     PropertyDecl, RangeExpr, RangeStep, Receiver, Stmt, StmtKind, StructDecl, TypeExpr,
     TypeExprKind, UnaryOp,
 };
-use crate::frontend::precedence::{AS_BP, OpInfo, UNARY_BP, infix_info};
+use crate::frontend::precedence::{AS_BP, OpInfo, PLACE_PREFIX_BP, infix_info};
 use crate::frontend::tokens::{Span, Token, TokenKind};
 use crate::types::Type;
 
@@ -343,6 +343,16 @@ impl<'a> Parser<'a> {
                 self.advance();
                 TypeExprKind::Pointer(Box::new(self.parse_type()?))
             }
+            TokenKind::Pow => {
+                // `**T` lexes as one token: a pointer to a pointer.
+                self.advance();
+                let inner = self.parse_type()?;
+                let inner = TypeExpr {
+                    span: self.span_since(start + 1),
+                    kind: TypeExprKind::Pointer(Box::new(inner)),
+                };
+                TypeExprKind::Pointer(Box::new(inner))
+            }
             TokenKind::Ampersand => {
                 self.advance();
                 TypeExprKind::Reference(Box::new(self.parse_type()?))
@@ -585,7 +595,8 @@ impl<'a> Parser<'a> {
             | TokenKind::Underscore
             | TokenKind::LBracket
             | TokenKind::LParen
-            | TokenKind::Star => self.parse_simple_statement(start),
+            | TokenKind::Star
+            | TokenKind::Pow => self.parse_simple_statement(start),
             _ => Err(self.error("expected statement")),
         }
     }
@@ -1257,13 +1268,30 @@ impl<'a> Parser<'a> {
             TokenKind::Star => {
                 // Prefix `*` is dereference. Infix `*` (multiplication) is
                 // handled in `led`, so the Pratt split disambiguates them.
-                let operand = self.parse_expr(UNARY_BP)?;
+                let operand = self.parse_expr(PLACE_PREFIX_BP)?;
                 Ok(Expr {
                     span: Span {
                         start,
                         end: operand.span.end,
                     },
                     kind: ExprKind::Deref(Box::new(operand)),
+                })
+            }
+            TokenKind::Pow => {
+                // Prefix `**` is two dereferences; the lexer reads `**` as
+                // one token because infix `**` is the power operator.
+                let operand = self.parse_expr(PLACE_PREFIX_BP)?;
+                let end = operand.span.end;
+                let inner = Expr {
+                    span: Span {
+                        start: start + 1,
+                        end,
+                    },
+                    kind: ExprKind::Deref(Box::new(operand)),
+                };
+                Ok(Expr {
+                    span: Span { start, end },
+                    kind: ExprKind::Deref(Box::new(inner)),
                 })
             }
             TokenKind::At => {
@@ -1282,7 +1310,7 @@ impl<'a> Parser<'a> {
                         },
                     });
                 }
-                let operand = self.parse_expr(UNARY_BP)?;
+                let operand = self.parse_expr(PLACE_PREFIX_BP)?;
                 if !operand.is_place() {
                     return Err(ParseError::new(
                         "`@` expects an addressable location",

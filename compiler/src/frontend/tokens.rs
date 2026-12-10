@@ -19,6 +19,7 @@ impl TokenKind {
                 | TokenKind::CaretEq
                 | TokenKind::LShiftEq
                 | TokenKind::RShiftEq
+                | TokenKind::PowEq
                 | TokenKind::PlusPlus
                 | TokenKind::MinusMinus
         )
@@ -91,6 +92,7 @@ pub enum TokenKind {
     CaretEq,
     LShiftEq,
     RShiftEq,
+    PowEq,
     PercentEq,
     PlusPlus,
     MinusMinus,
@@ -102,6 +104,7 @@ pub enum TokenKind {
     GtEq,
     LShift,
     RShift,
+    Pow,
     // Single-char operators
     Eq,
     Lt,
@@ -308,6 +311,8 @@ enum RawKind {
     CaretEq,
     #[token("%=")]
     PercentEq,
+    #[token("**=")]
+    PowEq,
 
     #[token("->")]
     Arrow,
@@ -325,6 +330,8 @@ enum RawKind {
     LShift,
     #[token(">>")]
     RShift,
+    #[token("**")]
+    Pow,
     // ---------- Single-char operators ----------
     #[token("=")]
     Eq,
@@ -474,6 +481,8 @@ fn into_token_parts(raw: RawKind) -> (TokenKind, Option<TokenValue>) {
         RawKind::GtEq => (TokenKind::GtEq, None),
         RawKind::LShift => (TokenKind::LShift, None),
         RawKind::RShift => (TokenKind::RShift, None),
+        RawKind::Pow => (TokenKind::Pow, None),
+        RawKind::PowEq => (TokenKind::PowEq, None),
         RawKind::Eq => (TokenKind::Eq, None),
         RawKind::Lt => (TokenKind::Lt, None),
         RawKind::Gt => (TokenKind::Gt, None),

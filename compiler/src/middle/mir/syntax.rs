@@ -234,6 +234,7 @@ impl AssertKind {
             AssertKind::Overflow(BinOp::Add) => "attempt to add with overflow",
             AssertKind::Overflow(BinOp::Sub) => "attempt to subtract with overflow",
             AssertKind::Overflow(BinOp::Mul) => "attempt to multiply with overflow",
+            AssertKind::Overflow(BinOp::Pow) => "attempt to compute power with overflow",
             AssertKind::Overflow(_) => "arithmetic overflow",
             AssertKind::DivisionByZero => "attempt to divide by zero",
             AssertKind::RemainderByZero => {

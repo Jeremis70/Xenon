@@ -232,3 +232,13 @@ fn range_and_for_keywords() {
     // Longer names that start with a keyword stay identifiers.
     assert_eq!(kinds("step into byte within"), vec![TokenKind::Ident; 4]);
 }
+
+/// `**` and `**=` are single tokens; longer runs of `*` lex greedily.
+#[test]
+fn power_operators_lex_longest_match() {
+    use TokenKind::*;
+    assert_eq!(kinds("a ** b"), vec![Ident, Pow, Ident]);
+    assert_eq!(kinds("a **= b"), vec![Ident, PowEq, Ident]);
+    assert_eq!(kinds("a***p"), vec![Ident, Pow, Star, Ident]);
+    assert_eq!(kinds("a****p"), vec![Ident, Pow, Pow, Ident]);
+}

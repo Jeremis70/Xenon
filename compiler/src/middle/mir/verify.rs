@@ -27,7 +27,7 @@ use super::body::{
 };
 use super::program::MirProgram;
 use super::syntax::{
-    ConstValue, Constant, Operand, Place, Rvalue, Statement, StatementKind, Terminator,
+    BinOp, ConstValue, Constant, Operand, Place, Rvalue, Statement, StatementKind, Terminator,
     TerminatorKind,
 };
 use super::typing::{self, TypingError};
@@ -145,6 +145,9 @@ pub enum VerifyErrorKind {
 
     #[error("computation on a zero-sized integer is not allowed in phase `runtime`")]
     ZeroSizedComputation,
+
+    #[error("`Pow` is not allowed in phase `runtime`: it must be expanded into multiplications")]
+    PowInRuntime,
 
     #[error("`{terminator}` is not allowed in phase `{phase}`")]
     InvalidInPhase {
@@ -528,6 +531,11 @@ impl Visitor for Checker<'_> {
             && typing::computes_on_zero_sized(rvalue, self.body, self.program.structs()) == Ok(true)
         {
             self.report(VerifyErrorKind::ZeroSizedComputation);
+        }
+        if self.body.phase() == MirPhase::Runtime
+            && matches!(rvalue, Rvalue::BinaryOp(BinOp::Pow, _))
+        {
+            self.report(VerifyErrorKind::PowInRuntime);
         }
         self.super_assign(place, rvalue, location);
     }

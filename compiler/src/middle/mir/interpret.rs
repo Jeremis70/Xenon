@@ -370,6 +370,23 @@ fn eval_binary(
         // Signed values shift arithmetically; unsigned values are never
         // negative, so the same rounding applies to both.
         BinOp::Shr => int_value(Some(a >> usize::try_from(&b).unwrap_or(0)), ty),
+        // `x ** 0 == 1`, including `0 ** 0`.
+        BinOp::Pow if b.is_zero() => checked(BigInt::one(), ty, target, AssertKind::Overflow(op)),
+        // `0`, `1`, and `-1` stay in range whatever the exponent.
+        BinOp::Pow if a.is_zero() || a.is_one() => int_value(Some(a), ty),
+        BinOp::Pow if a == -BigInt::one() => {
+            int_value(Some(if b.bit(0) { a } else { BigInt::one() }), ty)
+        }
+        // Any other base gives at least `2^b`, out of range once `b`
+        // reaches the width; checking first keeps the computation small.
+        BinOp::Pow => match target.int_width(ty) {
+            Some(width) if b < BigInt::from(width) => {
+                let exponent = u32::try_from(&b).unwrap_or(u32::MAX);
+                checked(a.pow(exponent), ty, target, AssertKind::Overflow(op))
+            }
+            Some(_) => EvalResult::Trap(AssertKind::Overflow(op)),
+            None => EvalResult::Unknown,
+        },
         BinOp::Eq => compare(a == b),
         BinOp::Ne => compare(a != b),
         BinOp::Lt => compare(a < b),

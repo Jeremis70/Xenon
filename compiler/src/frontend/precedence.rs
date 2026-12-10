@@ -1,12 +1,17 @@
 use crate::frontend::ast::BinOp;
 use crate::frontend::tokens::TokenKind;
 
-/// Binding power of prefix operators (`-`, `not`, `~`, `*`, `@`).
+/// Binding power of the value prefix operators (`-`, `not`, `~`).
 ///
-/// Higher than every infix binding power and than `as`, so `*p + 1` parses
-/// as `(*p) + 1`, `@x & mask` as `(@x) & mask`, and `-x as u8` as
-/// `(-x) as u8`.
+/// Higher than every infix binding power except `**` and than `as`, so
+/// `-x + 1` parses as `(-x) + 1` and `-x as u8` as `(-x) as u8`, but
+/// `-2 ** 2` parses as `-(2 ** 2)`, as in mathematics.
 pub(crate) const UNARY_BP: u8 = 25;
+
+/// Binding power of the place prefix operators (`*`, `@`).
+///
+/// Higher than `**`, so `*p ** 2` parses as `(*p) ** 2`.
+pub(crate) const PLACE_PREFIX_BP: u8 = 29;
 
 /// Left binding power of the postfix cast `expr as Type`.
 ///
@@ -120,6 +125,12 @@ pub(crate) fn infix_info(kind: &TokenKind) -> Option<OpInfo> {
             left_bp: 21,
             right_bp: 22,
             op: BinOp::Mod,
+        }),
+        // Right-associative: `2 ** 3 ** 2` is `2 ** (3 ** 2)`.
+        TokenKind::Pow => Some(OpInfo {
+            left_bp: 27,
+            right_bp: 26,
+            op: BinOp::Pow,
         }),
         _ => None,
     }

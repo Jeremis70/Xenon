@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- The power operator `**` and its compound form `**=`, on integers: the
+  exponent is unsigned (a literal exponent is a `u32`), the result has the
+  base's type, and overflow is checked like `*`. `-2 ** 2` is `-4`, and
+  `2 ** 3 ** 2` is `2 ** 9`.
 - `for` loops over arrays and integer ranges: `for x in items`,
   `for i in 0 until n`, `for u8 i in 0 to 255`. `to` includes the end,
   `until` stops before it, and `by` sets the step. A range's direction is
