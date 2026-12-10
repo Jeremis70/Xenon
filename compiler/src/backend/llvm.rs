@@ -627,6 +627,8 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     BinOp::BitXor => builder.build_xor(lhs, rhs, "xor"),
                     BinOp::Shl => builder.build_left_shift(lhs, rhs, "shl"),
                     BinOp::Shr => builder.build_right_shift(lhs, rhs, signed, "shr"),
+                    // Runtime-check normalization expands `Pow` into a loop.
+                    BinOp::Pow => return Err(unsupported_op()),
                     BinOp::Eq | BinOp::Ne | BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
                         let predicate = int_predicate(op, signed).ok_or_else(unsupported_op)?;
                         builder.build_int_compare(predicate, lhs, rhs, "cmp")

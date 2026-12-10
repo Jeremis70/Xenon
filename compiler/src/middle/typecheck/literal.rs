@@ -63,8 +63,8 @@ pub(super) fn literal_class(expr: &Expr) -> Option<LiteralClass> {
             BinOp::BitwiseAnd | BinOp::BitwiseOr | BinOp::BitwiseXor => {
                 same_class(lhs, rhs).filter(|class| *class == LiteralClass::Int)
             }
-            // A shift has the type of its left operand.
-            BinOp::LShift | BinOp::RShift => {
+            // A shift or a power has the type of its left operand.
+            BinOp::LShift | BinOp::RShift | BinOp::Pow => {
                 literal_class(lhs).filter(|class| *class == LiteralClass::Int)
             }
             _ => None,

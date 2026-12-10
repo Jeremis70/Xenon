@@ -742,3 +742,38 @@ fn property_must_return_on_every_path() {
     );
     assert!(kind.to_string().contains("`a`"), "{kind:?}");
 }
+
+#[test]
+fn power_expands_into_guarded_multiplications() {
+    let mut program = checked("fn f(i32 b, u8 e)->i32 { return b ** e; }");
+    normalize_runtime_checks(&mut program, &TARGET, checked_overflow())
+        .expect("runtime normalization should work");
+    let dump = mir_program_to_string(&program);
+    assert!(!dump.contains("Pow("), "{dump}");
+    assert!(dump.contains("OverflowsMul"), "{dump}");
+    assert!(
+        dump.contains("attempt to compute power with overflow"),
+        "{dump}"
+    );
+    // A `u8` exponent is shifted as is; narrower ones are widened first.
+    assert!(dump.contains("Shr("), "{dump}");
+}
+
+#[test]
+fn wrapping_power_has_no_overflow_assert() {
+    let mut program = checked("fn f(i32 b, u1 e)->i32 { return b ** e; }");
+    normalize_runtime_checks(&mut program, &TARGET, wrapping())
+        .expect("runtime normalization should work");
+    let dump = mir_program_to_string(&program);
+    assert!(!dump.contains("Pow("), "{dump}");
+    assert!(!dump.contains("Overflows"), "{dump}");
+}
+
+#[test]
+fn zero_sized_power_normalizes() {
+    let mut program = checked("fn f(u0 b, u32 e)->u0 { return b ** e; }");
+    normalize_runtime_checks(&mut program, &TARGET, checked_overflow())
+        .expect("runtime normalization should work");
+    let dump = mir_program_to_string(&program);
+    assert!(!dump.contains("Pow("), "{dump}");
+}

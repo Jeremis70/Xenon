@@ -454,3 +454,66 @@ fn reports_every_known_panic_in_order() {
         [AssertKind::DivisionByZero, AssertKind::RemainderByZero]
     );
 }
+
+fn power(base: i64, exponent: i64, ty: Type) -> EvalResult {
+    eval(Rvalue::binary(
+        BinOp::Pow,
+        int(base, ty),
+        int(exponent, Type::UInt(32)),
+    ))
+}
+
+#[test]
+fn powers_are_checked_against_the_type() {
+    assert_eq!(power(2, 10, Type::Int(32)), value(1024, Type::Int(32)));
+    assert_eq!(
+        power(10, 9, Type::Int(32)),
+        value(1_000_000_000, Type::Int(32))
+    );
+    assert_eq!(power(0, 0, Type::UInt(8)), value(1, Type::UInt(8)));
+    assert_eq!(power(7, 0, Type::Int(8)), value(1, Type::Int(8)));
+    assert_eq!(power(-2, 7, Type::Int(8)), value(-128, Type::Int(8)));
+    assert_eq!(
+        power(-1, 4_000_000_001, Type::Int(8)),
+        value(-1, Type::Int(8))
+    );
+    assert_eq!(
+        power(0, 4_000_000_000, Type::Int(8)),
+        value(0, Type::Int(8))
+    );
+    for (base, exponent, ty) in [
+        (10, 10, Type::Int(32)),
+        (2, 7, Type::Int(8)),
+        (2, 64, Type::UInt(64)),
+        // Too large to compute, and certain to overflow.
+        (3, 4_000_000_000, Type::UInt(64)),
+    ] {
+        assert_eq!(
+            power(base, exponent, ty),
+            EvalResult::Trap(AssertKind::Overflow(BinOp::Pow)),
+            "{base} ** {exponent}"
+        );
+    }
+}
+
+#[test]
+fn constant_power_overflow_is_a_known_panic() {
+    for src in [
+        "fn f()->u64 { return 2 ** 64; }",
+        "fn f()->i32 { return 10 ** 10; }",
+        "fn f()->u8 { let u8 x = 16; return x ** 2; }",
+    ] {
+        assert_eq!(
+            known_panics(src),
+            [AssertKind::Overflow(BinOp::Pow)],
+            "{src}"
+        );
+    }
+    for src in [
+        "fn f()->u64 { return 2 ** 63; }",
+        "fn f()->i32 { return 10 ** 9; }",
+        "fn f(u32 e)->u8 { return 2 ** e; }",
+    ] {
+        assert_eq!(known_panics(src), [], "{src}");
+    }
+}

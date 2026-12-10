@@ -63,6 +63,9 @@ pub enum TypingError {
     #[error("shift amount must be an integer, found `{0}`")]
     InvalidShiftAmount(Type),
 
+    #[error("exponent must be an unsigned integer, found `{0}`")]
+    InvalidExponent(Type),
+
     #[error("`{op:?}` is not defined for an operand of type `{ty}`")]
     InvalidUnaryOperand { op: UnOp, ty: Type },
 
@@ -280,6 +283,19 @@ pub fn binary_op_ty(op: BinOp, lhs: &Type, rhs: &Type) -> Result<Type, TypingErr
         return Ok(lhs.clone());
     }
 
+    if op == BinOp::Pow {
+        if !lhs.is_integer() {
+            return Err(TypingError::InvalidBinaryOperand {
+                op,
+                ty: lhs.clone(),
+            });
+        }
+        if !rhs.is_unsigned_integer() {
+            return Err(TypingError::InvalidExponent(rhs.clone()));
+        }
+        return Ok(lhs.clone());
+    }
+
     if lhs != rhs {
         return Err(TypingError::OperandMismatch {
             op,
@@ -301,8 +317,8 @@ pub fn binary_op_ty(op: BinOp, lhs: &Type, rhs: &Type) -> Result<Type, TypingErr
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             lhs.is_integer() || lhs.is_float() || lhs.is_bool()
         }
-        // Shifts are fully handled above.
-        BinOp::Shl | BinOp::Shr => false,
+        // Shifts and powers are fully handled above.
+        BinOp::Shl | BinOp::Shr | BinOp::Pow => false,
     };
     if !valid {
         return Err(TypingError::InvalidBinaryOperand {

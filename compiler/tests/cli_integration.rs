@@ -1605,3 +1605,69 @@ fn for_clauses_evaluate_left_to_right() {
                 return 0 if log == 123112 else 1;";
     assert_eq!(main_exit_with(items, body), 0);
 }
+
+/// Exponents only known at runtime, through parameters so `-O0` keeps the
+/// loop; `-O 3` must compute the same results.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn powers_compute_at_runtime() {
+    let source = "
+        fn pw(i32 b, u32 e) -> i32 { return b ** e; }
+        fn wide(u64 b, u8 e) -> u64 { return b ** e; }
+        fn narrow(i8 b, u1 e) -> i8 { return b ** e; }
+        #[entry] fn main() -> u8 {
+            if pw(3, 4) != 81 { return 1; }
+            if pw(0, 0) != 1 { return 2; }
+            if pw(7, 0) != 1 { return 3; }
+            if pw(7, 1) != 7 { return 4; }
+            if pw(-2, 3) != -8 { return 5; }
+            if pw(-2, 31) != -2147483648 { return 6; }
+            if wide(2, 63) != 9223372036854775808 { return 7; }
+            if wide(10, 19) != 10000000000000000000 { return 8; }
+            if narrow(-5, 1) != -5 { return 9; }
+            if -2 ** 2 != -4 { return 10; }
+            if 2 ** 3 ** 2 != 512 { return 11; }
+            let i32 x = 5;
+            x **= 2;
+            if x != 25 { return 12; }
+            let *i32 p = @x;
+            if *p ** 2 != 625 { return 13; }
+            return 42;
+        }";
+    for args in [vec![], vec!["-O", "3"]] {
+        assert_eq!(run_status_with(source, &args).code(), Some(42), "{args:?}");
+    }
+}
+
+/// A power that leaves its type traps at `-O0`, where overflow is checked.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn power_overflow_traps_at_runtime() {
+    for call in ["pw(2, 31)", "pw(-3, 20)", "pw(46341, 2)"] {
+        let source = format!(
+            "fn pw(i32 b, u32 e) -> i32 {{ return b ** e; }}
+             #[entry] fn main() -> u8 {{ let i32 r = {call}; return 0; }}"
+        );
+        let status = run_status(&source);
+        let trapped = if cfg!(windows) {
+            status.code() == Some(0xC000_001D_u32 as i32)
+        } else {
+            status.code().is_none()
+        };
+        assert!(trapped, "`{call}` should trap: {status:?}");
+    }
+}
+
+#[test]
+fn constant_power_overflow_is_a_compile_error() {
+    let diagnostic = single_json_diagnostic(
+        "check",
+        "fn f() -> u64 { return 2 ** 64; } #[entry] fn main() { let u64 z = f(); }",
+    );
+    assert_eq!(diagnostic["code"], "known-panic", "{diagnostic}");
+    let message = diagnostic["message"].as_str().expect("message");
+    assert!(
+        message.ends_with("attempt to compute power with overflow"),
+        "{message}"
+    );
+}

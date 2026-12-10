@@ -634,3 +634,96 @@ fn cast_requires_a_type() {
         assert!(Parser::new(&tokens).parse_program().is_err(), "{src}");
     }
 }
+
+// ── Power `**` ────────────────────────────────────────────────────────────────
+
+fn deref(operand: Expr) -> Expr {
+    Expr {
+        kind: ExprKind::Deref(Box::new(operand)),
+        span: Span::ZERO,
+    }
+}
+
+fn derefs(count: usize, operand: Expr) -> Expr {
+    (0..count).fold(operand, |expr, _| deref(expr))
+}
+
+#[track_caller]
+fn assert_parses_as(src: &str, expected: Expr) {
+    assert_eq!(parse_expr(src), expected, "{src}");
+}
+
+#[test]
+fn pow_binds_tighter_than_mul() {
+    assert_parses_as(
+        "2 ** 3 * 4",
+        binop(binop(int(2), BinOp::Pow, int(3)), BinOp::Mul, int(4)),
+    );
+}
+
+#[test]
+fn pow_is_right_associative() {
+    assert_parses_as(
+        "2 ** 3 ** 2",
+        binop(int(2), BinOp::Pow, binop(int(3), BinOp::Pow, int(2))),
+    );
+}
+
+/// `-2 ** 2` is `-(2 ** 2)`, as in mathematics; so are `~` and `not`.
+#[test]
+fn pow_binds_tighter_than_value_prefix_operators() {
+    assert_parses_as(
+        "-2 ** 2",
+        unary(UnaryOp::Neg, binop(int(2), BinOp::Pow, int(2))),
+    );
+    assert_parses_as(
+        "~x ** 2",
+        unary(UnaryOp::BitwiseNot, binop(ident("x"), BinOp::Pow, int(2))),
+    );
+}
+
+#[test]
+fn pow_exponent_may_start_with_a_prefix_operator() {
+    assert_parses_as(
+        "2 ** -x",
+        binop(int(2), BinOp::Pow, unary(UnaryOp::Neg, ident("x"))),
+    );
+    assert_parses_as(
+        "2 ** -x ** 2",
+        binop(
+            int(2),
+            BinOp::Pow,
+            unary(UnaryOp::Neg, binop(ident("x"), BinOp::Pow, int(2))),
+        ),
+    );
+}
+
+#[test]
+fn deref_binds_tighter_than_pow() {
+    assert_parses_as("*p ** 2", binop(deref(ident("p")), BinOp::Pow, int(2)));
+    assert_parses_as("**p ** 2", binop(derefs(2, ident("p")), BinOp::Pow, int(2)));
+}
+
+#[test]
+fn pow_binds_looser_than_as() {
+    assert_parses_as(
+        "x ** 2 as u8",
+        cast(binop(ident("x"), BinOp::Pow, int(2)), Type::UInt(8)),
+    );
+}
+
+/// Runs of prefix `*` split into dereferences whatever their length.
+#[test]
+fn star_runs_are_nested_derefs() {
+    assert_parses_as("********p", derefs(8, ident("p")));
+    assert_parses_as("*******p", derefs(7, ident("p")));
+}
+
+#[test]
+fn star_runs_after_an_operand_start_with_pow() {
+    assert_parses_as("a***p", binop(ident("a"), BinOp::Pow, deref(ident("p"))));
+    assert_parses_as(
+        "a****p",
+        binop(ident("a"), BinOp::Pow, derefs(2, ident("p"))),
+    );
+}

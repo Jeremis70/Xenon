@@ -1916,3 +1916,58 @@ fn for_while_rules() {
             .is_ok()
     );
 }
+
+// ── Power ─────────────────────────────────────────────────────────────────────
+
+#[test]
+fn power_literal_exponent_is_u32_and_result_has_the_base_type() {
+    let dump = thir("fn f(i32 x)->i32 { return x ** 2; }");
+    assert!(dump.contains("Pow(x@b0, 2_u32)"), "{dump}");
+    let dump = thir("fn f(u8 x, u64 e)->u8 { x **= e; return x; }");
+    assert!(dump.contains("Pow"), "{dump}");
+    let dump = thir("fn f()->i16 { return 2 ** 10; }");
+    assert!(dump.contains("Pow(2_i16, 10_u32)"), "{dump}");
+}
+
+#[track_caller]
+fn assert_power_error(src: &str, expected: &str) {
+    let err = error(src);
+    let SemanticError::InvalidOperands { detail, .. } = &err else {
+        panic!("{src}: expected invalid operands, got {err}");
+    };
+    assert!(detail.contains(expected), "{src}: {detail}");
+}
+
+#[test]
+fn power_rejects_invalid_operands() {
+    for src in [
+        "fn f(i32 x, i32 e)->i32 { return x ** e; }",
+        "fn f(i32 x, i32 e)->i32 { return x ** -e; }",
+        "fn f(i32 x, i32 e)->i32 { x **= e; return x; }",
+    ] {
+        assert_power_error(src, "exponent must be an unsigned integer, got `i32`");
+    }
+    assert_power_error(
+        "fn f(u32 a, *u32 p)->u32 { return a**p; }",
+        "did you mean `a * *p`",
+    );
+    assert_power_error(
+        "fn f(f64 x)->f64 { return x ** 2; }",
+        "base must be an integer",
+    );
+    assert_power_error(
+        "fn f(bool b, u32 e)->bool { return b ** e; }",
+        "base must be an integer",
+    );
+}
+
+#[test]
+fn power_rejects_a_negative_literal_exponent() {
+    assert!(check("fn f(i32 x)->i32 { return x ** -1; }").is_err());
+}
+
+/// The result has the base's type, not the exponent's.
+#[test]
+fn power_result_type_mismatch_is_an_error() {
+    assert!(check("fn f(u8 x, u32 e)->u32 { return x ** e; }").is_err());
+}

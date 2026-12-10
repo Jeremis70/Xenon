@@ -2006,3 +2006,38 @@ fn for_while_clause() {
     ));
     assert!(parse_fails("fn f() { for x in xs while { } }"));
 }
+
+#[test]
+fn parse_compound_pow_assign_keeps_operator() {
+    let stmt = parse_single_assign("fn f()->u32{x **= 2;}");
+    assert_compound(&stmt, "x", BinOp::Pow, 2);
+}
+
+/// `**T` lexes as one token but is a pointer to a pointer.
+#[test]
+fn double_pointer_type_parses_through_the_power_token() {
+    let tokens = lex("fn f(**u8 p) {}").expect("lexing should succeed");
+    let program = Parser::new(&tokens)
+        .parse_program()
+        .expect("parsing should succeed");
+    let TypeExprKind::Pointer(inner) = &program.functions[0].params[0].ty.kind else {
+        panic!("expected a pointer type");
+    };
+    let TypeExprKind::Pointer(innermost) = &inner.kind else {
+        panic!("expected a pointer to a pointer");
+    };
+    assert_eq!(innermost.kind, TypeExprKind::Primitive(Type::UInt(8)));
+}
+
+/// A statement may start with the `**` token: `**pp = 1;`.
+#[test]
+fn statement_can_start_with_double_deref() {
+    let stmt = parse_single_assign("fn f(**u8 pp){**pp = 1;}");
+    let StmtKind::Assign { target, .. } = &stmt.kind else {
+        panic!("expected an assignment, got {:?}", stmt.kind);
+    };
+    let ExprKind::Deref(inner) = &target.kind else {
+        panic!("expected a dereference");
+    };
+    assert!(matches!(inner.kind, ExprKind::Deref(_)));
+}

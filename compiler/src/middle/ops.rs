@@ -24,6 +24,9 @@ pub enum BinOp {
     BitXor,
     Shl,
     Shr,
+    /// Integer power with an unsigned exponent. Checked MIR only: runtime
+    /// normalization expands it into a loop of multiplications.
+    Pow,
     Eq,
     Ne,
     Lt,
@@ -77,6 +80,7 @@ impl BinOp {
             BinOp::BitXor => "BitXor",
             BinOp::Shl => "Shl",
             BinOp::Shr => "Shr",
+            BinOp::Pow => "Pow",
             BinOp::Eq => "Eq",
             BinOp::Ne => "Ne",
             BinOp::Lt => "Lt",

@@ -477,6 +477,7 @@ pub enum BinOp {
     LogicalXor,
     LShift,
     RShift,
+    Pow,
 }
 
 impl BinOp {
@@ -495,6 +496,7 @@ impl BinOp {
             TokenKind::CaretEq => Some(BinOp::BitwiseXor),
             TokenKind::LShiftEq => Some(BinOp::LShift),
             TokenKind::RShiftEq => Some(BinOp::RShift),
+            TokenKind::PowEq => Some(BinOp::Pow),
             _ => None,
         }
     }
