@@ -11,7 +11,7 @@ default = ["llvm-backend"]
 llvm-backend = ["dep:inkwell"]
 
 [dependencies]
-clap = { version = "4.6.7", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive"] }
 logos = "0.16.1"
 num-bigint = "0.5.1"
 num-traits = "0.2"
