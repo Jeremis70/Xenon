@@ -1671,3 +1671,36 @@ fn constant_power_overflow_is_a_compile_error() {
         "{message}"
     );
 }
+
+/// `i1`, `i0` and `u0` cannot hold `1`: odd powers of `-1` and powers of
+/// `0` still work, and a result of `1` traps when checked and wraps at -O 3.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn powers_in_types_that_cannot_hold_one() {
+    let items = "fn p1(i1 b, u32 e) -> i1 { return b ** e; }
+                 fn p0(u0 b, u32 e) -> u0 { return b ** e; }";
+    let body = "if p1(-1, 1) != -1 { return 1; }
+                if p1(-1, 3) != -1 { return 2; }
+                if p1(0, 2) != 0 { return 3; }
+                if p0(0, 5) != 0 { return 4; }
+                return 42;";
+    let source = format!("{items} #[entry] fn main() -> u8 {{ {body} }}");
+    for args in [vec![], vec!["-O", "3"]] {
+        assert_eq!(run_status_with(&source, &args).code(), Some(42), "{args:?}");
+    }
+    for (ty, call) in [("i1", "p1(-1, 2)"), ("i1", "p1(0, 0)"), ("u0", "p0(0, 0)")] {
+        let source =
+            format!("{items} #[entry] fn main() -> u8 {{ let {ty} r = {call}; return 0; }}");
+        let checked = run_status(&source);
+        assert!(
+            checked.code() != Some(0),
+            "`{call}` should trap: {checked:?}"
+        );
+        // Wrapping: `1` truncates to the type's minimum.
+        assert_eq!(
+            run_status_with(&source, &["-O", "3"]).code(),
+            Some(0),
+            "{call}"
+        );
+    }
+}
