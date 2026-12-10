@@ -7,14 +7,20 @@ fn main() -> u8
     let *i32 y = @x;
     let u8 a = 5;
     let u10 count = 5 + a as u10;
+    let [8]u8 arr = [0,1,2,3,4,5,6,7];
+    // Future:
+    // let [8]u8 arr,arr2 = [0,1,2,3,4,5,6,7];
+    // arr2[0 to last] = arr2[last to 0]; //last or end as keyword TBD
+    // arr,arr2 = arr2,arr
+    arr[0] += 1;
     while x < count
     {
-        x++;
+        x += arr[0] as i32;
     }
     *y += 2;
 
     // Multiple results, destructured into new variables: 12 = 1 * 7 + 5.
-    let i32 q, i32 r = divmod(x, 7);
+    let i32 q, r = divmod(x, 7);
     // Parallel assignment: both values are read before either is stored.
     q, r = r, q;
 
@@ -30,6 +36,39 @@ fn main() -> u8
     rect.scale(3);
     return 5 unless rect == Rect(width = 15, height = 3) and rect.area == 45;
     return 6 unless Rect.square(4).scaled(2).area == 64;
+
+    // `for` walks an array. `with` counts the elements that reach it and
+    // `where` skips some: the odd ones are 1, 1, 3, 5, 7, at the indexes
+    // 0, 1, 3, 5, 7, and `nth` numbers them from 0.
+    let u8 odd_sum, positions = 0, 0;
+    for value in arr with index where value % 2 == 1 with nth
+    {
+        odd_sum += value + nth as u8;
+        positions += index as u8;
+    }
+    return 7 unless odd_sum == 27 and positions == 16;
+    // Two literal bounds give a range its direction: 3, 2, 1.
+    let i32 digits = 0;
+    for i32 digit in 3 to 1
+    {
+        digits = digits * 10 + digit;
+    }
+    return 8 unless digits == 321;
+    let i32 doubled = 1;
+    repeat 5
+    {
+        doubled *= 2;
+    }
+    return 9 unless doubled == 32;
+    // `while` stops the loop at the first element that fails it: 5 ends the
+    // walk over 1, 1, 2, 3, 4, and `where` keeps the even ones, 2 and 4.
+    let u8 even_sum, evens = 0, 0;
+    for value in arr while value < 5 where value % 2 == 0 with nth
+    {
+        even_sum += value;
+        evens = nth as u8 + 1;
+    }
+    return 10 unless even_sum == 6 and evens == 2;
     return 0;
 }
 
