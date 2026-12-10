@@ -5,7 +5,7 @@ fn main() -> u8
 {
     let i32 x = 0;
     let *i32 y = @x;
-    let u8 a = 5;
+    let u8 a = 2**2 + 1;
     let u10 count = 5 + a as u10;
     let [8]u8 arr = [0,1,2,3,4,5,6,7];
     // Future:
