@@ -1519,7 +1519,7 @@ fn for_while_runs() {
         // Stops at the first element that fails; its body does not run.
         ("[3,8,0,5,9,9]", "for x in a while x != 0 { s += x; }", 11),
         // Never fails, or fails on the first element.
-        ("[3,8,1,5,0,0]", "for x in a while x != 0 { s += x; }", 17),
+        ("[3,8,1,5,9,9]", "for x in a while x != 0 { s += x; }", 35),
         ("[0,8,1,5,9,9]", "for x in a while x != 0 { s += x; }", 0),
         // A `where` skips, a `while` stops: 2, 4, then 8 stops (9 is only skipped).
         (
