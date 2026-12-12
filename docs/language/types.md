@@ -91,6 +91,10 @@ let *u8 bytes = p as *u8;     // pointer to pointer
 let *mut u8 raw = bytes as *mut u8;   // casts may add `mut`
 ```
 
+A reference casts to a pointer to what it refers to: `&T as *T` and
+`&mut T as *mut T`. The conversion is never implicit, and nothing casts to a
+reference.
+
 To convert a pointer to another integer type, go through `usize`:
 `p as usize as u32`. The second cast is checked like any integer cast (see
 [Conversions](#conversions)).
@@ -287,7 +291,7 @@ never changes a value silently: it is exact or it panics.**
 | integer to float | the integer fits the float's significand: `iN` needs N - 1 bits, `uN` N bits; `f16` has 11, `bf16` 8, `f32` 24, `f64` 53, `f128` 113 | the float holds the value exactly |
 | float to integer | never | the value is finite, a whole number, and in range |
 | float to float | widening: `f16`/`bf16` to `f32`, `f64`, `f128`; `f32` to `f64`, `f128`; `f64` to `f128` | the narrower float holds the value exactly; NaN stays NaN |
-| pointer to pointer, `usize` to/from pointer | always | — |
+| pointer to pointer, reference to pointer, `usize` to/from pointer | always | — |
 
 ```xe
 let i32 total = 200;

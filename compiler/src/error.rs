@@ -185,10 +185,6 @@ pub enum SemanticError {
         ty: Type,
         span: Span,
     },
-    #[error(
-        "named result cannot have reference type `{ty}`: a reference is bound at its declaration, and a named result has none"
-    )]
-    ReferenceNamedReturn { ty: Type, span: Span },
     #[error("loop cannot have reference type `{ty}`")]
     ReferenceLoop { ty: Type, span: Span },
     #[error("unknown type `{name}`")]
@@ -474,7 +470,6 @@ impl SemanticError {
             | SemanticError::AddressOfWithoutType { span }
             | SemanticError::NotWritable { span, .. }
             | SemanticError::LiteralOutOfRange { span, .. }
-            | SemanticError::ReferenceNamedReturn { span, .. }
             | SemanticError::ReferenceLoop { span, .. }
             | SemanticError::UnknownType { span, .. }
             | SemanticError::DuplicateStruct { span, .. }

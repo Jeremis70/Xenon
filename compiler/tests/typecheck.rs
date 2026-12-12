@@ -396,11 +396,16 @@ fn integer_comparison_can_widen_to_the_supported_limit() {
 }
 
 #[test]
-fn reference_named_return_is_error() {
-    let err = error("fn f()->&i32 r { return @r; }");
-    assert!(
-        matches!(err, SemanticError::ReferenceNamedReturn { .. }),
-        "unexpected error: {err}"
+fn named_results_may_be_references() {
+    // Like a `var`: assigned later, reseated, written through.
+    assert_checks("fn f(&i32 a) -> &i32 r { r = a; return; }");
+    assert_checks("fn f(&i32 a, &i32 b) -> &i32 r, i32 n { r = a; r = b; n = r; return; }");
+    assert_checks("fn f(&mut i32 a) -> &mut i32 r { r = a; r = 5; r += 1; return; }");
+    assert_checks("fn f(&i32 a) -> &i32 r { r = a; return r; }");
+    // A read-only reference does not write through.
+    assert_error(
+        "fn f(&i32 a) -> &i32 r { r = a; r = 5; return; }",
+        "cannot write through `&i32`: `r` is read-only; make it `&mut i32`",
     );
 }
 
@@ -878,9 +883,6 @@ fn tuple_errors() {
         ("fn f()->i32 { let i32 a, bool b = 1, 2; return a; }", |e| {
             matches!(e, SemanticError::TypeMismatch { .. })
         }),
-        ("fn f()->&i32 q, i32 r { return; }", |e| {
-            matches!(e, SemanticError::ReferenceNamedReturn { .. })
-        }),
         (
             "fn f(&i32 r)->i32 { let (&i32, i32) t = loop { break (@r, 1); }; return 0; }",
             |e| matches!(e, SemanticError::ReferenceLoop { .. }),
@@ -983,10 +985,77 @@ fn casts_without_a_conversion_are_errors() {
 
 #[test]
 fn references_cannot_be_cast_to() {
-    let err = error("fn f(i32 a) { let i32 x = 0; let &i32 r = a as &i32; }");
+    assert_error(
+        "fn f(i32 a) { let i32 x = 0; let &i32 r = a as &i32; }",
+        "cannot cast `i32` to `&i32`: nothing casts to a reference",
+    );
+    // Not from a raw pointer either.
+    assert_error(
+        "fn f(*i32 p) { let &i32 r = p as &i32; }",
+        "cannot cast `*i32` to `&i32`: nothing casts to a reference",
+    );
+    assert_error(
+        "fn f(*mut i32 p) { let &mut i32 r = p as &mut i32; }",
+        "cannot cast `*mut i32` to `&mut i32`: nothing casts to a reference",
+    );
+}
+
+#[test]
+fn references_cast_to_raw_pointers_to_their_target() {
+    let dump = thir("fn f(&i32 r) -> *i32 { return r as *i32; }");
+    assert!(dump.contains("return (r@b0 as *i32 [PtrToPtr]);"), "{dump}");
+    let dump = thir("fn f(&mut i32 r) -> *mut i32 { return r as *mut i32; }");
     assert!(
-        matches!(err, SemanticError::InvalidCast { note: Some(note), .. } if note.contains("references")),
-        "{err:?}"
+        dump.contains("return (r@b0 as *mut i32 [PtrToPtr]);"),
+        "{dump}"
+    );
+    // The first level that is the matching reference is cast: through a
+    // reference to a reference, or that reference itself.
+    let dump = thir("fn f(&&i32 r) -> *i32 { return r as *i32; }");
+    assert!(
+        dump.contains("return ((*r@b0) as *i32 [PtrToPtr]);"),
+        "{dump}"
+    );
+    let dump = thir("fn f(&&i32 r) -> *(&i32) { return r as *(&i32); }");
+    assert!(
+        dump.contains("return (r@b0 as *&i32 [PtrToPtr]);"),
+        "{dump}"
+    );
+    // A reference field, and a reference's target passed on as a pointer.
+    assert_checks(
+        "struct View { &u8 at; }\n\
+         fn read(*u8 p) -> u8 { return *p; }\n\
+         fn f(View v) -> u8 { return read(v.at as *u8); }",
+    );
+}
+
+#[test]
+fn references_cast_only_to_the_matching_raw_pointer() {
+    assert_error(
+        "fn f(&i32 r) { let *mut i32 p = r as *mut i32; }",
+        "cannot cast `&i32` to `*mut i32`: a `&T` casts only to `*T`, and a `&mut T` only to `*mut T`",
+    );
+    assert_error(
+        "fn f(&mut i32 r) { let *i32 p = r as *i32; }",
+        "cannot cast `&mut i32` to `*i32`: a `&T` casts only to `*T`, and a `&mut T` only to `*mut T`",
+    );
+    assert_error(
+        "fn f(&i32 r) { let *u8 p = r as *u8; }",
+        "cannot cast `&i32` to `*u8`: a `&T` casts only to `*T`, and a `&mut T` only to `*mut T`",
+    );
+    // A reference to a pointer still casts what it refers to.
+    assert_checks("fn f(&*i32 r) { let *u8 p = r as *u8; }");
+}
+
+#[test]
+fn references_do_not_convert_to_raw_pointers_implicitly() {
+    assert_error(
+        "fn f(&i32 r) { let *i32 p = r; }",
+        "type mismatch: expected `*i32`, found `&i32`",
+    );
+    assert_error(
+        "fn g(*mut i32 p) {}\nfn f(&mut i32 r) { g(r); }",
+        "type mismatch: expected `*mut i32`, found `&mut i32`",
     );
 }
 

@@ -61,7 +61,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `&mut T`, `*mut T` and `&mut self`. Writing through `&T` or `*T` is an
   error, `&mut T` converts to `&T` and `*mut T` to `*T`, and a `&mut self`
   method needs a `var` (or a `&mut`) receiver. Pointer casts may change
-  `mut`.
+  `mut`. `&T as *T` and `&mut T as *mut T` give a pointer to a reference's
+  target.
+- Named results may have a reference type; they are bound by their first
+  assignment, like a `var` reference.
 - References can be rebound: an assignment of a value of the reference's
   own type rebinds a `var` reference, while a value of the referent's type
   writes through. Reads follow references to the type expected.
