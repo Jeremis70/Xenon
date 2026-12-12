@@ -272,5 +272,6 @@ fn local_decl(binding: &thir::Binding, source_info: SourceInfo) -> LocalDecl {
         source_info,
         debug_name: binding.name.clone(),
         is_named_result: binding.kind == thir::BindingKind::NamedReturn,
+        single_assignment: binding.deferred && !binding.mutability.is_mut(),
     }
 }

@@ -104,6 +104,9 @@ pub struct LocalDecl {
     /// Whether the local holds a named result (`-> i32 r`). Named results
     /// start uninitialized; flow analysis words its diagnostics for them.
     pub is_named_result: bool,
+    /// Whether the local is a `let` declared without a value: it must be
+    /// assigned exactly once, which flow analysis checks.
+    pub single_assignment: bool,
 }
 
 impl LocalDecl {
@@ -114,6 +117,7 @@ impl LocalDecl {
             source_info: SourceInfo::outermost(span),
             debug_name: None,
             is_named_result: false,
+            single_assignment: false,
         }
     }
 
@@ -124,6 +128,7 @@ impl LocalDecl {
             source_info,
             debug_name: Some(name.into()),
             is_named_result: false,
+            single_assignment: false,
         }
     }
 }

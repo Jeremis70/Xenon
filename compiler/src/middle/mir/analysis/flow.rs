@@ -4,6 +4,11 @@
 //! initialized only when it is initialized on every reachable incoming edge.
 //! A block's entry state starts at the lattice top (unvisited) and only
 //! shrinks, so loops converge to the greatest fixed point.
+//!
+//! Possible initialization is the matching may-analysis: at a join, a local
+//! may hold a value when it does on any incoming edge. A `let` declared
+//! without a value is assigned exactly once, so a store to one that may
+//! already hold a value is an error.
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -64,6 +69,18 @@ pub enum AnalysisErrorKind {
         /// The source name of the result.
         name: String,
         /// The local holding the result.
+        local: Local,
+    },
+
+    /// A `let` declared without a value is assigned where it may already
+    /// have one.
+    #[error(
+        "`{name}` is `let` and may already have a value here; declare it with `var` to assign it more than once"
+    )]
+    AssignedTwice {
+        /// The source name of the variable.
+        name: String,
+        /// The local being assigned.
         local: Local,
     },
 
@@ -217,7 +234,7 @@ type InitState = IndexVec<Local, bool>;
 /// reachable fallthrough in `body`.
 fn check_body(program: &MirProgram, body: &Body) -> Vec<AnalysisError> {
     let mut findings = BTreeSet::new();
-    for (block, state) in definite_initialization(body).into_iter_enumerated() {
+    for (block, state) in initialization(body, intersect).into_iter_enumerated() {
         // Blocks without an entry state are unreachable.
         let Some(state) = state else {
             continue;
@@ -226,6 +243,7 @@ fn check_body(program: &MirProgram, body: &Body) -> Vec<AnalysisError> {
         let mut walker = InitWalker {
             state,
             uninitialized_reads: Some(&mut findings),
+            repeated_stores: None,
         };
         walker.visit_basic_block_data(block, data);
         if matches!(data.terminator.kind, TerminatorKind::EndOfBody) {
@@ -233,7 +251,36 @@ fn check_body(program: &MirProgram, body: &Body) -> Vec<AnalysisError> {
         }
     }
 
-    findings
+    let mut repeated = BTreeSet::new();
+    for (block, state) in initialization(body, union).into_iter_enumerated() {
+        let Some(state) = state else {
+            continue;
+        };
+        let mut walker = InitWalker {
+            state,
+            uninitialized_reads: None,
+            repeated_stores: Some(RepeatedStores {
+                body,
+                found: &mut repeated,
+            }),
+        };
+        walker.visit_basic_block_data(block, &body.basic_blocks()[block]);
+    }
+
+    let name = |local: Local| {
+        body.local_decls()[local]
+            .debug_name
+            .clone()
+            .unwrap_or_else(|| local.to_string())
+    };
+    let repeated = repeated.into_iter().map(|(location, local)| {
+        let kind = AnalysisErrorKind::AssignedTwice {
+            name: name(local),
+            local,
+        };
+        (location, kind)
+    });
+    let mut errors: Vec<_> = findings
         .into_iter()
         .map(|(location, local)| {
             let kind = match local {
@@ -241,29 +288,36 @@ fn check_body(program: &MirProgram, body: &Body) -> Vec<AnalysisError> {
                 Some(RETURN_PLACE) => AnalysisErrorKind::UninitializedReturn,
                 Some(local) if body.local_decls()[local].is_named_result => {
                     AnalysisErrorKind::UnassignedNamedResult {
-                        name: body.local_decls()[local]
-                            .debug_name
-                            .clone()
-                            .unwrap_or_else(|| local.to_string()),
+                        name: name(local),
                         local,
                     }
                 }
                 Some(local) => AnalysisErrorKind::UninitializedLocal {
-                    name: body.local_decls()[local]
-                        .debug_name
-                        .clone()
-                        .unwrap_or_else(|| local.to_string()),
+                    name: name(local),
                     local,
                 },
             };
+            (location, kind)
+        })
+        .chain(repeated)
+        .collect();
+    errors.sort_by_key(|(location, _)| *location);
+    errors
+        .into_iter()
+        .map(|(location, kind)| {
             AnalysisError::new(program, body.def_id(), ErrorSite::Location(location), kind)
         })
         .collect()
 }
 
 /// The initialized locals on entry to each block, `None` for blocks that no
-/// executable path reaches.
-fn definite_initialization(body: &Body) -> IndexVec<BasicBlock, Option<InitState>> {
+/// executable path reaches. `join` combines the states of incoming edges:
+/// [`intersect`] for the locals initialized on every path, [`union`] for
+/// those initialized on some path.
+fn initialization(
+    body: &Body,
+    join: fn(&mut InitState, &InitState) -> bool,
+) -> IndexVec<BasicBlock, Option<InitState>> {
     let blocks = body.basic_blocks();
     let mut entry_states = IndexVec::from_elem_n(None, blocks.len());
     let mut arguments = IndexVec::from_elem_n(false, body.local_decls().len());
@@ -281,6 +335,7 @@ fn definite_initialization(body: &Body) -> IndexVec<BasicBlock, Option<InitState
         let mut walker = InitWalker {
             state,
             uninitialized_reads: None,
+            repeated_stores: None,
         };
         walker.visit_basic_block_data(block, data);
 
@@ -291,7 +346,7 @@ fn definite_initialization(body: &Body) -> IndexVec<BasicBlock, Option<InitState
                 state[local] = true;
             }
             let changed = match &mut entry_states[successor] {
-                Some(current) => meet(current, &state),
+                Some(current) => join(current, &state),
                 slot @ None => {
                     *slot = Some(state);
                     true
@@ -306,13 +361,30 @@ fn definite_initialization(body: &Body) -> IndexVec<BasicBlock, Option<InitState
 }
 
 /// Intersects `state` into `current`; returns whether `current` changed.
-fn meet(current: &mut InitState, state: &InitState) -> bool {
+fn intersect(current: &mut InitState, state: &InitState) -> bool {
     let mut changed = false;
     for (slot, &initialized) in current.iter_mut().zip(state) {
         changed |= *slot && !initialized;
         *slot &= initialized;
     }
     changed
+}
+
+/// Unites `state` into `current`; returns whether `current` changed.
+fn union(current: &mut InitState, state: &InitState) -> bool {
+    let mut changed = false;
+    for (slot, &initialized) in current.iter_mut().zip(state) {
+        changed |= !*slot && initialized;
+        *slot |= initialized;
+    }
+    changed
+}
+
+/// Where stores to single-assignment locals that may already hold a value
+/// are recorded.
+struct RepeatedStores<'a> {
+    body: &'a Body,
+    found: &'a mut BTreeSet<(Location, Local)>,
 }
 
 /// Applies a block's statements to an initialization state, optionally
@@ -322,10 +394,20 @@ struct InitWalker<'a> {
     /// Where `(location, Some(local))` reads of uninitialized locals are
     /// recorded; `None` while the fixed point is being computed.
     uninitialized_reads: Option<&'a mut BTreeSet<(Location, Option<Local>)>>,
+    /// Set while walking possible-initialization states.
+    repeated_stores: Option<RepeatedStores<'a>>,
 }
 
 impl Visitor for InitWalker<'_> {
     fn visit_local(&mut self, local: &Local, context: PlaceContext, location: Location) {
+        if let PlaceContext::MutatingUse(MutatingUseContext::Store | MutatingUseContext::Call) =
+            context
+            && self.state[*local]
+            && let Some(stores) = &mut self.repeated_stores
+            && stores.body.local_decls()[*local].single_assignment
+        {
+            stores.found.insert((location, *local));
+        }
         match context {
             // Writing one element keeps the others, which must hold values;
             // so must whatever a reference refers to.
