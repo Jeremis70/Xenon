@@ -5,7 +5,7 @@ use crate::frontend::ast;
 use crate::middle::cast::cast_kind;
 use crate::middle::thir::{Expr, ExprKind};
 use crate::source::Span;
-use crate::types::Type;
+use crate::types::{StructTable, Type};
 
 use super::FnCtxt;
 use super::literal::literal_class;
@@ -33,7 +33,7 @@ impl FnCtxt<'_, '_> {
             return Err(SemanticError::InvalidCast {
                 from: from.clone(),
                 to: ty.clone(),
-                note: invalid_cast_note(from, ty),
+                note: invalid_cast_note(from, ty, &self.globals.structs.table),
                 span,
             });
         };
@@ -52,9 +52,9 @@ impl FnCtxt<'_, '_> {
 }
 
 /// A hint for a cast that [`cast_kind`] rejects.
-fn invalid_cast_note(from: &Type, to: &Type) -> Option<&'static str> {
+fn invalid_cast_note(from: &Type, to: &Type, structs: &StructTable) -> Option<&'static str> {
     let pointer = |ty: &Type| matches!(ty, Type::Pointer(..));
-    if from.contains_reference() || to.contains_reference() {
+    if from.contains_reference(structs) || to.contains_reference(structs) {
         Some("references cannot be cast")
     } else if from.is_bool() || to.is_bool() {
         Some("`bool` has no casts; compare with `==` or use a conditional expression")

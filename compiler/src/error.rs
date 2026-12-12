@@ -218,8 +218,6 @@ pub enum SemanticError {
         "struct `{name}` contains itself; use a pointer `*{name}` to refer to another `{name}`"
     )]
     RecursiveStruct { name: String, span: Span },
-    #[error("field `{name}` cannot have reference type `{ty}`")]
-    ReferenceField { name: String, ty: Type, span: Span },
     #[error("`{found}` has no member `{name}`")]
     NoSuchMember {
         name: String,
@@ -484,7 +482,6 @@ impl SemanticError {
             | SemanticError::BuiltinTypeName { span, .. }
             | SemanticError::DuplicateMember { span, .. }
             | SemanticError::RecursiveStruct { span, .. }
-            | SemanticError::ReferenceField { span, .. }
             | SemanticError::NoSuchMember { span, .. }
             | SemanticError::MissingField { span, .. }
             | SemanticError::UnknownField { span, .. }

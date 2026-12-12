@@ -852,3 +852,123 @@ fn deferred_let_must_be_assigned_before_use() {
         "local `x` may be used before it is initialized"
     );
 }
+
+// ── Escape check ──────────────────────────────────────────────────────────────
+
+const VIEWS: &str = "struct P { i32 x; }\n\
+    impl P {\n\
+        fn unit() -> P { return P(x = 1); }\n\
+        fn get(&self) -> &i32 { return @self.x; }\n\
+    }\n\
+    struct V { &i32 r; }\n\
+    struct W { V v; }\n\
+    struct C { &i32 cur; }\n";
+
+#[test]
+fn references_into_parameters_may_be_returned() {
+    for src in [
+        "fn id(&i32 r) -> &i32 { return r; }",
+        "fn first(&[2]i32 a) -> &i32 { return @a[1]; }",
+        "fn fx(&P p) -> &i32 { return @p.x; }",
+        "fn fx(&mut P p) -> &i32 { return @p.x; }",
+        // A view passed by value carries references from the caller.
+        "fn pass(V v) -> &i32 { return v.r; }",
+        "fn wrap(&i32 r) -> W { return W(v = V(r = r)); }",
+        // A view may be passed down.
+        "fn read(V v) -> i32 { return v.r; }\n\
+         fn f() -> i32 { let i32 x = 1; return read(V(r = @x)); }",
+        "fn f() -> i32 { let i32 x = 1; let V v = V(r = @x); return v.r; }",
+        // Stores through a parameter of references that come from parameters.
+        "fn set(&mut C c, &i32 r) { c.cur = r; }",
+        // Raw pointers are not tracked.
+        "fn f() -> *i32 { let i32 x = 1; return @x; }",
+    ] {
+        checked(&format!("{VIEWS}{src}"));
+    }
+}
+
+#[test]
+fn references_to_function_storage_may_not_be_returned() {
+    let local = "cannot return a reference to `x`: it is a local variable and ends with the \
+                 function; return its value instead";
+    for (src, message) in [
+        ("fn f() -> &i32 { let i32 x = 1; return @x; }", local),
+        (
+            "fn f() -> &i32 { let i32 x = 1; let &i32 r = @x; return r; }",
+            local,
+        ),
+        (
+            "fn id(&i32 r) -> &i32 { return r; }\n\
+             fn f() -> &i32 { let i32 x = 1; return id(@x); }",
+            local,
+        ),
+        ("fn f() -> V { let i32 x = 1; return V(r = @x); }", local),
+        (
+            "fn f() -> W { let i32 x = 1; return W(v = V(r = @x)); }",
+            local,
+        ),
+        (
+            "fn f() -> (&i32, i32) { let i32 x = 1; return (@x, 2); }",
+            local,
+        ),
+        ("fn f() -> [1]&i32 { let i32 x = 1; return [@x]; }", local),
+        // A store through a local reference reaches the local it points to.
+        (
+            "fn f(&i32 p) -> C { let i32 x = 2; var C s = C(cur = p); \
+             let &mut C r = @s; r.cur = @x; return s; }",
+            local,
+        ),
+        (
+            "fn f(i32 p) -> &i32 { return @p; }",
+            "cannot return a reference to parameter `p`: it is passed by value and ends \
+             with the function; take the parameter by reference",
+        ),
+        (
+            "impl P { fn own(self) -> &i32 { return @self.x; } }",
+            "cannot return a reference to parameter `self`: it is passed by value and ends \
+             with the function; take the parameter by reference",
+        ),
+        (
+            "fn f() -> &i32 { return P.unit().get(); }",
+            "cannot return a reference to a temporary value: it ends with the function",
+        ),
+    ] {
+        assert_eq!(
+            error(&format!("{VIEWS}{src}")).to_string(),
+            message,
+            "{src}"
+        );
+    }
+}
+
+#[test]
+fn references_to_function_storage_may_not_be_stored_through_parameters() {
+    for (src, message) in [
+        (
+            "fn f(&mut C c) { let i32 x = 1; c.cur = @x; }",
+            "cannot store a reference to `x` through parameter `c`: `x` is a local variable \
+             and ends with the function",
+        ),
+        (
+            "fn f(&mut C c) { let &mut C d = c; let i32 x = 1; d.cur = @x; }",
+            "cannot store a reference to `x` through parameter `c`: `x` is a local variable \
+             and ends with the function",
+        ),
+        (
+            "fn f(&mut C c, i32 p) { c.cur = @p; }",
+            "cannot store a reference to parameter `p` through parameter `c`: `p` is passed \
+             by value and ends with the function; take the parameter by reference",
+        ),
+        (
+            "fn f(&mut C c) { c.cur = P.unit().get(); }",
+            "cannot store a reference to a temporary value through parameter `c`: it ends \
+             with the function",
+        ),
+    ] {
+        assert_eq!(
+            error(&format!("{VIEWS}{src}")).to_string(),
+            message,
+            "{src}"
+        );
+    }
+}

@@ -1704,3 +1704,32 @@ fn powers_in_types_that_cannot_hold_one() {
         );
     }
 }
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn reference_fields_run() {
+    let items = "struct Cursor { &mut u8 at; u8 step; }\n\
+        impl Cursor {\n\
+            fn bump(&mut self) { self.at += self.step; }\n\
+        }\n\
+        fn pick(&[3]u8 a, usize i) -> &u8 { return @a[i]; }";
+    // A `let` holder writes through its `&mut` field; a `var` holder also
+    // reseats it.
+    assert_eq!(
+        main_exit_with(
+            items,
+            "var u8 x = 1; var u8 y = 10; let Cursor k = Cursor(at = @x, step = 0); k.at += 2; \
+             var Cursor c = Cursor(at = @x, step = 4); \
+             c.bump(); c.at = @y; c.bump(); c.bump(); return x + y;",
+        ),
+        25
+    );
+    // A reference returned from a reference parameter.
+    assert_eq!(
+        main_exit_with(
+            items,
+            "let [3]u8 a = [5, 6, 7]; let &u8 r = pick(@a, 2); return r;"
+        ),
+        7
+    );
+}

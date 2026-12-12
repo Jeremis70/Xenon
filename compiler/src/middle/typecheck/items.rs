@@ -168,15 +168,6 @@ impl<'a> StructItems<'a> {
         let mut fields = Vec::with_capacity(decl.fields.len());
         for (index, field) in decl.fields.iter().enumerate() {
             let ty = self.resolve(&field.ty)?;
-            // A reference is bound once, where it is declared. A field has
-            // no such place: it is set whenever its struct is assigned.
-            if ty.contains_reference() {
-                return Err(SemanticError::ReferenceField {
-                    name: field.name.clone(),
-                    ty,
-                    span: field.span,
-                });
-            }
             self.add_member(id, &field.name, field.span, Member::Field(index as u32))?;
             fields.push(FieldDef {
                 name: field.name.clone(),

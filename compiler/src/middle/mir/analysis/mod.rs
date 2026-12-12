@@ -13,7 +13,9 @@
 //!
 //! # Module map
 //!
-//! - `flow`: reachability and definite initialization.
+//! - `escape`: references that may outlive their target (until the borrow
+//!   check replaces it).
+//! - `flow`: reachability, definite and possible initialization.
 //! - `known_panics`: operations that trap whenever they execute.
 //! - `liveness`: backward local liveness.
 //! - `runtime`: explicit arithmetic and shift checks.
@@ -21,12 +23,14 @@
 //!
 //! [`Visitor::visit_local`]: super::Visitor::visit_local
 
+mod escape;
 mod flow;
 mod known_panics;
 mod liveness;
 mod runtime;
 mod zero_sized;
 
+pub use escape::RefOrigin;
 pub use flow::{
     AnalysisError, AnalysisErrorKind, AnalysisErrors, analyze_program, reachable_blocks,
 };

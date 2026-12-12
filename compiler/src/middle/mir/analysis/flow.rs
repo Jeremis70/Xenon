@@ -29,6 +29,7 @@ use crate::middle::target::TargetSpec;
 use crate::source::Span;
 
 use super::edge_definition;
+use super::escape::{self, RefOrigin};
 
 /// A source-level flow error or an invalid-MIR precondition.
 #[derive(Debug, Clone, PartialEq, Error)]
@@ -84,6 +85,23 @@ pub enum AnalysisErrorKind {
         local: Local,
     },
 
+    /// A returned value may refer to storage that ends with the function.
+    #[error("{}", origin.returned())]
+    EscapingReference {
+        /// What the reference refers to.
+        origin: RefOrigin,
+    },
+
+    /// A reference to storage that ends with the function is stored where
+    /// the caller sees it, through a parameter's reference.
+    #[error("{}", origin.stored(param))]
+    StoredReference {
+        /// What the reference refers to.
+        origin: RefOrigin,
+        /// The parameter it is stored through.
+        param: String,
+    },
+
     /// A return reads `_0` before assigning the return value.
     #[error("return value may be uninitialized")]
     UninitializedReturn,
@@ -98,7 +116,12 @@ pub enum AnalysisErrorKind {
 }
 
 impl AnalysisError {
-    fn new(program: &MirProgram, def_id: DefId, site: ErrorSite, kind: AnalysisErrorKind) -> Self {
+    pub(super) fn new(
+        program: &MirProgram,
+        def_id: DefId,
+        site: ErrorSite,
+        kind: AnalysisErrorKind,
+    ) -> Self {
         let span = program
             .body(def_id)
             .map_or(Span::ZERO, |body| site_span(body, site));
@@ -144,6 +167,7 @@ pub fn analyze_program(
     for body in program.bodies() {
         if body.phase() == MirPhase::Built {
             errors.extend(check_body(program, body));
+            errors.extend(escape::check_body(program, body));
         } else {
             let kind = AnalysisErrorKind::InvalidPhase(body.phase());
             errors.push(AnalysisError::new(

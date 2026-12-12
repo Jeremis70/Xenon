@@ -501,7 +501,7 @@ impl FnCtxt<'_, '_> {
         let ty = frame
             .and_then(|frame| frame.break_ty)
             .unwrap_or(Type::Int(64));
-        if ty.contains_reference() {
+        if ty.contains_reference(&self.globals.structs.table) {
             return Err(SemanticError::ReferenceLoop { ty, span });
         }
         let condition = Box::new(LoopCondition {
