@@ -4,7 +4,7 @@ This page lists low-level control primitives currently documented.
 
 ## Primitives
 
-```xe
+```text
 goto label;
 label:
 nop;

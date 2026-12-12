@@ -31,6 +31,7 @@ This page documents currently listed primitive and numeric type ideas.
 Pointers use a prefix `*` followed by the pointee type:
 
 ```xe
+let u32 x = 0;
 let *u32 p = @x;
 let **u32 p_to_p = @p;
 ```
@@ -56,6 +57,9 @@ Pointers are opaque: reading or writing the pointee requires an explicit
 dereference with `*`.
 
 ```xe
+//# var u32 x = 0;
+//# let *u32 p = @x;
+//# let *mut u32 w = @x;
 let u32 value = *p; // read through the pointer
 *w = 7;             // write through the pointer; `*p = 7` is an error
 ```
@@ -172,6 +176,8 @@ Most code never names a tuple type. Multiple function results
 right away with a destructuring declaration:
 
 ```xe
+fn foo() -> u32 x, u32 y { return 1, 2; }
+
 let u32 x, u32 y = foo();
 let u32 first, _ = foo();           // `_` ignores a value
 let i32 a, (bool b, u8 c) = 1, (true, 2);
@@ -230,6 +236,8 @@ Indexing is zero-based and accepts any integer type. An element of a place
 is readable, assignable, and addressable:
 
 ```xe
+var [5]u8 values = [10, 20, 30, 40, 50];
+var [2][3]i32 grid = [[1, 2, 3], [4, 5, 6]];
 let u8 first = values[0];
 values[1] += 1;
 let &u8 element = @values[2];
@@ -257,6 +265,7 @@ overflow mode. Empty arrays have no valid index.
 Multiple indices are supported only in a plain assignment:
 
 ```xe
+var [5]u8 values = [10, 20, 30, 40, 50];
 values[0, 2, 4] = 1;
 ```
 
@@ -294,12 +303,12 @@ never changes a value silently: it is exact or it panics.**
 | pointer to pointer, reference to pointer, `usize` to/from pointer | always | — |
 
 ```xe
-let i32 total = 200;
-let u8 code = total as u8;    // checked: panics unless 0 <= total <= 255
-let i64 wide = total as i64;  // lossless: no check
-let f64 x = 2.5;
-let i32 n = x as i32;         // panics: 2.5 is not a whole number
-let u8 bad = 300 as u8;       // compile error: 300 is out of range for `u8`
+fn convert(i32 total, f64 x) {
+    let u8 code = total as u8;    // checked: panics unless 0 <= total <= 255
+    let i64 wide = total as i64;  // lossless: no check
+    let i32 n = x as i32;         // checked: panics for 2.5, not a whole number
+    let u8 bad = 300 as u8;       // error: literal 300 is out of range for type `u8`
+}
 ```
 
 Whether a cast between `usize`/`isize` and another integer type needs a check

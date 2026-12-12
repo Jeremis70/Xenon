@@ -15,7 +15,21 @@ For full navigation, see [SUMMARY.md](SUMMARY.md).
 
 ## Documentation conventions
 
-- Syntax examples use `xe` code blocks.
+- Syntax examples use `xe` code blocks. A test (`compiler/tests/doc_examples.rs`)
+  runs `xenonc check` on each one:
+  - An untagged block must compile. Statements outside any function are
+    checked inside an entry function. A line ending in
+    `// error: <message>` is an error case: the block compiles without it and
+    fails with exactly that message, at that line, with it.
+  - ` ```xe fails ` marks a block that is an error case as a whole, with one
+    `// error: <message>` line.
+  - ` ```xe planned ` marks a block using a feature that is not implemented
+    yet. It must fail at a line marked `// planned`.
+  - ` ```xe sketch ` marks a block that only shows the shape of a construct
+    (`{ ... }`). It is not checked.
+  - Lines starting with `//# ` are setup the test compiles but that the
+    example is not about.
+  - Grammar summaries that are not code use `text` blocks.
 - Items marked **Uncertain** are copied from draft notes and not finalized.
 - Missing sections intentionally include TODO placeholders.
 

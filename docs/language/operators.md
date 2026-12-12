@@ -61,7 +61,8 @@ Dereference expressions are assignable places, so assignment can write through
 a pointer:
 
 ```xe
-let *u32 p = @x;
+var u32 x = 0;
+let *mut u32 p = @x;
 *p = 42;
 *p += 1;   // reads, updates, and writes back through the same address
 ```
@@ -159,12 +160,13 @@ Draft suffixes for overflow-sensitive operations:
 
 Example:
 
-```xe
-a + b
-a +% b
-a +| b
-a +? b
-u8 result, bool overflow = a +? b;
+```xe planned
+let u8 a = 20;
+let u8 b = 10;
+let u8 sum = a + b;
+let u8 wrapped = a +% b;               // planned: wrapping
+let u8 saturated = a +| b;             // planned: saturating
+let u8 checked, bool overflow = a +? b; // planned: checked
 ```
 
 Combined suffixes are documented as possible (`+%?`, `+|?`).

@@ -9,10 +9,13 @@ loop (see [Control Flow](control-flow.md)); it is not a value yet, so it
 cannot be stored or passed around.
 
 ```xe
-for i32 i in 0 to 10 { ... }      // 0, 1, .. 10: `to` includes the end
-for i32 i in 0 until 10 { ... }   // 0, 1, .. 9: `until` stops before it
-for i in 0 until n by 4 { ... }   // 0, 4, 8, ..
-for i in a to b by -1 { ... }     // counts down
+let i32 n = 12;
+let i32 a = 5;
+let i32 b = 1;
+for i32 i in 0 to 10 { }      // 0, 1, .. 10: `to` includes the end
+for i32 i in 0 until 10 { }   // 0, 1, .. 9: `until` stops before it
+for i in 0 until n by 4 { }   // 0, 4, 8, ..
+for i in a to b by -1 { }     // counts down
 ```
 
 Both bounds have the same integer type and are evaluated once, the start
@@ -44,9 +47,11 @@ Draft. A slice is a view over contiguous elements with:
 
 Examples:
 
-```xe
-array[0 to 10] = 3;
-Slice s = array[0 to 10];
+```xe planned
+var [11]i32 array = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+let [11]i32 array2 = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
+array[0 to 10] = 3;                 // planned: slices
+let Slice s = array[0 to 10];
 array[0 to 10] = array[10 to 0];
 array[0 to 10] = array2[0 to 10];
 ```
@@ -57,7 +62,9 @@ Assignment requires equal lengths, but stride may differ.
 
 Draft notes say functions that accept arrays should also accept slices.
 
-```xe
-any(x == 3 for x in array);
-any(x == 3 for x in s);
+```xe planned
+let [4]i32 array = [1, 2, 3, 4];
+let Slice s = array[0 to 3];        // planned: slices
+any(x == 3 for x in array);         // planned: generator arguments
+any(x == 3 for x in s);             // planned: both
 ```

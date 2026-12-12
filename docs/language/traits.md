@@ -6,8 +6,8 @@ This page summarizes special trait-like protocols currently described in the dra
 
 `Iterable` allows use in `for (each x in obj)` loops.
 
-```xe
-impl Iterable for u32 -> u1 {
+```xe planned
+impl Iterable for u32 -> u1 {    // planned: traits
     yield (x >> 0) & 1
     yield (x >> 1) & 1
 }
@@ -17,12 +17,12 @@ impl Iterable for u32 -> u1 {
 
 `Indexable_get` and `Indexable_set` provide `obj[index]` read/write behavior.
 
-```xe
-impl Indexable_get for u32 -> u1 {
+```xe planned
+impl Indexable_get for u32 -> u1 {    // planned: traits
     x[i] => (x >> i) & 1
 }
 
-impl Indexable_set for u32 {
+impl Indexable_set for u32 {    // planned: traits
     x[i] = value => x = (x & ~(1 << i)) | ((value & 1) << i)
 }
 ```
@@ -31,9 +31,9 @@ impl Indexable_set for u32 {
 
 `Callable` allows custom function-like objects.
 
-```xe
-struct Closure { ... }
-impl Callable for Closure {
+```xe planned
+struct Closure { i32 captured; }
+impl Callable for Closure {    // planned: traits
     call(args) => { ... }
 }
 ```

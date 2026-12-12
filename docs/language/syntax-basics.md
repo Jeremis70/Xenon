@@ -18,6 +18,7 @@ once on every path before it is read; a `var` may be assigned any number of
 times. Lists work the same way:
 
 ```xe
+let i32 n = -4;
 let i32 sign;
 if n < 0 { sign = -1; } else { sign = 1; }
 let i32 a, b;            // both `i32`
@@ -66,7 +67,7 @@ pointer requires an explicit cast such as `address as *u32` (see
 
 ## Conditionals
 
-```xe
+```xe sketch
 if (condition) { ... }
 else if (condition) { ... }
 else { ... }
@@ -74,22 +75,27 @@ else { ... }
 
 `unless` runs its block when the condition is false. It takes no `else`:
 
-```xe
+```xe sketch
 unless (condition) { ... }
 ```
 
 `if` can also be used as an expression:
 
 ```xe
-u8 y = 5 if (condition) else 10;
+let bool condition = true;
+let u8 y = 5 if (condition) else 10;
 ```
 
 A simple statement (`return`, `break`, `continue`, an assignment, or an
 expression statement) can end with a trailing `if` or `unless` condition:
 
 ```xe
-return x if (done);
-count++ unless (skip);
+fn f(u8 x, bool done, bool skip) -> u8 {
+    var u8 count = 0;
+    return x if (done);
+    count++ unless (skip);
+    return count;
+}
 ```
 
 ## Tuples and parallel assignment
@@ -98,6 +104,9 @@ A `let` or `var` can declare several variables at once from a tuple, and
 nest:
 
 ```xe
+fn divmod(i32 n, i32 d) -> i32 q, i32 r { q = n / d; r = n % d; return; }
+
+let (i32, i32) point = (3, 4);
 let i32 q, i32 r = divmod(17, 5);
 let i32 a, (bool b, _) = 1, (true, 2);
 let (i32 x, i32 y) = point;            // same as `let i32 x, i32 y = point;`
@@ -107,6 +116,9 @@ When the names of a list all have the same type, it can be written once,
 on the first name:
 
 ```xe
+fn divmod(i32 n, i32 d) -> i32 q, i32 r { q = n / d; r = n % d; return; }
+
+let (i32, i32, i32) triple = (1, 2, 3);
 let i32 a, b = 0, 1;                   // both `i32`
 let i32 q, r = divmod(17, 5);
 let i32 a, _, c = triple;              // `_` takes no type either way
@@ -119,7 +131,7 @@ error, since a reader could not tell which type a lone name takes:
 
 ```xe
 let i32 a, bool b = 0, true;           // ok: each name is typed
-let i32 a, bool b, c = 0, true, 1;     // error
+let i32 a, bool b, c = 0, true, 1;     // error: either every name has its own type, or only the first one does and the others share it
 ```
 
 A list in parentheses is a list of its own and follows the rule by itself.
@@ -134,6 +146,11 @@ right is evaluated first, left to right, and then stored into each target,
 left to right. Every target must be writable. This makes swaps work:
 
 ```xe
+//# fn divmod(i32 n, i32 d) -> i32 q, i32 r { q = n / d; r = n % d; return; }
+//# var i32 a = 1;
+//# var i32 b = 2;
+//# var (i32, i32) t = (3, 4);
+//# var i32 r = 0;
 a, b = b, a;
 t.0, t.1 = t.1, t.0;
 _, r = divmod(9, 4);        // `_` discards a value
@@ -160,11 +177,21 @@ A `.` followed by a name reads a member of a struct, and a `.` followed by
 a number reads an element of a tuple. They chain freely:
 
 ```xe
+//# struct Rect { f64 width; f64 height; }
+//# impl Rect {
+//#     f64 area { return self.width * self.height; }
+//#     fn scale(&mut self, f64 k) { self.width *= k; self.height *= k; }
+//#     fn unit() -> Rect { return Rect(width = 1.0, height = 1.0); }
+//# }
+//# struct Point { i32 x; i32 y; }
+//# struct Line { Point from; (Point, Point) ends; }
+//# var Rect rect = Rect(width = 3.0, height = 4.0);
+//# var Line line = Line(from = Point(x = 0, y = 0), ends = (Point(x = 1, y = 1), Point(x = 2, y = 2)));
 let f64 w = rect.width;         // a field
 let f64 a = rect.area;          // a computed property
 rect.scale(2.0);                // a method call
 let Rect u = Rect.unit();       // an associated function
-line.to.0.y += 4;               // a field of a tuple element of a field
+line.ends.0.y += 4;             // a field of a tuple element of a field
 ```
 
 A field or element of a `var` can be assigned; the result of a call or a
