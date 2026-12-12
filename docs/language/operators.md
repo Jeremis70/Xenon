@@ -102,8 +102,8 @@ rules, but Xenon's lifetime and aliasing rules are not finalized.
 `value as Type` converts a value to another type. A cast is exact or it
 panics; see [Conversions](types.md#conversions) for the rules.
 
-`as` binds tighter than every binary operator and looser than the prefix
-operators, and casts chain left to right:
+`as` binds tighter than every binary operator except `**`, and looser than
+`**` and the prefix operators. Casts chain left to right:
 
 | Expression | Parses as |
 | --- | --- |
