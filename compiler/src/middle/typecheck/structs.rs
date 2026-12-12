@@ -10,7 +10,7 @@ use crate::frontend::ast;
 use crate::middle::ops::IndirectionKind;
 use crate::middle::thir::{Expr, ExprKind};
 use crate::source::Span;
-use crate::types::{StructId, StructTy, Type};
+use crate::types::{Mutability, StructId, StructTy, Type};
 
 use super::expr::Access;
 use super::items::{Member, ReceiverKind};
@@ -132,7 +132,13 @@ impl FnCtxt<'_, '_> {
             }
             // A read runs the getter on a reference to the value.
             Some(Member::Property { getter }) => match access {
-                Access::Value => self.call(*getter, name, Some(reference_to(base)), &[], span),
+                Access::Value => self.call(
+                    *getter,
+                    name,
+                    Some(reference_to(base, Mutability::Not)),
+                    &[],
+                    span,
+                ),
                 Access::Place => Err(SemanticError::PropertyNotAssignable {
                     name: name.to_owned(),
                     ty: struct_ty.name.to_string(),
@@ -179,7 +185,7 @@ impl FnCtxt<'_, '_> {
             }) => {
                 let receiver = match kind {
                     ReceiverKind::Value => receiver,
-                    ReceiverKind::Reference => reference_to(receiver),
+                    ReceiverKind::Reference(mutability) => reference_to(receiver, *mutability),
                 };
                 self.call(*def, name, Some(receiver), args, span)
             }
@@ -213,9 +219,9 @@ impl FnCtxt<'_, '_> {
 ///
 /// `value` need not be a place: MIR construction gives a value a temporary
 /// to refer to.
-fn reference_to(value: Expr) -> Expr {
+fn reference_to(value: Expr, mutability: Mutability) -> Expr {
     Expr {
-        ty: IndirectionKind::Reference.pointer_to(value.ty.clone()),
+        ty: IndirectionKind::Reference.pointer_to(value.ty.clone(), mutability),
         span: value.span,
         kind: ExprKind::AddressOf {
             kind: IndirectionKind::Reference,

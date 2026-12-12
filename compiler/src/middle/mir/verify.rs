@@ -423,7 +423,7 @@ impl Checker<'_> {
                     self.report(VerifyErrorKind::UnknownStruct(struct_ty.id));
                 }
             }
-            Type::Pointer(inner) | Type::Reference(inner) | Type::Array(inner, _) => {
+            Type::Pointer(inner, _) | Type::Reference(inner, _) | Type::Array(inner, _) => {
                 self.check_structs_exist(inner)
             }
             Type::Tuple(elems) => elems.iter().for_each(|elem| self.check_structs_exist(elem)),

@@ -12,7 +12,7 @@ use std::fmt;
 use num_bigint::BigInt;
 
 use crate::middle::ids::DefId;
-use crate::types::{StructTable, StructTy, Type};
+use crate::types::{Mutability, StructTable, StructTy, Type};
 
 pub use crate::middle::ops::{BinOp, CastKind, IndirectionKind, UnOp};
 
@@ -453,7 +453,7 @@ fn zero_value(ty: &Type, structs: &StructTable) -> Option<ConstValue> {
         ConstValue::Int(BigInt::ZERO)
     } else if ty.is_float() {
         ConstValue::Float(0.0)
-    } else if matches!(ty, Type::Pointer(_)) {
+    } else if matches!(ty, Type::Pointer(..)) {
         ConstValue::Address(BigInt::ZERO)
     } else if matches!(ty, Type::Struct(_) | Type::Array(..)) && ty.is_zero_sized(structs) {
         // Not spelled out field by field: the fields of a struct without
@@ -524,8 +524,9 @@ pub enum Rvalue {
     /// `true` if the cast of the operand to the given type would not
     /// represent its value exactly. Never traps, whatever the value.
     CastLoses(CastKind, Operand, Type),
-    /// Takes the address of a place, producing a `*T` or `&T`.
-    AddressOf(IndirectionKind, Place),
+    /// Takes the address of a place, producing a `*T` or `&T`, or with
+    /// [`Mutability::Mut`] a `*mut T` or `&mut T`.
+    AddressOf(IndirectionKind, Mutability, Place),
     /// Builds a compound value from its elements, in one step. Its type is
     /// derived from the operands.
     Aggregate(AggregateKind, Vec<Operand>),
@@ -669,8 +670,13 @@ impl fmt::Display for Rvalue {
             Rvalue::CastLoses(kind, operand, ty) => {
                 write!(f, "CastLoses({operand} as {ty} ({kind:?}))")
             }
-            Rvalue::AddressOf(IndirectionKind::Pointer, place) => write!(f, "@raw {place}"),
-            Rvalue::AddressOf(IndirectionKind::Reference, place) => write!(f, "@ref {place}"),
+            Rvalue::AddressOf(kind, mutability, place) => {
+                let kind = match kind {
+                    IndirectionKind::Pointer => "raw",
+                    IndirectionKind::Reference => "ref",
+                };
+                write!(f, "@{kind} {}{place}", mutability.prefix_str())
+            }
             Rvalue::Aggregate(kind, operands) => {
                 let array = matches!(kind, AggregateKind::Array(..));
                 if let AggregateKind::Struct(struct_ty) = kind {

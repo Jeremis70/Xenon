@@ -14,7 +14,7 @@ use crate::frontend::ast;
 use crate::index::IndexVec;
 use crate::middle::ids::DefId;
 use crate::source::Span;
-use crate::types::{FieldDef, StructDef, StructId, StructTable, Type};
+use crate::types::{FieldDef, Mutability, StructDef, StructId, StructTable, Type};
 
 /// What a name after `.` denotes on a struct.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -36,8 +36,8 @@ pub(super) enum Member {
 pub(super) enum ReceiverKind {
     /// `self`: a copy of the value.
     Value,
-    /// `&self`: a reference to the value.
-    Reference,
+    /// `&self` or `&mut self`: a reference to the value.
+    Reference(Mutability),
 }
 
 /// The members of one struct by name, each with where it is declared.
@@ -238,7 +238,10 @@ impl<'a> StructItems<'a> {
                     ast::ImplMember::Property(property) => {
                         let getter = items.push(FnItem {
                             name: &property.name,
-                            receiver: Some(ast::Receiver::Reference(property.name_span)),
+                            receiver: Some(ast::Receiver::Reference(
+                                Mutability::Not,
+                                property.name_span,
+                            )),
                             params: &[],
                             returns: &[],
                             property_ty: Some(&property.ty),
@@ -262,9 +265,9 @@ impl<'a> StructItems<'a> {
                         def,
                         receiver: ReceiverKind::Value,
                     },
-                    Some(ast::Receiver::Reference(_)) => Member::Method {
+                    Some(ast::Receiver::Reference(mutability, _)) => Member::Method {
                         def,
-                        receiver: ReceiverKind::Reference,
+                        receiver: ReceiverKind::Reference(mutability),
                     },
                     None => Member::AssocFn(def),
                 };
@@ -279,7 +282,7 @@ impl<'a> StructItems<'a> {
         let ty = self.table.ty(owner);
         match receiver {
             ast::Receiver::Value(_) => ty,
-            ast::Receiver::Reference(_) => Type::Reference(Box::new(ty)),
+            ast::Receiver::Reference(mutability, _) => Type::Reference(Box::new(ty), mutability),
         }
     }
 
@@ -325,8 +328,12 @@ impl<'a> StructItems<'a> {
         use ast::TypeExprKind as Kind;
         Ok(match &ty.kind {
             Kind::Primitive(ty) => ty.clone(),
-            Kind::Pointer(inner) => Type::Pointer(Box::new(self.resolve(inner)?)),
-            Kind::Reference(inner) => Type::Reference(Box::new(self.resolve(inner)?)),
+            Kind::Pointer(inner, mutability) => {
+                Type::Pointer(Box::new(self.resolve(inner)?), *mutability)
+            }
+            Kind::Reference(inner, mutability) => {
+                Type::Reference(Box::new(self.resolve(inner)?), *mutability)
+            }
             Kind::Array(elem, len) => Type::Array(Box::new(self.resolve(elem)?), *len),
             Kind::Tuple(elems) => Type::Tuple(
                 elems

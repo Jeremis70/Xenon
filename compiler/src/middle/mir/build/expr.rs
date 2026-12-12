@@ -192,8 +192,12 @@ impl Builder<'_> {
                 (block, Rvalue::Cast(*kind, operand, expr.ty.clone()))
             }
             ExprKind::AddressOf { kind, place } => {
+                let mutability = expr
+                    .ty
+                    .indirect_mutability()
+                    .expect("an address has a pointer or reference type");
                 let (block, place) = unpack!(self.as_place(block, place));
-                (block, Rvalue::AddressOf(*kind, place))
+                (block, Rvalue::AddressOf(*kind, mutability, place))
             }
             ExprKind::Call { .. } | ExprKind::If { .. } | ExprKind::Loop { .. } => {
                 let (block, temp) = unpack!(self.as_temp(block, expr));

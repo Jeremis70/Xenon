@@ -9,7 +9,7 @@ use xenonc::middle::target::TargetSpec;
 use xenonc::middle::thir::pretty::thir_program_to_string;
 use xenonc::middle::thir::{BindingKind, ExprKind, StmtKind, ThirProgram};
 use xenonc::middle::typecheck::check_program;
-use xenonc::types::{MAX_INT_WIDTH, Type};
+use xenonc::types::{MAX_INT_WIDTH, Mutability, Type};
 
 const TARGET: TargetSpec = TargetSpec::new(64);
 
@@ -457,7 +457,7 @@ fn address_literal_comparisons_take_the_pointer_type_in_either_order() {
         let ExprKind::Binary { lhs, rhs, .. } = &expr.kind else {
             panic!("expected comparison");
         };
-        let pointer_ty = Type::Pointer(Box::new(Type::Int(32)));
+        let pointer_ty = Type::Pointer(Box::new(Type::Int(32)), Mutability::Not);
         assert_eq!(lhs.ty, pointer_ty, "{source}");
         assert_eq!(rhs.ty, pointer_ty, "{source}");
     }
@@ -477,7 +477,7 @@ fn address_of_comparisons_take_the_returned_reference_type_in_either_order() {
         let ExprKind::Binary { lhs, rhs, .. } = &expr.kind else {
             panic!("expected comparison");
         };
-        let reference_ty = Type::Reference(Box::new(Type::Int(32)));
+        let reference_ty = Type::Reference(Box::new(Type::Int(32)), Mutability::Not);
         assert_eq!(lhs.ty, reference_ty, "{source}");
         assert_eq!(rhs.ty, reference_ty, "{source}");
     }
@@ -556,7 +556,7 @@ fn reference_loop_type_from_context_is_error() {
         let err = error(&format!("fn f(&i32 value)->&i32 {{ return {expr}; }}"));
         assert!(
             matches!(err, SemanticError::ReferenceLoop { ref ty, .. }
-                if *ty == Type::Reference(Box::new(Type::Int(32)))),
+                if *ty == Type::Reference(Box::new(Type::Int(32)), Mutability::Not)),
             "unexpected error: {err}"
         );
         assert!(err.span().is_some(), "loop diagnostic must have a span");

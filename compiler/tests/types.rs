@@ -1,7 +1,7 @@
 use num_bigint::BigInt;
 use xenonc::error::TypeError;
 use xenonc::source::Span;
-use xenonc::types::{FieldDef, MAX_INT_WIDTH, StructDef, StructTable, Type};
+use xenonc::types::{FieldDef, MAX_INT_WIDTH, Mutability, StructDef, StructTable, Type};
 
 #[test]
 fn integer_widths_are_limited_to_the_supported_range() {
@@ -54,7 +54,7 @@ fn classification_predicates() {
     assert!(Type::USize.is_unsigned_integer());
     assert!(Type::BFloat16.is_float());
     assert!(!Type::Bool.is_integer());
-    assert!(Type::Reference(Box::new(Type::Bool)).is_indirect());
+    assert!(Type::Reference(Box::new(Type::Bool), Mutability::Not).is_indirect());
     let structs = StructTable::default();
     assert!(Type::Int(0).is_zero_sized(&structs) && Type::UInt(0).is_zero_sized(&structs));
     assert!(!Type::UInt(1).is_zero_sized(&structs) && !Type::Bool.is_zero_sized(&structs));

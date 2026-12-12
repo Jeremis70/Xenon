@@ -25,7 +25,7 @@ use crate::types::Type;
 /// pointers and to and from `usize`. References, `bool`, and tuples have no
 /// casts.
 pub fn cast_kind(from: &Type, to: &Type) -> Option<CastKind> {
-    let pointer = |ty: &Type| matches!(ty, Type::Pointer(_));
+    let pointer = |ty: &Type| matches!(ty, Type::Pointer(..));
     Some(match (from, to) {
         _ if from.is_integer() && to.is_integer() => CastKind::IntToInt,
         _ if from.is_integer() && to.is_float() => CastKind::IntToFloat,

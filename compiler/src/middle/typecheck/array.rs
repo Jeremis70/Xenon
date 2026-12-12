@@ -7,7 +7,7 @@ use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ops::{CastKind, IndirectionKind};
 use crate::middle::thir::{Expr, ExprKind, Literal, Stmt, StmtKind};
 use crate::source::Span;
-use crate::types::Type;
+use crate::types::{Mutability, Type};
 
 use super::FnCtxt;
 use super::expr::needs_context;
@@ -151,7 +151,7 @@ impl FnCtxt<'_, '_> {
         let base = self.check_assign_target(base)?;
         let base_ty = base.ty.clone();
         let pointer = Expr {
-            ty: Type::Reference(Box::new(base_ty.clone())),
+            ty: Type::Reference(Box::new(base_ty.clone()), Mutability::Mut),
             span,
             kind: ExprKind::AddressOf {
                 kind: IndirectionKind::Reference,
@@ -169,7 +169,7 @@ impl FnCtxt<'_, '_> {
             let place = self.check_index(base.clone(), index, span)?;
             let ty = place.ty.clone();
             let pointer = Expr {
-                ty: Type::Pointer(Box::new(ty.clone())),
+                ty: Type::Pointer(Box::new(ty.clone()), Mutability::Mut),
                 span,
                 kind: ExprKind::AddressOf {
                     kind: IndirectionKind::Pointer,

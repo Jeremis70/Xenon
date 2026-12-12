@@ -6,7 +6,7 @@ use xenonc::frontend::ast::{
 use xenonc::frontend::lexer::lex;
 use xenonc::frontend::parser::Parser;
 use xenonc::frontend::tokens::Span;
-use xenonc::types::Type;
+use xenonc::types::{Mutability, Type};
 
 fn bi(n: i64) -> BigInt {
     BigInt::from(n)
@@ -291,6 +291,7 @@ fn parse_program_parses_minimal_function() {
             name: None,
             ty: prim(Type::UInt(32)),
             default: None,
+            mutability: Mutability::Not,
             span: Span::ZERO,
         }]
     );
@@ -318,12 +319,14 @@ fn parse_function_with_parameters() {
                 name: Some("x".to_string()),
                 ty: prim(Type::UInt(32)),
                 default: None,
+                mutability: Mutability::Not,
                 span: Span::ZERO
             },
             Binding {
                 name: Some("y".to_string()),
                 ty: prim(Type::UInt(64)),
                 default: None,
+                mutability: Mutability::Not,
                 span: Span::ZERO
             },
         ]
@@ -660,7 +663,10 @@ fn parse_var_decl_pointer_type() {
     match &program.functions[0].body[0].kind {
         StmtKind::VarDecl(binding) => {
             assert_eq!(binding.name.as_deref(), Some("p"));
-            assert_eq!(binding.ty, Type::Pointer(Box::new(Type::Int(32))));
+            assert_eq!(
+                binding.ty,
+                Type::Pointer(Box::new(Type::Int(32)), Mutability::Not)
+            );
         }
         other => panic!("expected VarDecl, got {:?}", other),
     }
@@ -676,7 +682,10 @@ fn parse_var_decl_reference_type() {
     match &program.functions[0].body[0].kind {
         StmtKind::VarDecl(binding) => {
             assert_eq!(binding.name.as_deref(), Some("r"));
-            assert_eq!(binding.ty, Type::Reference(Box::new(Type::Int(32))));
+            assert_eq!(
+                binding.ty,
+                Type::Reference(Box::new(Type::Int(32)), Mutability::Not)
+            );
         }
         other => panic!("expected VarDecl, got {:?}", other),
     }
@@ -694,7 +703,10 @@ fn parse_var_decl_nested_pointer_reference() {
             assert_eq!(binding.name.as_deref(), Some("p"));
             assert_eq!(
                 binding.ty,
-                Type::Pointer(Box::new(Type::Reference(Box::new(Type::Int(32)))))
+                Type::Pointer(
+                    Box::new(Type::Reference(Box::new(Type::Int(32)), Mutability::Not)),
+                    Mutability::Not
+                )
             );
         }
         other => panic!("expected VarDecl, got {:?}", other),
@@ -711,7 +723,10 @@ fn parse_function_with_pointer_param() {
     let f = &program.functions[0];
     assert_eq!(f.params.len(), 1);
     assert_eq!(f.params[0].name.as_deref(), Some("p"));
-    assert_eq!(f.params[0].ty, Type::Pointer(Box::new(Type::Int(32))));
+    assert_eq!(
+        f.params[0].ty,
+        Type::Pointer(Box::new(Type::Int(32)), Mutability::Not)
+    );
 }
 
 #[test]
@@ -722,7 +737,10 @@ fn parse_pointer_return_type() {
     let program = parser.parse_program().expect("parsing should succeed");
 
     let f = &program.functions[0];
-    assert_eq!(result_types(f), [Type::Pointer(Box::new(Type::Int(32)))]);
+    assert_eq!(
+        result_types(f),
+        [Type::Pointer(Box::new(Type::Int(32)), Mutability::Not)]
+    );
 }
 
 // ── Pointer / Reference expressions ───────────────────────────────────────────
@@ -1032,7 +1050,10 @@ fn parse_tuple_types() {
         decl("fn f(){ let (i32, (bool, *u8)) x = y; }"),
         Type::Tuple(vec![
             Type::Int(32),
-            Type::Tuple(vec![Type::Bool, Type::Pointer(Box::new(Type::UInt(8)))]),
+            Type::Tuple(vec![
+                Type::Bool,
+                Type::Pointer(Box::new(Type::UInt(8)), Mutability::Not)
+            ]),
         ])
     );
 }
@@ -1276,7 +1297,7 @@ fn type_expressions_carry_spans() {
     let src = "fn f(*i32 p) {}";
     let f = parse_function(src);
     let ty = &f.params[0].ty;
-    assert_eq!(*ty, Type::Pointer(Box::new(Type::Int(32))));
+    assert_eq!(*ty, Type::Pointer(Box::new(Type::Int(32)), Mutability::Not));
     assert_eq!(&src[ty.span.start..ty.span.end], "*i32");
 }
 
@@ -1497,7 +1518,7 @@ fn receiver_forms_parse() {
     assert!(functions[0].params.is_empty());
     assert!(matches!(
         functions[1].receiver,
-        Some(Receiver::Reference(_))
+        Some(Receiver::Reference(Mutability::Not, _))
     ));
     assert_eq!(functions[1].params.len(), 1);
     assert!(functions[2].receiver.is_none());
@@ -2020,10 +2041,11 @@ fn double_pointer_type_parses_through_the_power_token() {
     let program = Parser::new(&tokens)
         .parse_program()
         .expect("parsing should succeed");
-    let TypeExprKind::Pointer(inner) = &program.functions[0].params[0].ty.kind else {
+    let TypeExprKind::Pointer(inner, Mutability::Not) = &program.functions[0].params[0].ty.kind
+    else {
         panic!("expected a pointer type");
     };
-    let TypeExprKind::Pointer(innermost) = &inner.kind else {
+    let TypeExprKind::Pointer(innermost, Mutability::Not) = &inner.kind else {
         panic!("expected a pointer to a pointer");
     };
     assert_eq!(innermost.kind, TypeExprKind::Primitive(Type::UInt(8)));
@@ -2040,4 +2062,199 @@ fn statement_can_start_with_double_deref() {
         panic!("expected a dereference");
     };
     assert!(matches!(inner.kind, ExprKind::Deref(_)));
+}
+
+/// The source text a span covers.
+fn spanned(src: &str, span: Span) -> &str {
+    &src[span.start..span.end]
+}
+
+#[test]
+fn let_and_var_record_their_mutability() {
+    let body = parse_body("fn f() { let i32 a = 1; var i32 b = 2; }");
+    let StmtKind::VarDecl(a) = &body[0].kind else {
+        panic!("expected a declaration");
+    };
+    let StmtKind::VarDecl(b) = &body[1].kind else {
+        panic!("expected a declaration");
+    };
+    assert_eq!(
+        (a.mutability, b.mutability),
+        (Mutability::Not, Mutability::Mut)
+    );
+    assert!(a.default.is_some() && b.default.is_some());
+}
+
+#[test]
+fn var_lists_make_every_name_mutable() {
+    let mut names = Vec::new();
+    let pattern = let_pattern("fn f() { var i32 q, i32 r = divmod(7, 2); }");
+    let Pattern::Tuple(items, _) = &pattern else {
+        panic!("expected a list");
+    };
+    for item in items {
+        let Pattern::Binding(binding) = item else {
+            panic!("expected a name");
+        };
+        assert_eq!(binding.mutability, Mutability::Mut);
+    }
+    declared(&pattern, &mut names);
+    assert_eq!(names, ["i32 q", "i32 r"]);
+}
+
+#[test]
+fn deferred_declarations_have_no_value() {
+    let body = parse_body("fn f() { let i32 x; var bool y; }");
+    for (stmt, mutability) in body.iter().zip([Mutability::Not, Mutability::Mut]) {
+        let StmtKind::VarDecl(binding) = &stmt.kind else {
+            panic!("expected a declaration, got {:?}", stmt.kind);
+        };
+        assert!(binding.default.is_none());
+        assert_eq!(binding.mutability, mutability);
+    }
+}
+
+#[test]
+fn deferred_lists_with_own_and_shared_types() {
+    for (src, expected) in [
+        ("fn f() { let i32 a, bool b; }", ["i32 a", "bool b"]),
+        ("fn f() { var u8 a, b; }", ["u8 a", "u8 b"]),
+    ] {
+        let StmtKind::Destructure { pattern, init } = parse_body(src).remove(0).kind else {
+            panic!("expected a list for {src}");
+        };
+        assert!(init.is_none(), "{src}");
+        let mut names = Vec::new();
+        declared(&pattern, &mut names);
+        assert_eq!(names, expected, "{src}");
+    }
+}
+
+#[test]
+fn deferred_declarations_need_plain_names() {
+    for (src, message) in [
+        (
+            "fn f() { let i32 a, _; }",
+            "a declaration without a value needs a name, not `_`",
+        ),
+        (
+            "fn f() { let i32 a, (i32 b, i32 c); }",
+            "a declaration without a value lists names: there is no value to destructure",
+        ),
+        (
+            "fn f() { let i32 a,; }",
+            "trailing comma: a one-element pattern needs parentheses, as in `(i32 x,)`",
+        ),
+    ] {
+        assert_eq!(parse_error(src).0, message, "{src}");
+    }
+}
+
+#[test]
+fn let_mut_suggests_var() {
+    let src = "fn f() { let mut i32 x = 1; }";
+    let (message, span) = parse_error(src);
+    assert_eq!(
+        message,
+        "Xenon has no `let mut`: declare a variable that can change with `var`"
+    );
+    assert_eq!(spanned(src, span), "mut");
+}
+
+#[test]
+fn mut_goes_after_the_sigil() {
+    let src = "fn f(mut &i32 r) {}";
+    let (message, span) = parse_error(src);
+    assert_eq!(
+        message,
+        "`mut` goes after the `&` or `*` it modifies: write `&mut T` or `*mut T`"
+    );
+    assert_eq!(spanned(src, span), "mut");
+}
+
+#[test]
+fn mutable_reference_and_pointer_types() {
+    let src = "fn f(&mut i32 a, *mut u8 b, &i32 c, *u8 d) {}";
+    let tokens = lex(src).expect("lexing should succeed");
+    let program = Parser::new(&tokens)
+        .parse_program()
+        .expect("parsing should succeed");
+    let params = &program.functions[0].params;
+    let int = |ty| Box::new(prim(ty));
+    assert_eq!(
+        params[0].ty.kind,
+        TypeExprKind::Reference(int(Type::Int(32)), Mutability::Mut)
+    );
+    assert_eq!(
+        params[1].ty.kind,
+        TypeExprKind::Pointer(int(Type::UInt(8)), Mutability::Mut)
+    );
+    assert_eq!(
+        params[2].ty.kind,
+        TypeExprKind::Reference(int(Type::Int(32)), Mutability::Not)
+    );
+    assert_eq!(
+        params[3].ty.kind,
+        TypeExprKind::Pointer(int(Type::UInt(8)), Mutability::Not)
+    );
+    assert_eq!(spanned(src, params[0].ty.span), "&mut i32");
+    assert_eq!(spanned(src, params[1].ty.span), "*mut u8");
+    assert_eq!(params[0].ty.to_string(), "&mut i32");
+}
+
+#[test]
+fn double_pointer_mut_binds_to_the_second_star() {
+    // `**mut T` is `*(*mut T)`: a read-only pointer to a mutable pointer.
+    let src = "fn f(**mut u8 p, *mut *u8 q) {}";
+    let tokens = lex(src).expect("lexing should succeed");
+    let program = Parser::new(&tokens)
+        .parse_program()
+        .expect("parsing should succeed");
+    let p = &program.functions[0].params[0].ty;
+    let TypeExprKind::Pointer(inner, Mutability::Not) = &p.kind else {
+        panic!("expected a read-only outer pointer, got {p}");
+    };
+    let TypeExprKind::Pointer(innermost, Mutability::Mut) = &inner.kind else {
+        panic!("expected a mutable inner pointer, got {inner}");
+    };
+    assert_eq!(innermost.kind, TypeExprKind::Primitive(Type::UInt(8)));
+    assert_eq!(p.to_string(), "**mut u8");
+    assert_eq!(spanned(src, inner.span), "*mut u8");
+    let q = &program.functions[0].params[1].ty;
+    assert_eq!(q.to_string(), "*mut *u8");
+}
+
+#[test]
+fn mut_self_receiver() {
+    let src = "impl Rect { fn a(&mut self, i32 k) {} fn b(&self) {} }";
+    let tokens = lex(src).expect("lexing should succeed");
+    let program = Parser::new(&tokens)
+        .parse_program()
+        .expect("parsing should succeed");
+    let functions: Vec<&Function> = program.impls[0]
+        .members
+        .iter()
+        .filter_map(|member| match member {
+            ImplMember::Function(function) => Some(function),
+            _ => None,
+        })
+        .collect();
+    let Some(Receiver::Reference(Mutability::Mut, span)) = functions[0].receiver else {
+        panic!("expected `&mut self`");
+    };
+    assert_eq!(spanned(src, span), "&mut self");
+    assert_eq!(functions[0].params.len(), 1);
+    assert_eq!(
+        functions[1].receiver,
+        Some(Receiver::Reference(Mutability::Not, Span::ZERO))
+    );
+}
+
+#[test]
+fn mut_self_only_first() {
+    let (message, _) = parse_error("impl Rect { fn a(i32 k, &mut self) {} }");
+    assert_eq!(
+        message,
+        "`self` is only allowed as the first parameter of a method"
+    );
 }

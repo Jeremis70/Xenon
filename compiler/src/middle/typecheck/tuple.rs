@@ -116,6 +116,35 @@ impl FnCtxt<'_, '_> {
         Ok(())
     }
 
+    /// Checks a deferred list `let i32 a, i32 b;`: each name is declared
+    /// without a value, as `let i32 a;` would be.
+    pub(super) fn check_deferred_list(
+        &mut self,
+        pattern: &Pattern,
+        span: Span,
+        out: &mut Vec<Stmt>,
+    ) -> SemanticResult<()> {
+        check_unique_names(pattern, &mut HashMap::new())?;
+        let Pattern::Tuple(items, _) = pattern else {
+            unreachable!("the parser makes a single deferred name a `VarDecl`");
+        };
+        for item in items {
+            let Pattern::Binding(binding) = item else {
+                unreachable!("the parser only accepts names in a deferred list");
+            };
+            let ty = self.globals.resolve(&binding.ty)?;
+            let binding = self.declare(binding, ty, BindingKind::Local);
+            out.push(Stmt {
+                kind: StmtKind::Let {
+                    binding,
+                    init: None,
+                },
+                span,
+            });
+        }
+        Ok(())
+    }
+
     /// Matches `pattern` against the unchecked initializer `init`. A tuple
     /// literal is matched element by element, without building the tuple,
     /// so that each element takes the type of its pattern.
@@ -295,7 +324,7 @@ impl FnCtxt<'_, '_> {
         // A path never crosses a pointer, but a reference binding denotes
         // what it refers to.
         let mut ty = &self.bindings[binding].ty;
-        if let Type::Reference(pointee) = ty {
+        if let Type::Reference(pointee, _) = ty {
             ty = pointee;
         }
         for &index in path {
@@ -500,7 +529,7 @@ fn field(base: Expr, index: u32, span: Span) -> SemanticResult<Expr> {
 /// Wraps an expression of type `&T` in the dereference that denotes its `T`.
 pub(super) fn auto_deref(expr: Expr) -> Expr {
     match &expr.ty {
-        Type::Reference(pointee) => Expr {
+        Type::Reference(pointee, _) => Expr {
             ty: (**pointee).clone(),
             span: expr.span,
             kind: ExprKind::Deref(Box::new(expr)),
@@ -536,7 +565,7 @@ fn static_path(place: &Expr) -> Option<(BindingId, Vec<Option<u32>>)> {
     match &place.kind {
         ExprKind::Binding(binding) => Some((*binding, Vec::new())),
         ExprKind::Deref(reference) => match (&reference.kind, &reference.ty) {
-            (ExprKind::Binding(binding), Type::Reference(_)) => Some((*binding, Vec::new())),
+            (ExprKind::Binding(binding), Type::Reference(..)) => Some((*binding, Vec::new())),
             _ => None,
         },
         ExprKind::Field { base, index } => {

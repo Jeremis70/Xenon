@@ -8,7 +8,7 @@ use crate::middle::ids::DefId;
 use crate::middle::ops::{IndirectionKind, UnOp};
 use crate::middle::thir::{Expr, ExprKind, Literal};
 use crate::source::Span;
-use crate::types::Type;
+use crate::types::{Mutability, Type};
 
 use super::literal::{LiteralClass, literal_class};
 use super::tuple::tuple_expr;
@@ -93,12 +93,15 @@ impl FnCtxt<'_, '_> {
                 let place = self.check_place(operand)?;
                 // The context picks the flavor: `&T` where a reference is
                 // expected, `*T` everywhere else.
-                let kind = match expected {
-                    Some(Type::Reference(_)) => IndirectionKind::Reference,
-                    _ => IndirectionKind::Pointer,
+                let (kind, mutability) = match expected {
+                    Some(Type::Reference(_, mutability)) => {
+                        (IndirectionKind::Reference, *mutability)
+                    }
+                    Some(Type::Pointer(_, mutability)) => (IndirectionKind::Pointer, *mutability),
+                    _ => (IndirectionKind::Pointer, Mutability::Not),
                 };
                 Ok(Expr {
-                    ty: kind.pointer_to(place.ty.clone()),
+                    ty: kind.pointer_to(place.ty.clone(), mutability),
                     kind: ExprKind::AddressOf {
                         kind,
                         place: Box::new(place),
@@ -297,7 +300,7 @@ impl FnCtxt<'_, '_> {
                     span,
                 };
                 Ok(match &storage.ty {
-                    Type::Reference(pointee) => Expr {
+                    Type::Reference(pointee, _) => Expr {
                         ty: (**pointee).clone(),
                         kind: ExprKind::Deref(Box::new(storage)),
                         span,

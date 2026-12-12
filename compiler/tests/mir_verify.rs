@@ -8,7 +8,7 @@ use xenonc::middle::mir::typing::TypingError;
 use xenonc::middle::mir::*;
 use xenonc::middle::target::TargetSpec;
 use xenonc::source::Span;
-use xenonc::types::{FieldDef, StructDef, StructId, StructTable, StructTy, Type};
+use xenonc::types::{FieldDef, Mutability, StructDef, StructId, StructTable, StructTy, Type};
 
 const SI: SourceInfo = SourceInfo::outermost(Span::ZERO);
 
@@ -82,7 +82,7 @@ fn copy(place: impl Into<Place>) -> Operand {
 }
 
 fn ptr(ty: Type) -> Type {
-    Type::Pointer(Box::new(ty))
+    Type::Pointer(Box::new(ty), Mutability::Not)
 }
 
 /// Declares `callee(i32) -> bool` (as `fn0`) and a function `f` with the

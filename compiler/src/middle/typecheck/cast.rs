@@ -53,7 +53,7 @@ impl FnCtxt<'_, '_> {
 
 /// A hint for a cast that [`cast_kind`] rejects.
 fn invalid_cast_note(from: &Type, to: &Type) -> Option<&'static str> {
-    let pointer = |ty: &Type| matches!(ty, Type::Pointer(_));
+    let pointer = |ty: &Type| matches!(ty, Type::Pointer(..));
     if from.contains_reference() || to.contains_reference() {
         Some("references cannot be cast")
     } else if from.is_bool() || to.is_bool() {

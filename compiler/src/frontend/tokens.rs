@@ -57,6 +57,8 @@ pub enum TokenKind {
     Continue,
     Do,
     Let,
+    Var,
+    Mut,
     And,
     Or,
     Xor,
@@ -236,6 +238,10 @@ enum RawKind {
     Do,
     #[token("let")]
     Let,
+    #[token("var")]
+    Var,
+    #[token("mut")]
+    Mut,
     #[token("and")]
     And,
     #[token("or")]
@@ -436,6 +442,8 @@ fn into_token_parts(raw: RawKind) -> (TokenKind, Option<TokenValue>) {
         RawKind::Continue => (TokenKind::Continue, None),
         RawKind::Do => (TokenKind::Do, None),
         RawKind::Let => (TokenKind::Let, None),
+        RawKind::Var => (TokenKind::Var, None),
+        RawKind::Mut => (TokenKind::Mut, None),
         RawKind::And => (TokenKind::And, None),
         RawKind::Or => (TokenKind::Or, None),
         RawKind::Xor => (TokenKind::Xor, None),

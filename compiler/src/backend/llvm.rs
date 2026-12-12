@@ -478,7 +478,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 )
                 .map(Into::into)
             }
-            Rvalue::AddressOf(_, place) => Ok(self.place_ptr(place, body)?.into()),
+            Rvalue::AddressOf(_, _, place) => Ok(self.place_ptr(place, body)?.into()),
             Rvalue::Aggregate(_, operands) => {
                 let ty = typing::rvalue_ty(rvalue, body, &self.structs)
                     .map_err(|error| invalid_mir(error.to_string()))?;
@@ -1170,7 +1170,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             Type::Float32 => self.context.f32_type().into(),
             Type::Float64 => self.context.f64_type().into(),
             Type::Float128 => self.context.f128_type().into(),
-            Type::Pointer(_) | Type::Reference(_) => {
+            Type::Pointer(..) | Type::Reference(..) => {
                 self.context.ptr_type(AddressSpace::default()).into()
             }
             Type::Array(elem, len) => self.llvm_type(elem)?.array_type(*len).into(),
