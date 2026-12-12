@@ -11,6 +11,8 @@
 //! how it is used, which is what liveness, initialization, and def-use
 //! analyses are built on.
 
+use crate::types::Mutability;
+
 use super::body::{
     BasicBlock, BasicBlockData, Body, Local, LocalDecl, Location, RETURN_PLACE, SourceInfo,
 };
@@ -49,13 +51,15 @@ pub enum MutatingUseContext {
     Store,
     /// Written with the result of a call.
     Call,
-    /// Its address is taken as a `*T`; it may be modified through the
-    /// pointer.
-    AddressOf,
-    /// A `&T` to it is taken; it may be modified through the reference.
-    /// Unlike a pointer, a reference always refers to a value, so the
-    /// local must already hold one.
-    Borrow,
+    /// Its address is taken as a `*T` or `*mut T`; it may be modified
+    /// through the pointer. Even a `*T` counts as a possible write: a cast
+    /// can make it a `*mut T`.
+    AddressOf(Mutability),
+    /// A `&T` or `&mut T` to it is taken. Unlike a pointer, a reference
+    /// always refers to a value, so the local must already hold one.
+    /// Analyses treat a shared borrow as a possible write too, for now;
+    /// the borrow check tells the two apart.
+    Borrow(Mutability),
     /// Part of it is written, as in `_1.0 = ..`: the rest keeps its value,
     /// so the local must already hold one.
     Projection,
@@ -337,13 +341,13 @@ macro_rules! make_mir_visitor {
                         self.visit_operand(lhs, location);
                         self.visit_operand(rhs, location);
                     }
-                    Rvalue::AddressOf(kind, _, place) => {
+                    Rvalue::AddressOf(kind, mutability, place) => {
                         let context = PlaceContext::MutatingUse(match kind {
                             crate::middle::ops::IndirectionKind::Pointer => {
-                                MutatingUseContext::AddressOf
+                                MutatingUseContext::AddressOf(*mutability)
                             }
                             crate::middle::ops::IndirectionKind::Reference => {
-                                MutatingUseContext::Borrow
+                                MutatingUseContext::Borrow(*mutability)
                             }
                         });
                         self.visit_place(place, context, location);

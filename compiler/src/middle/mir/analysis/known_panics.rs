@@ -203,7 +203,7 @@ impl Visitor for DefCounter {
     fn visit_local(&mut self, local: &Local, context: PlaceContext, _location: Location) {
         match context {
             PlaceContext::MutatingUse(
-                MutatingUseContext::AddressOf | MutatingUseContext::Borrow,
+                MutatingUseContext::AddressOf(_) | MutatingUseContext::Borrow(_),
             ) => {
                 self.address_taken[*local] = true;
             }
