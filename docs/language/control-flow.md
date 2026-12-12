@@ -4,9 +4,9 @@ This page documents loop and branch forms currently present in the language note
 
 ## Loops
 
-```xe
+```xe sketch
 while (condition) { ... }
-do { ... } while (condition);
+do { ... } while (condition)
 loop { ... }
 for x in items { ... }
 repeat 10 { ... }
@@ -20,10 +20,12 @@ A `for` loop runs its body once per element of an array or of an integer
 range (see [Ranges and Slices](ranges-and-slices.md)).
 
 ```xe
-for x in bytes { ... }            // x has the element type
-for i in 0 until n { ... }        // i has the type of n
-for u8 i in 0 to 255 { ... }      // both bounds are literals: write the type
-for u8 _ in 0 until 3 { ... }     // no loop variable
+let [3]u8 bytes = [1, 2, 3];
+let i32 n = 10;
+for x in bytes { let u8 b = x; }        // x has the element type
+for i in 0 until n { let i32 j = i; }   // i has the type of n
+for u8 i in 0 to 255 { }                // both bounds are literals: write the type
+for u8 _ in 0 until 3 { }               // no loop variable
 ```
 
 The type of the loop variable may be left out. It is the element type of
@@ -45,7 +47,13 @@ element. The loop variable cannot be assigned.
 Any number of `with`, `where` and `while` clauses may follow, in any order.
 
 ```xe
-for number in numbers with index where number.is_prime() with nth {
+//# fn is_prime(u32 n) -> bool {
+//#     var u32 d = 2;
+//#     while d * d <= n { if n % d == 0 { return false; } d++; }
+//#     return n > 1;
+//# }
+let [6]u32 numbers = [4, 2, 9, 3, 5, 8];
+for number in numbers with index where is_prime(number) with nth {
     // runs for every prime; `index` is its position in `numbers`,
     // `nth` counts the primes found so far
 }
@@ -60,6 +68,7 @@ for number in numbers with index where number.is_prime() with nth {
   condition is false. That element's body does not run.
 
 ```xe
+let [6]i32 readings = [3, -1, 4, 0, 5, 6];
 for x in readings with i while x != 0 where x > 0 with k {
     // stops at the first 0 and skips the negative readings before it;
     // `i` is the position of `x`, `k` counts the positive readings so far
@@ -98,14 +107,15 @@ The count is any integer, evaluated once. A negative literal is an error; a
 negative value at runtime runs the body zero times.
 
 ```xe
-repeat 3 { beep(); }
+var u32 beeps = 0;
+repeat 3 { beeps += 1; }
 ```
 
 `for` and `repeat` cost nothing over the `while` loop they stand for.
 
 ## Break and continue
 
-```xe
+```text
 break;
 break label;
 break value;
@@ -117,38 +127,52 @@ continue label;
 
 ## Loop labels
 
-```xe
-label: while (condition) {
-    // ...
-    break label; // breaks out of the labeled loop
-    continue label; // continues the next iteration of the labeled loop
+```xe planned
+var u32 n = 0;
+label: while (n < 10) {             // planned: loop labels
+    n++;
+    if (n == 5) { continue label; } // continues the next iteration of the labeled loop
+    break label;                    // breaks out of the labeled loop
 }
 ```
 
 ## Loop values
 
-Loops may produce values through `break`. 
+Loops may produce values through `break`.
 
 ```xe
-u8 x = while (condition) {
+let bool condition = true;
+let u8 x = loop {
+    if (condition) { break 5; }
+};
+```
+
+A conditional loop that ends without a `break` value takes the value
+written after it:
+
+```xe planned
+let bool condition = true;
+let u8 x = while (condition) {  // planned: values of conditional loops
     if (condition) { break 5; }
 } break 0; // If the loop exits without hitting a `break` with a value, this is the result.
 ```
 
 ## Loop `else`
 
-```xe
+```xe planned
+let bool condition = false;
 while (condition) {
     // body
-} else {
+} else {                        // planned: loop `else`
     // runs only if the loop never executed
 }
 ```
 
 ## Loop with everything at once:
 
-```xe
-outer: u8 outer_value = while (condition) {
+```xe planned
+let bool condition = true;
+outer: u8 outer_value = while (condition) {   // planned: labels, loop values, loop `else`
     // body
     inner: u8 inner_value = while (condition) {
         // body

@@ -28,6 +28,9 @@ struct Rect {
 A struct is built by naming every field, in any order:
 
 ```xe
+struct Rect { f64 width; f64 height; }
+struct Empty {}
+
 let Rect r = Rect(width = 3.0, height = 4.0);
 let Rect s = Rect(height = 1.0, width = 2.0);
 let Empty e = Empty();
@@ -41,6 +44,11 @@ built in one step: a variable cannot be filled in one field at a time.
 ### Fields
 
 ```xe
+//# struct Rect { f64 width; f64 height; }
+//# struct Point { i32 x; i32 y; }
+//# struct Line { Point from; Point end; }
+//# var Rect r = Rect(width = 3.0, height = 4.0);
+//# var Line line = Line(from = Point(x = 0, y = 0), end = Point(x = 1, y = 1));
 let f64 w = r.width;
 r.height = 2.0;         // a field of a `var` is assignable
 r.width += 1.0;
@@ -83,6 +91,8 @@ The functions of a struct are declared in `impl` blocks. A struct may have
 several:
 
 ```xe
+struct Rect { f64 width; f64 height; }
+
 impl Rect {
     fn scaled(self, f64 k) -> Rect {
         return Rect(width = self.width * k, height = self.height * k);
@@ -133,12 +143,15 @@ read. It takes no room in the struct. It is declared in an `impl` block,
 type first, like a field with a body:
 
 ```xe
+struct Rect { f64 width; f64 height; }
+
 impl Rect {
     f64 area {
         return self.width * self.height;
     }
 }
 
+let Rect r = Rect(width = 3.0, height = 4.0);
 let f64 a = r.area;
 ```
 

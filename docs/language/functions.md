@@ -5,7 +5,7 @@ This page captures the documented function model, overloading rules, and return 
 ## Function declarations
 
 ```xe
-fn foo(u32 x) -> u32 { ... }
+fn foo(u32 x) -> u32 { return x + 1; }
 ```
 
 Function nesting is allowed since they should be regular objects that implement a callable trait. 
@@ -14,11 +14,11 @@ Function nesting is allowed since they should be regular objects that implement 
 
 Overloading is documented by parameter types/count and return type:
 
-```xe
-fn foo(u32 x) -> u32 { ... }
-fn foo(u64 x) -> u64 { ... }
-fn foo(u32 x, u32 y) -> u32 { ... }
-fn foo(u32 x) -> u64 { ... }
+```xe planned
+fn foo(u32 x) -> u32 { return x; }
+fn foo(u64 x) -> u64 { return x; }          // planned: overloading
+fn foo(u32 x, u32 y) -> u32 { return x + y; }
+fn foo(u32 x) -> u64 { return x as u64; }
 ```
 
 If overload resolution is ambiguous, the compiler should emit an error and require explicit typing.
@@ -28,14 +28,21 @@ If overload resolution is ambiguous, the compiler should emit an error and requi
 Not implemented for functions. The named form is implemented only for
 building a struct, where every field is named:
 `Rect(width = 3.0, height = 4.0)`. Naming the arguments of a function is an
-error for now. The draft below shows the intended shape.
+error for now. The drafts below show the intended shape.
 
-```xe
-fn foo(u32 x, u32 y = 10) -> u32 { ... }
+```xe planned
+fn foo(u32 x, u32 y = 10) -> u32 {   // planned: default arguments
+    return x + y;
+}
 
-u32 out = foo(5);
-u32 out = foo(5, 20);
-u32 out = foo(y = 12, x = 5);
+let u32 a = foo(5);
+let u32 b = foo(5, 20);
+```
+
+```xe planned
+fn foo(u32 x, u32 y) -> u32 { return x + y; }
+
+let u32 out = foo(y = 12, x = 5);   // planned: named arguments
 ```
 
 ## Return types and `()`
@@ -92,11 +99,12 @@ The caller usually destructures the results immediately, spelling each
 type, or assigns them to existing variables:
 
 ```xe
-let i32 q, i32 r = divmod(17, 5);   // new variables
+//# fn divmod(i32 n, i32 d) -> i32 q, i32 r { q = n / d; r = n % d; return; }
+var i32 q, i32 r = divmod(17, 5);   // new variables
 q, r = divmod(9, 4);                // existing variables
 let _, i32 rest = divmod(9, 4);     // ignore the quotient
 let (i32, i32) both = divmod(9, 4); // or keep the tuple
-i32 three = divmod(17, 5).0;
+let i32 three = divmod(17, 5).0;
 ```
 
 ## Methods
