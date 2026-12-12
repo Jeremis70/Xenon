@@ -42,16 +42,22 @@ built in one step: a variable cannot be filled in one field at a time.
 
 ```xe
 let f64 w = r.width;
-r.height = 2.0;         // a field of a variable is assignable
+r.height = 2.0;         // a field of a `var` is assignable
 r.width += 1.0;
 line.from.x = 5;        // also when nested
 ```
 
+- A field is writable when its holder is: `r.height = 2.0` needs `r` to be
+  `var`, or a `&mut Rect`.
 - A field of a `&Rect` is reached the same way; the reference is followed
-  automatically.
-- A `*Rect` must be dereferenced explicitly: `(*p).width`.
-- A field cannot have a reference type `&T`, directly or inside a tuple. A
-  pointer `*T` is fine.
+  automatically. It can be read, not written: writing needs `&mut Rect`.
+- A `*Rect` must be dereferenced explicitly: `(*p).width`. Writing needs a
+  `*mut Rect`.
+- A field may have a reference type. Rebinding it (`c.cur = @y`) follows
+  the holder; writing through it (`c.cur = 5`) follows the field's type,
+  which must be `&mut`. Every reference field is set when the struct is
+  built. A struct with a reference anywhere in it is a view: see the
+  [escape check](../semantics/memory-model.md#escape-check).
 - A struct cannot contain itself, directly or through other structs and
   tuples. It can point to itself:
 
@@ -82,9 +88,13 @@ impl Rect {
         return Rect(width = self.width * k, height = self.height * k);
     }
 
-    fn scale(&self, f64 k) {
+    fn scale(&mut self, f64 k) {
         self.width *= k;
         self.height *= k;
+    }
+
+    fn area(&self) -> f64 {
+        return self.width * self.height;
     }
 
     fn unit() -> Rect {
@@ -97,15 +107,17 @@ The first parameter decides how the function is used:
 
 | First parameter | Meaning | Call |
 |---|---|---|
-| `self` | A method that gets a **copy** of the value. Changing `self` does not change the caller's value. | `r.scaled(2.0)` |
-| `&self` | A method that gets a **reference** to the value and can change it. | `r.scale(2.0)` |
+| `self` | A method that gets a **copy** of the value. `self` is like a `let` parameter: it cannot be assigned. | `r.scaled(2.0)` |
+| `&self` | A method that gets a **read-only reference** to the value. Writing `self.width` is an error. | `r.area()` |
+| `&mut self` | A method that gets a **reference** to the value and can change it. | `r.scale(2.0)` |
 | neither | An associated function, called on the struct itself. | `Rect.unit()` |
 
-- `r.scale(2.0)` passes `@r` for you. The variable must already hold a
-  value.
-- A method can be called on any value of the struct type, not only on a
-  variable: `Rect.unit().scaled(2.0)`. A `&self` method called on such a
-  value changes a temporary.
+- `r.scale(2.0)` passes `@r` for you, as a `&mut Rect`, so `r` must be a
+  `var` (or a `&mut Rect`) and already hold a value. `r.area()` passes a
+  `&Rect`, and works on a `let` too.
+- A `self` or `&self` method can be called on any value of the struct type,
+  not only on a variable: `Rect.unit().scaled(2.0)`. A `&mut self` method
+  called on such a value is an error, since the change would be lost.
 - Arguments are computed before the call: in `r.scale(r.width)` the method
   receives the width from before it runs.
 - A method is called through a pointer after dereferencing it:

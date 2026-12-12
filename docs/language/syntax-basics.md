@@ -4,17 +4,29 @@ This page covers basic declarations and expression forms that are currently docu
 
 ## Variables
 
-Draft declaration shape:
+A variable is declared with `let`, which cannot change once assigned, or
+`var`, which can:
 
 ```xe
-<modifiers> <type> <name> = <initial value>;
+let u64 x = 42;
+var u64 total = 0;
+total += x;
 ```
 
-Initial value is optional and is expected to default to zero
+The value may come later. A `let` declared without one is assigned exactly
+once on every path before it is read; a `var` may be assigned any number of
+times. Lists work the same way:
 
 ```xe
-u64 x = 42;
+let i32 sign;
+if n < 0 { sign = -1; } else { sign = 1; }
+let i32 a, b;            // both `i32`
+var i32 lo, bool found;  // each typed
 ```
+
+There is no `let mut`: write `var`. See
+[Mutability](../semantics/memory-model.md#mutability) for which places can
+change.
 
 ## Address and pointer expressions
 
@@ -22,28 +34,31 @@ Pointer declarations and address operations follow these forms:
 
 ```xe
 // Pointer to a u32:
-let u32 x = 0;
-let *u32 p = @x;
+var u32 x = 0;
+let *u32 p = @x;          // read-only
+let *mut u32 w = @x;      // writable, needs `x` to be `var`
 
 // Pointer to a fixed memory address:
-let *u32 p_2 = @0xFFFFFFFF;
+let *mut u32 p_2 = @0xFFFFFFFF;
 
 // Pointer to pointer:
-let **u32 p_3 = @p_2;
+let **mut u32 p_3 = @p_2;
 
 // Read and write through a pointer:
 let u32 value = *p_2;
 *p_2 = value;
 
 // Bind a reference to x:
-let &u32 r = @x;
+let &mut u32 r = @x;
 r = 10; // modifies x directly, no `*` needed
 ```
 
+`mut` goes right after the `&` or `*` it modifies; `mut &T` is an error.
 `@x` means the address of `x` and is used for both pointers
-(`let *u32 p = @x`) and references (`let &u32 r = @x`); the expected type
-decides which is produced. `@0xFFFFFFFF` means the address represented by the
-literal, and is only valid where a pointer or reference type is expected.
+(`let *u32 p = @x`) and references (`let &u32 r = @x`); the type it is
+given decides which is produced, and an `@` with no type to take is an
+error. `@0xFFFFFFFF` means the address represented by the literal, and is
+only valid where a pointer or reference type is expected.
 
 A plain integer remains an integer. Converting a `usize` variable to a
 pointer requires an explicit cast such as `address as *u32` (see
@@ -79,7 +94,8 @@ count++ unless (skip);
 
 ## Tuples and parallel assignment
 
-A `let` can declare several variables at once from a tuple, and nest:
+A `let` or `var` can declare several variables at once from a tuple, and
+nest:
 
 ```xe
 let i32 q, i32 r = divmod(17, 5);
@@ -107,15 +123,15 @@ let i32 a, bool b, c = 0, true, 1;     // error
 ```
 
 A list in parentheses is a list of its own and follows the rule by itself.
-Sharing is only for `let`: parameters, named results, and struct fields
-each spell their type.
+Sharing is only for `let` and `var`: parameters, named results, and struct
+fields each spell their type.
 
 All values are evaluated first, left to right, and only then are the names
 declared, so the initializers still see the variables the new names shadow.
 
 Assigning to a list of places assigns **in parallel**: every value on the
 right is evaluated first, left to right, and then stored into each target,
-left to right. This makes swaps work:
+left to right. Every target must be writable. This makes swaps work:
 
 ```xe
 a, b = b, a;
@@ -151,8 +167,8 @@ let Rect u = Rect.unit();       // an associated function
 line.to.0.y += 4;               // a field of a tuple element of a field
 ```
 
-A field or element of a variable can be assigned; the result of a call or
-a property cannot. See [Structs and Enums](structs-and-enums.md).
+A field or element of a `var` can be assigned; the result of a call or a
+property cannot. See [Structs and Enums](structs-and-enums.md).
 
 ## Statement punctuation
 

@@ -77,16 +77,17 @@ let usize address = 0xFFFFFFFF;
 let *u32 p = address as *u32;
 ```
 
-References use `&T` in a declaration and are created with `@`:
+References use `&T` or `&mut T` in a declaration and are created with `@`:
 
 ```xe
-let u32 x = 42;
-let &u32 r = @x;
+var u32 x = 42;
+let &mut u32 r = @x;
 r = 10; // writes through to x; no `*` needed
 ```
 
 The `@` operator is used for both pointers (`let *u32 p = @x`) and references
-(`let &u32 r = @x`). The expected type determines which is produced. The `&` in
+(`let &u32 r = @x`). The expected type determines which is produced, and an
+`@` with no expected type is an error. The `&` in
 `&T` is a type marker, not an address-of operator. Between expressions, `&`
 remains bitwise AND, so `@x & mask` is `(@x) & mask`.
 

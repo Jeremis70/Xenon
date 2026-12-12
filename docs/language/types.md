@@ -39,11 +39,16 @@ let **u32 p_to_p = @p;
 `u32`. Pointer types are distinct from integer types, including `usize`, and
 there is no implicit conversion in either direction.
 
+A `*T` is read-only; a `*mut T` can also be written through. `mut` modifies
+the `*` right before it: `**mut u32` is a read-only pointer to a
+`*mut u32`. A `*mut T` converts implicitly to a `*T`, never the reverse.
+
 The address-of operator `@` creates a pointer:
 
 ```xe
-let u32 x = 0;
+var u32 x = 0;
 let *u32 p = @x;
+let *mut u32 w = @x;  // needs `x` to be `var`
 let **u32 p_2 = @p;
 ```
 
@@ -52,7 +57,7 @@ dereference with `*`.
 
 ```xe
 let u32 value = *p; // read through the pointer
-*p = 7;             // write through the pointer
+*w = 7;             // write through the pointer; `*p = 7` is an error
 ```
 
 An integer literal prefixed with `@` is an address literal rather than an
@@ -83,6 +88,7 @@ let *u32 p = address as *u32; // the address stored in `address`
 let *usize q = @address;      // the address of the variable `address`
 let usize back = p as usize;
 let *u8 bytes = p as *u8;     // pointer to pointer
+let *mut u8 raw = bytes as *mut u8;   // casts may add `mut`
 ```
 
 To convert a pointer to another integer type, go through `usize`:
@@ -91,49 +97,51 @@ To convert a pointer to another integer type, go through `usize`:
 
 ## References
 
-References use a prefix `&` in the type. The `@` operator creates a reference
-just as it creates a pointer — the expected type at the use site decides which
-one is produced.
+References use a prefix `&` in the type: `&T` is read-only and `&mut T`
+can be written through. The `@` operator creates a reference just as it
+creates a pointer: the expected type at the use site decides which one is
+produced. A `&mut T` converts implicitly to a `&T`, never the reverse.
 
 References are *transparent*: access uses ordinary variable syntax with no
-explicit dereference, and assignment writes through to the referent.
+explicit dereference. Writing `*r` is an error, since `r` already denotes
+the referent.
 
 ```xe
-let u32 x = 42;
-let &u32 r = @x;
+var u32 x = 42;
+let &mut u32 r = @x;
 r = 10;             // modifies x directly
 let u32 copy = r;   // reads through to x
 ```
 
-Because assignment writes through, a reference can only be bound at its
-declaration; it cannot be rebound to a different location afterwards. Writing
-`*r` is an error, since `r` already denotes the referent.
+An assignment writes at the level whose type matches the value: a `u32`
+writes through `r`, while a `&mut u32` rebinds `r` itself, which then has
+to be `var`. See [References](../semantics/memory-model.md#references).
 
 When a function expects a reference parameter, pass the variable with `@`:
 
 ```xe
-fn increment(&u32 value) -> u32 {
+fn increment(&mut u32 value) -> u32 {
     value = value + 1;
     return value;
 }
 
-let u32 n = 5;
+var u32 n = 5;
 increment(@n); // n is now 6
 ```
 
-References are non-owning. Mutable references, written `&mut T`, are planned
-but their borrowing and lifetime rules are not finalized. The compiler does
-**not** currently check lifetimes, aliasing, or exclusivity — see the
-[Memory Model](../semantics/memory-model.md).
+References are non-owning. A reference may not be returned or stored where
+it could outlive what it refers to (see the
+[escape check](../semantics/memory-model.md#escape-check)); the compiler
+does **not** yet check aliasing or the exclusivity of `&mut`.
 
 ## Tuples
 
 Tuples are anonymous positional product types written as `(T1, T2, ...)`:
 
 ```xe
-let (u32, u32) pair = (10, 20);
+var (u32, u32) pair = (10, 20);
 let u32 x = pair.0;
-pair.1 = 30;              // elements of a variable are assignable
+pair.1 = 30;              // elements of a `var` are assignable
 let (i32, (bool, u8)) nested = (1, (true, 2));
 let u8 inner = nested.1.1;
 ```
