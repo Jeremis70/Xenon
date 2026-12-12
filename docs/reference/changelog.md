@@ -44,19 +44,44 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   field in any order (`Rect(width = 3.0, height = 4.0)`), with assignable
   fields (`r.width`), field-wise `==` / `!=`, and copy semantics. A struct
   may point to itself through `*T`.
-- `impl` blocks: methods taking `self` (a copy) or `&self` (a reference
-  that can change the value), called as `r.scale(2.0)`, and associated
-  functions called as `Rect.unit()`.
+- `impl` blocks: methods taking `self` (a copy), `&self` (a read-only
+  reference) or `&mut self` (a reference that can change the value), called
+  as `r.scale(2.0)`, and associated functions called as `Rect.unit()`.
 - Computed properties: `f64 area { return self.width * self.height; }` in
   an `impl` block is read as `r.area`, takes no room in the struct, and is
   read-only.
 
+- `var` declares a variable that can change; a `let` can no longer change
+  once assigned. Parameters, loop variables and `with` counters behave like
+  `let`, named results like `var`. Fields and elements are writable when
+  their holder is.
+- Declarations without a value: `let i32 x;`, `let i32 a, b;`,
+  `var i32 a, bool b;`. A `let` declared this way is assigned exactly once
+  on every path before it is read.
+- `&mut T`, `*mut T` and `&mut self`. Writing through `&T` or `*T` is an
+  error, `&mut T` converts to `&T` and `*mut T` to `*T`, and a `&mut self`
+  method needs a `var` (or a `&mut`) receiver. Pointer casts may change
+  `mut`.
+- References can be rebound: an assignment of a value of the reference's
+  own type rebinds a `var` reference, while a value of the referent's type
+  writes through. Reads follow references to the type expected.
+- Struct fields may be references. Until the borrow check, a conservative
+  escape check rejects returning a reference to a local, a by-value
+  parameter or a temporary, and storing one through a parameter's
+  reference.
+- `var` and `mut` are now keywords.
 - The names of a `let` list can share one type, written on the first:
   `let i32 a, b = 0, 1;`. Either every name has its own type or only the
   first one does; mixing the two is an error.
 
 ### Changed
 
+- `@x` takes its kind (`*T`, `*mut T`, `&T`, `&mut T`) from the type it is
+  given; with none, it is an error instead of making a `*T`. `@r` on a
+  reference variable is the address of the variable, a `&&T`.
+- `*r` on a reference is an error: references dereference automatically.
+- Tuples, arrays and structs with a reference anywhere in them cannot be
+  compared or be the value of a loop.
 - `struct`, `impl`, and `self` are keywords.
 - Any name that is not a built-in type is a type name: an unknown type is
   now reported by the type checker as "unknown type `foo`". `let x = 5;`

@@ -173,7 +173,24 @@ they point to. Tuples, structs, and arrays are initialized as a whole (by an
 `Aggregate`, a call, or a constant); a store to one element requires the
 whole value to be initialized already, so partial initialization is never
 tracked. Taking a reference (`@ref _1`) reads the local, which must be
-initialized; taking a pointer (`@raw _1`) neither reads nor writes it.
+initialized; taking a pointer (`@raw _1`) neither reads nor writes it. Both
+carry their mutability (`@ref mut _1`, `@raw mut _1`), which the visitor
+passes on as `MutatingUseContext::Borrow(Mutability)` and
+`AddressOf(Mutability)`; analyses still treat a shared borrow as a possible
+write.
+
+A second, may-initialized analysis (the union at joins) checks
+single-assignment locals (`LocalDecl::single_assignment`, a `let` declared
+without a value): a store to one that may already hold a value is
+`AssignedTwice`.
+
+`analysis::escape` is a flow-insensitive stopgap for the borrow check. For
+each local it collects the locals whose storage its references may point
+into and the reference parameters whose memory they may point into, to a
+fixed point (a call's result may point into whatever its arguments do;
+raw pointers are not tracked). A write of a value pointing into a local to
+`_0` is `EscapingReference`, and one through a reference that reaches a
+parameter is `StoredReference`.
 
 Array indexing is lowered with explicit `Assert(BoundsCheck)` terminators
 already in Built MIR. The base location and index are evaluated once;

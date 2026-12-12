@@ -86,11 +86,22 @@ AST ──typecheck::check_program──▶ THIR ──mir::build_mir──▶ M
 - **Methods and properties** leave no trace of their own. Each is an
   ordinary THIR function named `Rect.scale` or `Rect.area.get`, whose first
   parameter `self` is the receiver: a `Rect` for `self`, a `&Rect` for
-  `&self` and for getters. `r.scale(2.0)` is a `Call` whose first argument
-  is `&r`, an `AddressOf` that may hold a value instead of a place (MIR
-  construction gives it a temporary); `r.area` is a `Call` of the getter;
+  `&self` and for getters, a `&mut Rect` for `&mut self`. `r.scale(2.0)`
+  is a `Call` whose first argument is `&mut r`, an `AddressOf` that may
+  hold a value instead of a place (MIR construction gives it a temporary;
+  only a read-only receiver may be one); `r.area` is a `Call` of the getter;
   `Rect.unit()` is a plain `Call`. A property reached where a place is
   needed (an assignment target or `@`) is an error.
+- **Places and references.** A place denotes exactly what its syntax
+  names: a reference variable is the reference. Reads dereference it to
+  the type expected (`place::deref_to`), and an assignment writes at the
+  level of the target's reference chain whose type is the value's type
+  (`place::resolve_assignment`): level 0 rebinds, deeper levels write
+  through. Every write is checked by `check_writable`, which names what
+  makes the place read-only. `&mut T` to `&T` and `*mut T` to `*T` are
+  explicit `Cast { PtrToPtr }` nodes, so later stages compare types
+  exactly. `Binding` records its `mutability` and whether it was declared
+  without a value (`deferred`).
 - **Tuples.** A tuple literal gives each element the matching element of
   its expected tuple type, if the arities agree. A tuple literal of the
   wrong length is reported as an arity mismatch ("expected 2 values, found

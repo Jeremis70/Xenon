@@ -8,6 +8,7 @@
     { "include": "#function_definitions" },
     { "include": "#struct_name" },
     { "include": "#keywords_declaration" },
+    { "include": "#keywords_binding" },
     { "include": "#self" },
     { "include": "#keywords_control" },
     { "include": "#keywords_logical" },
@@ -49,6 +50,11 @@
     "keywords_declaration": {
       "name": "keyword.other.declaration.xenon",
       "match": "\\b(struct|impl)\\b"
+    },
+
+    "keywords_binding": {
+      "name": "storage.modifier.xenon",
+      "match": "\\b(let|var|mut)\\b"
     },
 
     "self": {
