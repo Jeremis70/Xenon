@@ -22,8 +22,9 @@ use crate::types::Type;
 /// to `to`.
 ///
 /// Integers and floats convert into each other; pointers convert into
-/// pointers and to and from `usize`. References, `bool`, and tuples have no
-/// casts.
+/// pointers and to and from `usize`. `bool` and tuples have no casts, and
+/// references none here: the type checker turns `&T as *T` into a
+/// `PtrToPtr` itself.
 pub fn cast_kind(from: &Type, to: &Type) -> Option<CastKind> {
     let pointer = |ty: &Type| matches!(ty, Type::Pointer(..));
     Some(match (from, to) {

@@ -305,14 +305,6 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
         }
         let results = function.returns.iter().zip(&signature.results);
         for (result, ty) in results.filter(|(r, _)| r.name.is_some()) {
-            // A reference can only be bound at its declaration, and a named
-            // result has none: it could never refer to anything.
-            if matches!(ty, Type::Reference(..)) {
-                return Err(SemanticError::ReferenceNamedReturn {
-                    ty: ty.clone(),
-                    span: result.span,
-                });
-            }
             let id = self.declare(result, ty.clone(), BindingKind::NamedReturn);
             self.named_returns.push(id);
         }

@@ -1707,6 +1707,32 @@ fn powers_in_types_that_cannot_hold_one() {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
+fn reference_targets_pass_as_raw_pointers() {
+    let items = "fn read(*u8 p) -> u8 { return *p; }\n\
+        fn bump(*mut u8 p) { *p += 1; }\n\
+        fn via(&u8 r) -> u8 { return read(r as *u8); }\n\
+        fn twice(&mut u8 r) { bump(r as *mut u8); bump(r as *mut u8); }";
+    assert_eq!(
+        main_exit_with(items, "var u8 x = 40; twice(@x); return via(@x);"),
+        42
+    );
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn reference_named_results_run() {
+    let items = "fn pick(bool c, &u8 a, &u8 b) -> &u8 r { r = a; if c { r = b; } return; }";
+    assert_eq!(
+        main_exit_with(
+            items,
+            "let u8 x = 1; let u8 y = 41; let &u8 r = pick(true, @x, @y); return r + x;"
+        ),
+        42
+    );
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
 fn reference_fields_run() {
     let items = "struct Cursor { &mut u8 at; u8 step; }\n\
         impl Cursor {\n\

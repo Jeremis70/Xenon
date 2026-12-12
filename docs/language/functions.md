@@ -81,8 +81,10 @@ fn divmod(i32 n, i32 d) -> i32 q, i32 r {
   variable of the same name in an inner scope, since it would silently
   return the outer variable.
 - `return e;` still returns `e`, ignoring the named results.
-- A named result cannot have a reference type, since a reference must be
-  bound at its declaration.
+- A named result may have a reference type. Like a `var` reference, it is
+  bound by its first assignment and may be rebound; it must not refer to
+  the function's own storage (see the
+  [escape check](../semantics/memory-model.md#escape-check)).
 
 ### Taking results apart
 

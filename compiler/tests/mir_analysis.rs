@@ -78,6 +78,23 @@ fn named_result_read_before_assignment_is_an_error() {
 }
 
 #[test]
+fn reference_named_results_must_be_assigned_before_use() {
+    checked("fn f(bool c, &i32 a, &i32 b) -> &i32 r { if c { r = a; } else { r = b; } return; }");
+    for src in [
+        "fn f(bool c, &i32 a) -> &i32 r { if c { r = a; } return; }",
+        // Writing through it reads the reference.
+        "fn f() -> &mut i32 r { r = 5; return; }",
+        "fn f() -> &i32 r { let i32 v = r; return; }",
+    ] {
+        assert_eq!(
+            error(src).to_string(),
+            "named result `r` is not assigned on every path to this point",
+            "{src}"
+        );
+    }
+}
+
+#[test]
 fn named_result_assigned_on_every_path_is_accepted() {
     checked("fn f(bool c)->i32 r { if c { r = 1; } else { r = 2; } return r; }");
 }
@@ -882,6 +899,9 @@ fn references_into_parameters_may_be_returned() {
         "fn set(&mut C c, &i32 r) { c.cur = r; }",
         // Raw pointers are not tracked.
         "fn f() -> *i32 { let i32 x = 1; return @x; }",
+        // Named results holding references into parameters.
+        "fn pick(bool c, &i32 a, &i32 b) -> &i32 r { r = a; if c { r = b; } return; }",
+        "fn wrap(&i32 a) -> V v, i32 n { v = V(r = a); n = 1; return; }",
     ] {
         checked(&format!("{VIEWS}{src}"));
     }
@@ -931,6 +951,17 @@ fn references_to_function_storage_may_not_be_returned() {
         (
             "fn f() -> &i32 { return P.unit().get(); }",
             "cannot return a reference to a temporary value: it ends with the function",
+        ),
+        // Through a named result, by a bare `return;` or by value.
+        ("fn f() -> &i32 r { let i32 x = 1; r = @x; return; }", local),
+        (
+            "fn f() -> &i32 r { let i32 x = 1; r = @x; return r; }",
+            local,
+        ),
+        (
+            "fn f(i32 p) -> V v { v = V(r = @p); return; }",
+            "cannot return a reference to parameter `p`: it is passed by value and ends \
+             with the function; take the parameter by reference",
         ),
     ] {
         assert_eq!(

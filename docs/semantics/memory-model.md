@@ -114,8 +114,9 @@ a reference variable and the mutability of what it refers to are separate:
 does not write through. `@r` on a reference variable is the address of the
 variable itself, a `&&T`.
 
-A `&mut T` converts implicitly to a `&T`, never the reverse, and references
-cannot be cast.
+A `&mut T` converts implicitly to a `&T`, never the reverse. A reference
+casts explicitly to a raw pointer to what it refers to, `&T as *T` and
+`&mut T as *mut T`, never implicitly; nothing casts to a reference.
 
 A reference always refers to a value: taking a reference to a variable that
 has not been assigned yet is a compile error. A pointer may be taken to
@@ -176,9 +177,10 @@ default address space. What is implemented today:
   a reference,
 - writability checks, exactly-once `let`, and the escape check above,
 - `==` / `!=` between two pointers of the same type,
-- `as` casts between pointers (`*T as *U`, including changes of `mut`) and
-  between pointers and `usize` (`*T as usize`, `usize as *T`), which copy
-  the bits.
+- `as` casts between pointers (`*T as *U`, including changes of `mut`),
+  from references to pointers to their target (`&T as *T`,
+  `&mut T as *mut T`), and between pointers and `usize` (`*T as usize`,
+  `usize as *T`), which copy the bits.
 
 What is **not** implemented and must not be relied upon:
 
