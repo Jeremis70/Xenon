@@ -251,6 +251,13 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             let name = symbols
                 .name(id)
                 .ok_or_else(|| invalid_mir(format!("missing symbol for function {id}")))?;
+            // TODO: mark `&T` parameters `readonly` and `&mut T` parameters
+            // `noalias`. Neither is sound yet: a `&T` can be turned into a
+            // `*mut T` through pointer casts and written, and nothing stops
+            // two live `&mut T` from aliasing. They become sound once
+            // "writing through a pointer derived from a `&T` is undefined
+            // behavior" is adopted together with `unsafe`, and the borrow
+            // check rules out aliasing `&mut T`.
             let function = self.module.add_function(name, function_type, None);
             self.functions.insert(id, function);
         }

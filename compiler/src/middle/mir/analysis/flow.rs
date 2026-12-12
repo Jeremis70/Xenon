@@ -437,7 +437,7 @@ impl Visitor for InitWalker<'_> {
             // so must whatever a reference refers to.
             PlaceContext::NonMutatingUse(_)
             | PlaceContext::MutatingUse(
-                MutatingUseContext::Projection | MutatingUseContext::Borrow,
+                MutatingUseContext::Projection | MutatingUseContext::Borrow(_),
             ) => {
                 if !self.state[*local]
                     && let Some(reads) = &mut self.uninitialized_reads
@@ -450,8 +450,9 @@ impl Visitor for InitWalker<'_> {
             PlaceContext::NonUse(_) => self.state[*local] = false,
             // Call destinations are initialized on the return edge, see
             // `edge_definition`; taking a pointer neither reads nor writes.
-            PlaceContext::MutatingUse(MutatingUseContext::Call | MutatingUseContext::AddressOf) => {
-            }
+            PlaceContext::MutatingUse(
+                MutatingUseContext::Call | MutatingUseContext::AddressOf(_),
+            ) => {}
         }
     }
 }
