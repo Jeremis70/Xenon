@@ -806,3 +806,49 @@ fn wrapping_zero_sized_power_does_not_trap() {
     let dump = mir_program_to_string(&program);
     assert!(!dump.contains("assert("), "{dump}");
 }
+
+// ── Deferred declarations ─────────────────────────────────────────────────────
+
+const ASSIGNED_TWICE: &str = "`x` is `let` and may already have a value here; declare it with `var` to assign it more than once";
+
+#[test]
+fn deferred_let_is_assigned_exactly_once() {
+    for src in [
+        "fn f()->i32 { let i32 x; x = 1; return x; }",
+        "fn f(bool c)->i32 { let i32 x; if c { x = 1; } else { x = 2; } return x; }",
+        "fn g()->i32 { return 1; } fn f()->i32 { let i32 x; x = g(); return x; }",
+        // Each target of a parallel assignment counts once.
+        "fn f()->i32 { let i32 x, y; x, y = 1, 2; return x + y; }",
+        // A declaration inside a loop is a new variable each time.
+        "fn f()->i32 { var i32 s = 0; while s < 3 { let i32 x; x = 1; s += x; } return s; }",
+        // A `var` may be assigned again.
+        "fn f()->i32 { var i32 x; x = 1; x = 2; return x; }",
+    ] {
+        checked(src);
+    }
+}
+
+#[test]
+fn deferred_let_assigned_twice_is_an_error() {
+    for src in [
+        "fn f()->i32 { let i32 x; x = 1; x = 2; return x; }",
+        "fn f(bool c)->i32 { let i32 x; if c { x = 1; } x = 2; return x; }",
+        "fn f()->i32 { var i32 s = 0; let i32 x; while s < 3 { x = 1; s += 1; } return s; }",
+        "fn g()->i32 { return 1; } fn f()->i32 { let i32 x; x = 1; x = g(); return x; }",
+        "fn f()->i32 { let i32 x, y; x = 1; x, y = 2, 3; return x + y; }",
+    ] {
+        assert_eq!(error(src).to_string(), ASSIGNED_TWICE, "{src}");
+    }
+}
+
+#[test]
+fn deferred_let_must_be_assigned_before_use() {
+    assert_eq!(
+        error("fn f(bool c)->i32 { let i32 x; if c { x = 1; } return x; }").to_string(),
+        "local `x` may be used before it is initialized"
+    );
+    assert_eq!(
+        error("fn f()->i32 { var i32 x; return x; }").to_string(),
+        "local `x` may be used before it is initialized"
+    );
+}

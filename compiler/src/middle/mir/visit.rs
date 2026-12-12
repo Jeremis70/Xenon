@@ -225,7 +225,13 @@ macro_rules! make_mir_visitor {
 
             /// Walks the children of a local declaration.
             fn super_local_decl(&mut self, _local: Local, decl: &$($mutability)? LocalDecl) {
-                let LocalDecl { ty: _, source_info, debug_name: _, is_named_result: _ } = decl;
+                let LocalDecl {
+                    ty: _,
+                    source_info,
+                    debug_name: _,
+                    is_named_result: _,
+                    single_assignment: _,
+                } = decl;
                 self.visit_source_info(source_info);
             }
 
