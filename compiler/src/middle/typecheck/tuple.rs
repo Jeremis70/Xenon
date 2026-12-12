@@ -72,9 +72,10 @@ impl FnCtxt<'_, '_> {
 
     /// Checks `base.index`, a place if `base` is one.
     ///
-    /// An element of type `&T` denotes the `T` it refers to, exactly like a
-    /// variable of type `&T`. Pointers are not dereferenced implicitly:
-    /// `p.0` on a `*(i32, i32)` is an error; write `(*p).0`.
+    /// The base is reached through any references; the element itself is
+    /// not dereferenced, so an element of type `&T` is the reference.
+    /// Pointers are not dereferenced implicitly: `p.0` on a `*(i32, i32)`
+    /// is an error; write `(*p).0`.
     pub(super) fn check_field(
         &mut self,
         base: &ast::Expr,
@@ -83,7 +84,7 @@ impl FnCtxt<'_, '_> {
         span: Span,
     ) -> SemanticResult<Expr> {
         let base = self.check_base(base, access)?;
-        Ok(auto_deref(field(base, index, span)?))
+        field(base, index, span)
     }
 
     /// Checks `let <pattern> = <init>;`, appending the declarations it
@@ -134,6 +135,7 @@ impl FnCtxt<'_, '_> {
             };
             let ty = self.globals.resolve(&binding.ty)?;
             let binding = self.declare(binding, ty, BindingKind::Local);
+            self.bindings[binding].deferred = true;
             out.push(Stmt {
                 kind: StmtKind::Let {
                     binding,
@@ -272,7 +274,8 @@ impl FnCtxt<'_, '_> {
                     .map(|elem| self.check_target(elem))
                     .collect::<SemanticResult<_>>()?,
             )),
-            _ => Ok(Target::Place(self.check_assign_target(target)?)),
+            // The level each target is written at depends on its value.
+            _ => Ok(Target::Place(self.check_place(target)?)),
         }
     }
 
@@ -388,7 +391,7 @@ impl FnCtxt<'_, '_> {
                 });
             }
             (Target::Place(place), _) => {
-                let value = self.check_expr_has_type(value, &place.ty)?;
+                let (place, value) = self.check_assignment(place, value)?;
                 let temp = self.store_temp(value, out);
                 stores.push((place, temp));
             }
@@ -411,8 +414,7 @@ impl FnCtxt<'_, '_> {
         match target {
             Target::Discard => {}
             Target::Place(place) => {
-                require_type(&place.ty, &value.ty, value.span)?;
-                stores.push((place, value));
+                stores.push(self.resolve_assignment(place, value)?);
             }
             Target::Tuple(targets) => {
                 require_arity(targets.len(), &value)?;
@@ -524,18 +526,6 @@ fn field(base: Expr, index: u32, span: Span) -> SemanticResult<Expr> {
         ty,
         span,
     })
-}
-
-/// Wraps an expression of type `&T` in the dereference that denotes its `T`.
-pub(super) fn auto_deref(expr: Expr) -> Expr {
-    match &expr.ty {
-        Type::Reference(pointee, _) => Expr {
-            ty: (**pointee).clone(),
-            span: expr.span,
-            kind: ExprKind::Deref(Box::new(expr)),
-        },
-        _ => expr,
-    }
 }
 
 pub(super) fn binding_expr(binding: BindingId, ty: Type, span: Span) -> Expr {

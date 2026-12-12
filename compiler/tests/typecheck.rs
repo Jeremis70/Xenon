@@ -1,6 +1,6 @@
 //! Tests for type checking: AST to THIR.
 
-use xenonc::error::SemanticError;
+use xenonc::error::{SemanticError, WriteRoot};
 use xenonc::frontend::lexer::lex;
 use xenonc::frontend::parser::Parser;
 use xenonc::index::Idx;
@@ -50,7 +50,10 @@ fn arrays_reject_overlapping_parallel_assignment_targets() {
     for (source, target) in [
         ("fn f([2]u8 a) { a, a[0] = [3, 4], 5; }", "a[0]"),
         ("fn f([2]u8 a) { a[0], a = 5, [3, 4]; }", "a"),
-        ("fn f([2]u8 a) { a[1], a[1] = 3, 4; }", "a[1]"),
+        (
+            "fn f() { var [2]u8 a = [1, 2]; a[1], a[1] = 3, 4; }",
+            "a[1]",
+        ),
         ("fn f(&[2]u8 a) { a, a[0] = [3, 4], 5; }", "a[0]"),
         ("fn f([2][2]u8 a) { a[0], a[0][1] = [3, 4], 5; }", "a[0][1]"),
         ("fn f([2]u8 a, u8 i) { a, a[i] = [3, 4], 5; }", "a[?]"),
@@ -68,9 +71,9 @@ fn arrays_reject_overlapping_parallel_assignment_targets() {
             "{source}"
         );
     }
-    check("fn f([2]u8 a) { a[0], a[1] = 3, 4; a[0, 0] = 5; }")
+    check("fn f([2]u8 b) { var [2]u8 a = b; a[0], a[1] = 3, 4; a[0, 0] = 5; }")
         .expect("distinct parallel indices and repeated broadcast indices remain valid");
-    check("fn f([2]u8 a, u8 i, u8 j) { a[i], a[j] = 3, 4; }")
+    check("fn f([2]u8 b, u8 i, u8 j) { var [2]u8 a = b; a[i], a[j] = 3, 4; }")
         .expect("potentially overlapping dynamic indices are not proven duplicates");
 }
 
@@ -80,12 +83,12 @@ fn arrays_typecheck_nested_literals_places_and_references() {
         "struct Cell { [2]u8 values; }
          fn make()->[2]u8 { return [1, 2]; }
          fn f()->u8 {
-             let [2][2]u8 grid = [make(), [3, 4]];
+             var [2][2]u8 grid = [make(), [3, 4]];
              grid[0][1] += 1;
-             let &[2]u8 row = @grid[0];
+             let &mut [2]u8 row = @grid[0];
              row[0] = 5;
              let [0]bool empty = [];
-             let [2]&u8 refs = [@row[0], @row[1]];
+             let [2]&mut u8 refs = [@row[0], @row[1]];
              refs[1] = 6;
              let Cell cell = Cell(values = row);
              return cell.values[1];
@@ -118,11 +121,11 @@ fn arrays_reject_invalid_shapes_and_indices() {
         ));
     }
     assert!(matches!(
-        error("fn f() { let [2]u8 a = [1, 2]; a[true] = 0; }"),
+        error("fn f() { var [2]u8 a = [1, 2]; a[true] = 0; }"),
         SemanticError::InvalidArrayIndex { .. }
     ));
     assert!(matches!(
-        error("fn f() { let u8 a = 1; a[0] = 0; }"),
+        error("fn f() { var u8 a = 1; a[0] = 0; }"),
         SemanticError::IndexOfNonArray { .. }
     ));
     assert!(matches!(
@@ -420,7 +423,7 @@ fn condition_must_be_bool() {
 
 #[test]
 fn increment_becomes_compound_assignment() {
-    let dump = thir("fn f(i32 a)->i32 { a++; return a; }");
+    let dump = thir("fn f()->i32 { var i32 a = 0; a++; return a; }");
     assert!(dump.contains("a@b0 Add= 1_i32;"), "{dump}");
 }
 
@@ -428,7 +431,7 @@ fn increment_becomes_compound_assignment() {
 
 #[test]
 fn references_are_dereferenced_explicitly() {
-    let dump = thir("fn f(&i32 r)->i32 { r = r + 1; return r; }");
+    let dump = thir("fn f(&mut i32 r)->i32 { r = r + 1; return r; }");
     assert!(dump.contains("(*r@b0) = Add((*r@b0), 1_i32);"), "{dump}");
     assert!(dump.contains("return (*r@b0);"), "{dump}");
 }
@@ -442,7 +445,7 @@ fn address_of_records_the_pointer_flavor() {
 
 #[test]
 fn pointers_require_explicit_dereference() {
-    let dump = thir("fn f(*i32 p)->i32 { *p += 2; return *p; }");
+    let dump = thir("fn f(*mut i32 p)->i32 { *p += 2; return *p; }");
     assert!(dump.contains("(*p@b0) Add= 2_i32;"), "{dump}");
 }
 
@@ -464,22 +467,39 @@ fn address_literal_comparisons_take_the_pointer_type_in_either_order() {
 }
 
 #[test]
-fn address_of_comparisons_take_the_returned_reference_type_in_either_order() {
-    for comparison in ["reference(@x) == @x", "@x == reference(@x)"] {
+fn reference_comparisons_compare_values() {
+    // `==` reads both sides fully: two references compare what they refer to.
+    for comparison in [
+        "reference(@x) == x",
+        "x == reference(@x)",
+        "reference(@x) == reference(@x)",
+    ] {
         let source = format!(
-            "fn reference(&i32 value)->&i32 {{ return @value; }} \
+            "fn reference(&i32 value)->&i32 {{ return value; }} \
              fn f(i32 x)->bool {{ return {comparison}; }}"
         );
-        let program = check(&source).expect("address-of should adopt reference flavor");
+        let program = check(&source).expect("references compare by value");
         let StmtKind::Return(expr) = &program.functions[DefId::new(1)].body.stmts[0].kind else {
             panic!("expected return");
         };
         let ExprKind::Binary { lhs, rhs, .. } = &expr.kind else {
             panic!("expected comparison");
         };
-        let reference_ty = Type::Reference(Box::new(Type::Int(32)), Mutability::Not);
-        assert_eq!(lhs.ty, reference_ty, "{source}");
-        assert_eq!(rhs.ty, reference_ty, "{source}");
+        assert_eq!(lhs.ty, Type::Int(32), "{source}");
+        assert_eq!(rhs.ty, Type::Int(32), "{source}");
+    }
+    // So the value side gives `@x` no reference type to take.
+    for comparison in ["reference(@x) == @x", "@x == reference(@x)"] {
+        let err = error(&format!(
+            "fn reference(&i32 value)->&i32 {{ return value; }} \
+             fn f(i32 x)->bool {{ return {comparison}; }}"
+        ));
+        assert_eq!(
+            err.to_string(),
+            "cannot tell what `@` makes here: give its destination a type, such as `&T`, \
+             `&mut T`, `*T` or `*mut T`",
+            "{comparison}"
+        );
     }
 }
 
@@ -499,13 +519,11 @@ fn conditional_address_branches_take_the_other_branch_type() {
     }
     for branches in ["reference(@x) if c else @x", "@x if c else reference(@x)"] {
         check(&format!(
-            "fn reference(&i32 value)->&i32 {{ return @value; }} \
-             fn f(bool c, i32 x)->bool {{ \
-             return ({branches}) == reference(@x); }}"
+            "fn reference(&i32 value)->&i32 {{ return value; }} \
+             fn f(bool c, i32 x) {{ \
+             let &i32 r = {branches}; }}"
         ))
-        .expect(
-            "conditional branch should adopt reference flavor without an enclosing expectation",
-        );
+        .expect("conditional branch should adopt the declared reference type");
     }
 }
 
@@ -566,8 +584,8 @@ fn reference_loop_type_from_context_is_error() {
 #[test]
 fn reference_loop_type_from_break_value_is_error() {
     let err = error(
-        "fn reference(&i32 value)->&i32 { return @value; } \
-         fn f(i32 value)->i32 { loop { break reference(@value); } return 0; }",
+        "fn reference(&i32 value)->&i32 { return value; } \
+         fn f(i32 value)->i32 { let &i32 r = loop { break reference(@value); }; return 0; }",
     );
     assert!(matches!(err, SemanticError::ReferenceLoop { .. }), "{err}");
 }
@@ -613,19 +631,19 @@ fn continue_outside_loop_is_error() {
 #[test]
 fn conditional_loops_record_placement_and_polarity() {
     let dump = thir(
-        "fn f(i32 a)->i32 { while a > 0 { a--; } until a == 5 { a++; } \
+        "fn f(i32 n)->i32 { var i32 a = n; while a > 0 { a--; } until a == 5 { a++; } \
          do { a--; } until a < 0 return a; }",
     );
-    assert!(dump.contains("while Gt(a@b0, 0_i32) {"), "{dump}");
-    assert!(dump.contains("until Eq(a@b0, 5_i32) {"), "{dump}");
-    assert!(dump.contains("} until Lt(a@b0, 0_i32);"), "{dump}");
+    assert!(dump.contains("while Gt(a@b1, 0_i32) {"), "{dump}");
+    assert!(dump.contains("until Eq(a@b1, 5_i32) {"), "{dump}");
+    assert!(dump.contains("} until Lt(a@b1, 0_i32);"), "{dump}");
 }
 
 // ── Dump format ───────────────────────────────────────────────────────────────
 
 #[test]
 fn thir_dump_snapshot() {
-    let dump = thir("#[entry] fn main()->i32 { let i32 x = 0; while x < 10 { x++; } return x; }");
+    let dump = thir("#[entry] fn main()->i32 { var i32 x = 0; while x < 10 { x++; } return x; }");
     let expected = "\
 // THIR for `main` (fn0)
 #[entry] fn main() -> i32 {
@@ -716,7 +734,7 @@ fn destructuring_a_call_goes_through_a_temporary() {
 
 #[test]
 fn parallel_assignment_evaluates_values_before_storing() {
-    let dump = thir("fn f()->i32 { let i32 a = 1; let i32 b = 2; a, b = b, a; return a; }");
+    let dump = thir("fn f()->i32 { var i32 a = 1; var i32 b = 2; a, b = b, a; return a; }");
     let swap = [
         "let _@b2: i32 = b@b1;",
         "let _@b3: i32 = a@b0;",
@@ -734,7 +752,7 @@ fn parallel_assignment_evaluates_values_before_storing() {
 
 #[test]
 fn element_places_are_assignable() {
-    let dump = thir("fn f()->i32 { let (i32, i32) t = (1, 2); t.0 += 5; t.1 = t.0; return t.1; }");
+    let dump = thir("fn f()->i32 { var (i32, i32) t = (1, 2); t.0 += 5; t.1 = t.0; return t.1; }");
     assert!(dump.contains("t@b0.0 Add= 5_i32;"), "{dump}");
     assert!(dump.contains("t@b0.1 = t@b0.0;"), "{dump}");
 }
@@ -784,11 +802,11 @@ fn unit_spellings_are_identical() {
 #[test]
 fn bare_return_with_a_shadowed_result_is_error() {
     assert!(matches!(
-        error("fn f()->i32 r { r = 1; if true { let i32 r = 2; return; } return; }"),
+        error("fn f()->i32 r { r = 1; if true { var i32 r = 2; return; } return; }"),
         SemanticError::ShadowedNamedResult { ref name, .. } if name == "r"
     ));
     // Once the shadowing variable is out of scope, `return;` is fine.
-    thir("fn f()->i32 r { r = 1; if true { let i32 r = 2; } return; }");
+    thir("fn f()->i32 r { r = 1; if true { var i32 r = 2; } return; }");
 }
 
 #[test]
@@ -845,11 +863,11 @@ fn tuple_errors() {
             matches!(e, SemanticError::BareReturnWithoutNamedResults { .. })
         }),
         (
-            "fn f()->i32 { let i32 a = 1; a, a = 1, 2; return a; }",
+            "fn f()->i32 { var i32 a = 1; a, a = 1, 2; return a; }",
             |e| matches!(e, SemanticError::DuplicateAssignTarget { .. }),
         ),
         (
-            "fn f()->i32 { let (i32, i32) t = (1, 2); t, t.0 = (3, 4), 5; return 0; }",
+            "fn f()->i32 { var (i32, i32) t = (1, 2); t, t.0 = (3, 4), 5; return 0; }",
             |e| matches!(e, SemanticError::DuplicateAssignTarget { .. }),
         ),
         (
@@ -878,7 +896,7 @@ fn tuple_errors() {
 
 #[test]
 fn pointer_to_tuple_needs_an_explicit_dereference() {
-    thir("fn f(*(i32, i32) p)->i32 { (*p).1 = 3; return (*p).0; }");
+    thir("fn f(*mut (i32, i32) p)->i32 { (*p).1 = 3; return (*p).0; }");
 }
 
 /// A conditional of tuple literals takes its type from the other operand,
@@ -896,7 +914,7 @@ fn conditional_tuple_literals_take_the_other_operands_type() {
 fn discarded_elements_keep_the_other_expectations() {
     for src in [
         "fn f(bool c) { let u8 a, _ = (1, true) if c else (2, false); }",
-        "fn f(bool c) { let u8 a = 0; a, _ = (1, true) if c else (2, false); }",
+        "fn f(bool c) { var u8 a = 0; a, _ = (1, true) if c else (2, false); }",
         "fn f() { let u8 a, _ = loop { break (1, true); }; }",
         "fn f(bool c) { let (u8 a, _), _ = ((1, 2), 3) if c else ((4, 5), 6); }",
         "fn f(bool c, (u8, i64) t) { let u8 a, _ = t if c else (1, 2); }",
@@ -947,7 +965,7 @@ fn casts_without_a_conversion_are_errors() {
         ("(i32, i32)", "i64", None),
         ("i32", "(i32,)", None),
     ] {
-        let err = error(&format!("fn f({from} a) {{ let {to} b = a as {to}; }}"));
+        let err = error(&format!("fn f({from} a) {{ var {to} b = a as {to}; }}"));
         match err {
             SemanticError::InvalidCast {
                 note: found_note, ..
@@ -1033,10 +1051,10 @@ fn struct_construction_any_field_order() {
 #[test]
 fn field_read_and_write() {
     let dump = thir(&format!(
-        "{RECT}fn f(Rect r)->f64 {{ r.height = 2.0; r.width += 1.0; return r.height; }}"
+        "{RECT}fn f(Rect q)->f64 {{ var Rect r = q; r.height = 2.0; r.width += 1.0; return r.height; }}"
     ));
-    assert!(dump.contains("r@b0.1 = 2.0_f64"), "{dump}");
-    assert!(dump.contains("return r@b0.1"), "{dump}");
+    assert!(dump.contains("r@b1.1 = 2.0_f64"), "{dump}");
+    assert!(dump.contains("return r@b1.1"), "{dump}");
     // A field of a value that is no place can be read, not written.
     check(&format!(
         "{RECT}fn g()->Rect {{ return Rect(width = 1.0, height = 2.0); }}\n\
@@ -1049,13 +1067,14 @@ fn field_read_and_write() {
 fn nested_field_places() {
     let src = "struct Point { i32 x; i32 y; }\n\
                struct Line { Point from; (Point, i32) end; }\n\
-               fn f(Line l, (Point, bool) t)->i32 {\n\
+               fn f(Line a, (Point, bool) b)->i32 {\n\
+                   var Line l = a; var (Point, bool) t = b;\n\
                    l.from.x = 1; l.end.0.y += 2; l.end.1++; t.0.x = 3;\n\
                    return l.from.x + l.end.0.y + t.0.x;\n\
                }";
     let dump = thir(src);
-    assert!(dump.contains("l@b0.0.0 = 1_i32"), "{dump}");
-    assert!(dump.contains("t@b1.0.0 = 3_i32"), "{dump}");
+    assert!(dump.contains("l@b2.0.0 = 1_i32"), "{dump}");
+    assert!(dump.contains("t@b3.0.0 = 3_i32"), "{dump}");
 }
 
 #[test]
@@ -1084,7 +1103,7 @@ fn overlapping_struct_targets_rejected() {
     );
     // Distinct fields do not overlap.
     check(&format!(
-        "{RECT}fn f(Rect r) {{ r.width, r.height = r.height, r.width; }}"
+        "{RECT}fn f(Rect q) {{ var Rect r = q; r.width, r.height = r.height, r.width; }}"
     ))
     .expect("should check");
 }
@@ -1120,7 +1139,7 @@ fn struct_equality() {
 #[test]
 fn struct_through_reference_auto_derefs() {
     let dump = thir(&format!(
-        "{RECT}fn f(&Rect r)->f64 {{ r.width = 2.0; return r.width; }}"
+        "{RECT}fn f(&mut Rect r)->f64 {{ r.width = 2.0; return r.width; }}"
     ));
     assert!(dump.contains("(*r@b0).0 = 2.0_f64"), "{dump}");
 }
@@ -1353,7 +1372,7 @@ fn zero_sized_fields_and_empty_struct_equality() {
 const RECT_IMPL: &str = "struct Rect { f64 width; f64 height; }\n\
     impl Rect {\n\
         fn scaled(self, f64 k) -> Rect { return Rect(width = self.width * k, height = self.height * k); }\n\
-        fn scale(&self, f64 k) { self.width *= k; self.height *= k; }\n\
+        fn scale(&mut self, f64 k) { self.width *= k; self.height *= k; }\n\
         fn unit() -> Rect { return Rect(width = 1.0, height = 1.0); }\n\
     }\n";
 
@@ -1364,7 +1383,7 @@ fn method_error(src: &str) -> SemanticError {
 #[test]
 fn method_desugars_to_call_with_receiver() {
     let dump = thir(&format!(
-        "{RECT_IMPL}fn f(Rect r, &Rect s) -> Rect {{ r.scale(2.0); s.scale(3.0); return r.scaled(4.0); }}"
+        "{RECT_IMPL}fn f(Rect q, &mut Rect s) -> Rect {{ var Rect r = q; r.scale(2.0); s.scale(3.0); return r.scaled(4.0); }}"
     ));
     // The methods are functions named after their struct.
     assert!(
@@ -1372,14 +1391,14 @@ fn method_desugars_to_call_with_receiver() {
         "{dump}"
     );
     assert!(
-        dump.contains("fn Rect.scale(self@b0: &Rect, k@b1: f64)"),
+        dump.contains("fn Rect.scale(self@b0: &mut Rect, k@b1: f64)"),
         "{dump}"
     );
     assert!(dump.contains("(*self@b0).0"), "{dump}");
-    // `&self` takes the address of the receiver; `self` takes its value.
-    assert!(dump.contains("Rect.scale(&r@b0, 2.0_f64)"), "{dump}");
-    assert!(dump.contains("Rect.scale(&(*s@b1), 3.0_f64)"), "{dump}");
-    assert!(dump.contains("return Rect.scaled(r@b0, 4.0_f64)"), "{dump}");
+    // `&mut self` takes the address of the receiver; `self` takes its value.
+    assert!(dump.contains("Rect.scale(&mut r@b2, 2.0_f64)"), "{dump}");
+    assert!(dump.contains("Rect.scale(&mut (*s@b1), 3.0_f64)"), "{dump}");
+    assert!(dump.contains("return Rect.scaled(r@b2, 4.0_f64)"), "{dump}");
 }
 
 #[test]
@@ -1392,14 +1411,18 @@ fn associated_function_call() {
         "{dump}"
     );
     // A `&self` method works on a value that is no place.
-    check(&format!("{RECT_IMPL}fn f() {{ Rect.unit().scale(2.0); }}")).expect("should check");
+    check(&format!(
+        "{RECT_IMPL}impl Rect {{ fn wide(&self) -> bool {{ return self.width > 1.0; }} }}\n\
+         fn f() -> bool {{ return Rect.unit().wide(); }}"
+    ))
+    .expect("should check");
 }
 
 #[test]
 fn methods_and_free_functions_have_separate_names() {
     check(&format!(
         "{RECT_IMPL}fn scale(f64 k) -> f64 {{ return k; }}\n\
-         fn f(Rect r) -> f64 {{ r.scale(scale(2.0)); return r.width; }}"
+         fn f(Rect q) -> f64 {{ var Rect r = q; r.scale(scale(2.0)); return r.width; }}"
     ))
     .expect("should check");
     // A method is not in scope as a function, nor a function as a method.
@@ -1474,7 +1497,7 @@ fn method_call_errors() {
             "fn f(*Rect p) { p.scale(2.0); }",
             |e| matches!(e, SemanticError::NoSuchMember { found, .. } if found == "*Rect"),
         ),
-        ("fn f(Rect r) { r.scale(); }", |e| {
+        ("fn f(&mut Rect r) { r.scale(); }", |e| {
             matches!(
                 e,
                 SemanticError::ArgumentCountMismatch {
@@ -1484,7 +1507,7 @@ fn method_call_errors() {
                 }
             )
         }),
-        ("fn f(Rect r) { r.scale(true); }", |e| {
+        ("fn f(&mut Rect r) { r.scale(true); }", |e| {
             matches!(e, SemanticError::TypeMismatch { .. })
         }),
         (
@@ -1504,7 +1527,10 @@ fn method_call_errors() {
         method_error("fn f() { Rect.scale(2.0); }").to_string(),
         "`scale` is used on a value of type `Rect`, not on `Rect` itself"
     );
-    check(&format!("{RECT_IMPL}fn f(*Rect p) {{ (*p).scale(2.0); }}")).expect("should check");
+    check(&format!(
+        "{RECT_IMPL}fn f(*mut Rect p) {{ (*p).scale(2.0); }}"
+    ))
+    .expect("should check");
 }
 
 #[test]
@@ -1607,7 +1633,10 @@ fn property_is_not_assignable() {
         "`doubled` is a computed property of `Shape`: it cannot be assigned or have its address taken"
     );
     // A stored field next to it still is.
-    check(&format!("{SHAPE}fn f(Shape s) {{ s.size.w = s.area; }}")).expect("should check");
+    check(&format!(
+        "{SHAPE}fn f(Shape t) {{ var Shape s = t; s.size.w = s.area; }}"
+    ))
+    .expect("should check");
 }
 
 #[test]
@@ -1666,9 +1695,9 @@ fn overlapping_targets_are_found_through_a_reference() {
     // A `&T` variable denotes what it refers to, so its elements have
     // known paths, as in a `&self` method.
     for src in [
-        "struct A { i32 x; i32 w; }\nimpl A { fn f(&self) { self.x, self.x = 1, 2; } }",
+        "struct A { i32 x; i32 w; }\nimpl A { fn f(&mut self) { self.x, self.x = 1, 2; } }",
         "struct A { i32 x; }\nstruct B { A a; }\n\
-         impl B { fn f(&self) { self.a.x, self.a = 1, A(x = 5); } }",
+         impl B { fn f(&mut self) { self.a.x, self.a = 1, A(x = 5); } }",
         "fn f(&(i32, i32) t) { t.0, t.0 = 1, 2; }",
         "fn f(&(i32, i32) t) { t, t.1 = (1, 2), 3; }",
     ] {
@@ -1679,13 +1708,14 @@ fn overlapping_targets_are_found_through_a_reference() {
         );
     }
     assert_eq!(
-        error("struct A { i32 x; }\nimpl A { fn f(&self) { self.x, self.x = 1, 2; } }").to_string(),
+        error("struct A { i32 x; }\nimpl A { fn f(&mut self) { self.x, self.x = 1, 2; } }")
+            .to_string(),
         "`self.x` is assigned more than once in this assignment"
     );
     // Distinct fields, and places behind an explicit pointer, still pass.
     check(
-        "struct A { i32 x; i32 w; }\nimpl A { fn f(&self) { self.x, self.w = self.w, self.x; } }\n\
-         fn g(*A p, *A q) { (*p).x, (*q).x = 1, 2; }",
+        "struct A { i32 x; i32 w; }\nimpl A { fn f(&mut self) { self.x, self.w = self.w, self.x; } }\n\
+         fn g(*mut A p, *mut A q) { (*p).x, (*q).x = 1, 2; }",
     )
     .expect("should check");
 }
@@ -1770,7 +1800,13 @@ fn for_loop_names_are_read_only() {
     for stmt in ["i = 1;", "i += 1;", "i++;", "i, a = 1, 2;"] {
         let src = format!("fn f() {{ let u8 a = 0; for u8 i in 0 to 9 {{ {stmt} }} }}");
         assert!(
-            matches!(error(&src), SemanticError::AssignToLoopName { .. }),
+            matches!(
+                error(&src),
+                SemanticError::NotWritable {
+                    root: WriteRoot::LoopVariable { .. },
+                    ..
+                }
+            ),
             "{stmt}"
         );
     }
@@ -1813,14 +1849,20 @@ fn for_array_rules() {
     ));
     assert!(matches!(
         error("fn f([4]u8 a) { for x in a { x = 1; } }"),
-        SemanticError::AssignToLoopName { .. }
+        SemanticError::NotWritable {
+            root: WriteRoot::LoopVariable { .. },
+            ..
+        }
     ));
     assert!(matches!(
         error("fn f([2][3]u8 g) { for row in g { row[0] = 1; } }"),
-        SemanticError::AssignToLoopName { .. }
+        SemanticError::NotWritable {
+            root: WriteRoot::LoopVariable { .. },
+            ..
+        }
     ));
     // The array itself stays assignable while it is walked.
-    assert!(check("fn f([4]u8 a) { for x in a { a[0] = x; } }").is_ok());
+    assert!(check("fn f([4]u8 b) { var [4]u8 a = b; for x in a { a[0] = x; } }").is_ok());
 }
 
 #[test]
@@ -1847,7 +1889,10 @@ fn for_clause_rules() {
     ));
     assert!(matches!(
         error("fn f([4]u8 a) { for x in a with i { i += 1; } }"),
-        SemanticError::AssignToLoopName { .. }
+        SemanticError::NotWritable {
+            root: WriteRoot::LoopVariable { .. },
+            ..
+        }
     ));
     // Counters are not visible after the loop.
     assert!(error_is_some(
@@ -1923,7 +1968,7 @@ fn for_while_rules() {
 fn power_literal_exponent_is_u32_and_result_has_the_base_type() {
     let dump = thir("fn f(i32 x)->i32 { return x ** 2; }");
     assert!(dump.contains("Pow(x@b0, 2_u32)"), "{dump}");
-    let dump = thir("fn f(u8 x, u64 e)->u8 { x **= e; return x; }");
+    let dump = thir("fn f(u8 b, u64 e)->u8 { var u8 x = b; x **= e; return x; }");
     assert!(dump.contains("Pow"), "{dump}");
     let dump = thir("fn f()->i16 { return 2 ** 10; }");
     assert!(dump.contains("Pow(2_i16, 10_u32)"), "{dump}");
@@ -1943,7 +1988,7 @@ fn power_rejects_invalid_operands() {
     for src in [
         "fn f(i32 x, i32 e)->i32 { return x ** e; }",
         "fn f(i32 x, i32 e)->i32 { return x ** -e; }",
-        "fn f(i32 x, i32 e)->i32 { x **= e; return x; }",
+        "fn f(i32 b, i32 e)->i32 { var i32 x = b; x **= e; return x; }",
     ] {
         assert_power_error(src, "exponent must be an unsigned integer, got `i32`");
     }
@@ -1970,4 +2015,265 @@ fn power_rejects_a_negative_literal_exponent() {
 #[test]
 fn power_result_type_mismatch_is_an_error() {
     assert!(check("fn f(u8 x, u32 e)->u32 { return x ** e; }").is_err());
+}
+
+// ── Writability ───────────────────────────────────────────────────────────────
+
+/// Asserts that `src` fails to type-check with exactly `message`.
+#[track_caller]
+fn assert_error(src: &str, message: &str) {
+    assert_eq!(error(src).to_string(), message, "{src}");
+}
+
+/// Asserts that `src` type-checks.
+#[track_caller]
+fn assert_checks(src: &str) {
+    if let Err(error) = check(src) {
+        panic!("{src}: {error}");
+    }
+}
+
+#[test]
+fn let_bindings_cannot_change() {
+    for body in ["x = 2;", "x += 2;", "x++;", "x--;"] {
+        assert_error(
+            &format!("fn f() {{ let i32 x = 1; {body} }}"),
+            "`x` is `let`; declare it with `var` to change it",
+        );
+        assert_checks(&format!("fn f() {{ var i32 x = 1; {body} }}"));
+    }
+}
+
+#[test]
+fn fields_and_elements_follow_their_holder() {
+    for body in ["r.width = 2.0;", "r.width += 1.0;"] {
+        assert_error(
+            &format!("{RECT}fn f() {{ let Rect r = Rect(width = 1.0, height = 1.0); {body} }}"),
+            "`r` is `let`; declare it with `var` to change it",
+        );
+        assert_checks(&format!(
+            "{RECT}fn f() {{ var Rect r = Rect(width = 1.0, height = 1.0); {body} }}"
+        ));
+    }
+    // Nested paths, tuple fields and array elements.
+    for (decl, write) in [
+        ("((i32, i32), bool) t = ((1, 2), true)", "t.0.1 = 5"),
+        ("[2][2]u8 t = [[1, 2], [3, 4]]", "t[1][0] = 5"),
+        ("[2]u8 t = [1, 2]", "t[0, 1] = 5"),
+    ] {
+        assert_error(
+            &format!("fn f() {{ let {decl}; {write}; }}"),
+            "`t` is `let`; declare it with `var` to change it",
+        );
+        assert_checks(&format!("fn f() {{ var {decl}; {write}; }}"));
+    }
+}
+
+#[test]
+fn parameters_and_loop_variables_cannot_change() {
+    assert_error(
+        "fn f(i32 n) { n = 1; }",
+        "`n` is a parameter; copy it into a `var` to change it",
+    );
+    assert_error(
+        "fn f(i32 n) { n += 1; }",
+        "`n` is a parameter; copy it into a `var` to change it",
+    );
+    assert_checks("fn f(i32 n) { var i32 m = n; m += 1; }");
+    assert_error(
+        "fn f([3]u8 a) { for x in a { x = 1; } }",
+        "cannot assign to loop variable `x`",
+    );
+    assert_error(
+        "fn f([3]u8 a) { for x in a with i { i = 1; } }",
+        "cannot assign to loop variable `i`",
+    );
+    assert_error(
+        "fn f() { for u8 i in 0 to 3 { i++; } }",
+        "cannot assign to loop variable `i`",
+    );
+    // Named results can change.
+    assert_checks("fn f() -> i32 r { r = 1; r += 1; return; }");
+}
+
+#[test]
+fn parallel_assignment_needs_every_target_writable() {
+    assert_error(
+        "fn f() { var i32 a = 1; let i32 b = 2; a, b = b, a; }",
+        "`b` is `let`; declare it with `var` to change it",
+    );
+    assert_checks("fn f() { var i32 a = 1; var i32 b = 2; a, b = b, a; }");
+}
+
+#[test]
+fn writes_through_read_only_indirections_are_rejected() {
+    assert_error(
+        "fn f(&i32 r) { r = 1; }",
+        "cannot write through `&i32`: `r` is read-only; make it `&mut i32`",
+    );
+    assert_error(
+        "fn f(*i32 p) { *p = 1; }",
+        "cannot write through `*i32`: `p` is read-only; make it `*mut i32`",
+    );
+    assert_error(
+        &format!("{RECT}fn f(&Rect r) {{ r.width += 1.0; }}"),
+        "cannot write through `&Rect`: `r` is read-only; make it `&mut Rect`",
+    );
+    assert_checks("fn f(&mut i32 r) { r = 1; r += 1; }");
+    assert_checks("fn f(*mut i32 p) { *p = 1; *p += 1; }");
+    assert_checks(&format!("{RECT}fn f(&mut Rect r) {{ r.width += 1.0; }}"));
+    // A read-only pointer to a mutable pointer: the inner one can be written through.
+    assert_checks("fn f(**mut i32 pp) { **pp = 1; }");
+    assert_error(
+        "fn f(**mut i32 pp, *mut i32 q) { *pp = q; }",
+        "cannot write through `**mut i32`: `pp` is read-only; make it `*mut *mut i32`",
+    );
+}
+
+#[test]
+fn mutable_addresses_need_writable_places() {
+    assert_error(
+        "fn f() { let i32 y = 1; let &mut i32 r = @y; }",
+        "`y` is `let`; declare it with `var` to change it through a reference",
+    );
+    assert_error(
+        "fn f() { let i32 y = 1; let *mut i32 p = @y; }",
+        "`y` is `let`; declare it with `var` to change it through a reference",
+    );
+    assert_checks("fn f() { var i32 y = 1; let &mut i32 r = @y; r = 2; }");
+    assert_checks("fn f() { let i32 y = 1; let &i32 r = @y; let *i32 p = @y; }");
+    let grow = format!("{RECT}fn grow(&mut Rect r) {{ r.width *= 2.0; }}\n");
+    assert_error(
+        &format!("{grow}fn f() {{ let Rect b = Rect(width = 1.0, height = 1.0); grow(@b); }}"),
+        "`b` is `let`; declare it with `var` to change it through a reference",
+    );
+    assert_checks(&format!(
+        "{grow}fn f() {{ var Rect b = Rect(width = 1.0, height = 1.0); grow(@b); }}"
+    ));
+}
+
+#[test]
+fn address_of_needs_a_destination_type() {
+    assert_error(
+        "fn f() { let i32 x = 1; let u64 n = @x as u64; }",
+        "cannot tell what `@` makes here: give its destination a type, such as `&T`, \
+         `&mut T`, `*T` or `*mut T`",
+    );
+}
+
+#[test]
+fn mutable_indirections_convert_to_read_only_ones() {
+    assert_checks("fn g(&i32 r) {} fn f(&mut i32 r) { g(r); let &i32 s = r; }");
+    assert_checks("fn g(*i32 p) {} fn f(*mut i32 p) { g(p); let *i32 q = p; }");
+    assert_error(
+        "fn g(&mut i32 r) {} fn f(&i32 r) { g(r); }",
+        "type mismatch: expected `&mut i32`, found `&i32`",
+    );
+    assert_error(
+        "fn f(*i32 p) { let *mut i32 q = p; }",
+        "type mismatch: expected `*mut i32`, found `*i32`",
+    );
+}
+
+#[test]
+fn references_reseat_at_their_own_type() {
+    // Level 0 reseats and needs a `var`; the value level writes through.
+    assert_checks(
+        "fn f() { var i32 a = 1; var i32 b = 2; var &i32 r = @a; let &i32 s = @b; r = s; }",
+    );
+    assert_error(
+        "fn f() { var i32 a = 1; var i32 b = 2; let &mut i32 r = @a; let &mut i32 s = @b; r = s; }",
+        "`r` is `let`; declare it with `var` to change it",
+    );
+    assert_checks("fn f() { var i32 a = 1; let &mut i32 r = @a; r = 5; r += 1; }");
+    assert_error(
+        "fn f() { var i32 a = 1; var &i32 r = @a; r = 5; }",
+        "cannot write through `&i32`: `r` is read-only; make it `&mut i32`",
+    );
+    // `@b` takes the reference's own level: reseat.
+    assert_checks("fn f() { var i32 a = 1; let i32 b = 2; var &i32 r = @a; r = @b; }");
+    // No level of `r` is a `bool`.
+    assert!(matches!(
+        error("fn f() { var i32 a = 1; var &i32 r = @a; r = true; }"),
+        SemanticError::TypeMismatch { .. }
+    ));
+}
+
+#[test]
+fn address_of_a_reference_variable_is_a_reference_to_it() {
+    let dump =
+        thir("fn f() { var i32 a = 1; let &i32 r = @a; let &&i32 rr = @r; let i32 v = rr; }");
+    assert!(dump.contains("let rr@b2: &&i32 = &r@b1;"), "{dump}");
+}
+
+#[test]
+fn explicit_dereference_is_for_pointers() {
+    assert_error(
+        "fn f(&i32 r) -> i32 { return *r; }",
+        "`r` is a reference and dereferences automatically; remove the `*`",
+    );
+}
+
+#[test]
+fn receivers_follow_the_method_kind() {
+    let calls = format!(
+        "{RECT_IMPL}impl Rect {{ fn area(&self) -> f64 {{ return self.width * self.height; }} }}\n"
+    );
+    assert_error(
+        &format!("{calls}fn f() {{ let Rect r = Rect.unit(); r.scale(2.0); }}"),
+        "`scale` takes `&mut self`, but `r` is `let`; declare it with `var`",
+    );
+    assert_checks(&format!(
+        "{calls}fn f() {{ var Rect r = Rect.unit(); r.scale(2.0); }}"
+    ));
+    assert_error(
+        &format!("{calls}fn f() {{ Rect.unit().scale(2.0); }}"),
+        "`scale` takes `&mut self`; calling it on a temporary would lose the change",
+    );
+    assert_error(
+        &format!("{calls}fn f(&Rect r) {{ r.scale(2.0); }}"),
+        "`scale` takes `&mut self`, but `r` is a read-only `&Rect`; make it `&mut Rect`",
+    );
+    // A `&self` method works on all of them.
+    assert_checks(&format!(
+        "{calls}fn f(&Rect s) -> f64 {{ let Rect r = Rect.unit(); \
+         return r.area() + Rect.unit().area() + s.area(); }}"
+    ));
+}
+
+#[test]
+fn read_only_self_cannot_be_written() {
+    assert_error(
+        &format!("{RECT}impl Rect {{ fn widen(&self) {{ self.width = 2.0; }} }}"),
+        "cannot write `self.width`: `widen` takes `&self`; take `&mut self` to change it",
+    );
+    assert_checks(&format!(
+        "{RECT}impl Rect {{ fn widen(&mut self) {{ self.width = 2.0; }} }}"
+    ));
+    // A by-value `self` is a `let` parameter.
+    assert_error(
+        &format!("{RECT}impl Rect {{ fn widen(self) {{ self.width = 2.0; }} }}"),
+        "`self` is a parameter; copy it into a `var` to change it",
+    );
+}
+
+#[test]
+fn loops_do_not_iterate_by_mutable_reference() {
+    assert!(matches!(
+        error("fn f() { var [2]u8 a = [1, 2]; for &mut u8 x in a { x = 0; } }"),
+        SemanticError::LoopVariableType { .. }
+    ));
+}
+
+#[test]
+fn deferred_declarations_are_assigned_later() {
+    assert_checks("fn f() -> i32 { let i32 x; x = 1; return x; }");
+    assert_checks("fn f() -> i32 { let i32 a, b; a, b = 1, 2; return a + b; }");
+    assert_checks("fn f() -> i32 { let i32 a, bool b; a = 1; b = true; return a; }");
+    assert_checks("fn f() -> i32 { var i32 x; x = 1; x = 2; return x; }");
+    // Only `=` initializes a deferred `let`.
+    assert_error(
+        "fn f() { let i32 x; x += 1; }",
+        "`x` is `let`; declare it with `var` to change it",
+    );
 }

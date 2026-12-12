@@ -18,7 +18,7 @@ use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 
 use super::expr::needs_context;
 use super::operator::{binary, widen};
-use super::tuple::auto_deref;
+use super::place::deref_all;
 use super::{Expectation, FnCtxt, LoopFrame};
 
 impl FnCtxt<'_, '_> {
@@ -109,7 +109,7 @@ impl FnCtxt<'_, '_> {
                 .map(|len| Type::Array(Box::new(ty.clone()), len)),
             _ => None,
         };
-        let array = auto_deref(self.check_expr(value, expected.as_ref())?);
+        let array = self.check_expr(value, expected.as_ref())?;
         let Type::Array(elem, len) = &array.ty else {
             return Err(SemanticError::NotIterable {
                 ty: array.ty,
@@ -142,7 +142,7 @@ impl FnCtxt<'_, '_> {
                     },
                 };
                 let reference = self.let_temp(reference, out);
-                auto_deref(self.read(reference, value.span))
+                deref_all(self.read(reference, value.span))
             }
             // A value has no location: it is stored once.
             _ => {
@@ -433,21 +433,6 @@ impl FnCtxt<'_, '_> {
         }
     }
 
-    /// Checks the target of an assignment, which cannot be a loop variable
-    /// or a `with` counter, nor a part of one.
-    pub(super) fn check_assign_target(&mut self, target: &ast::Expr) -> SemanticResult<Expr> {
-        let place = self.check_place(target)?;
-        if let Some(binding) = root_binding(&place)
-            && self.bindings[binding].kind == BindingKind::LoopName
-        {
-            return Err(SemanticError::AssignToLoopName {
-                name: self.bindings[binding].name.clone().unwrap_or_default(),
-                span: target.span,
-            });
-        }
-        Ok(place)
-    }
-
     /// Checks `repeat count { body }`, appending what it desugars to:
     ///
     /// ```text
@@ -693,15 +678,5 @@ fn break_if(condition: Expr, span: Span) -> Stmt {
             else_block: None,
         },
         span,
-    }
-}
-
-/// The binding a place is, or is a part of. A place reached through a
-/// pointer or a reference is not a part of the binding holding it.
-fn root_binding(place: &Expr) -> Option<BindingId> {
-    match &place.kind {
-        ExprKind::Binding(binding) => Some(*binding),
-        ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => root_binding(base),
-        _ => None,
     }
 }

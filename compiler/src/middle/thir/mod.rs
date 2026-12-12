@@ -29,7 +29,7 @@ use crate::index::IndexVec;
 use crate::middle::ids::{BindingId, DefId};
 use crate::middle::ops::{BinOp, CastKind, IndirectionKind, UnOp};
 use crate::source::Span;
-use crate::types::{StructTable, Type};
+use crate::types::{Mutability, StructTable, Type};
 use std::sync::Arc;
 
 /// A whole type-checked program.
@@ -91,6 +91,13 @@ pub struct Binding {
     pub ty: Type,
     /// What introduced the binding.
     pub kind: BindingKind,
+    /// Whether the binding itself can be changed: a `var` or a named
+    /// result. A `let`, a parameter, and a loop variable cannot.
+    pub mutability: Mutability,
+    /// A `let` declared without a value, which is assigned exactly once
+    /// later. Typecheck accepts a plain assignment to it; MIR analysis
+    /// checks that it happens once on every path.
+    pub deferred: bool,
     /// Where the binding was declared.
     pub span: Span,
 }

@@ -5,12 +5,13 @@ use num_bigint::BigInt;
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ids::DefId;
-use crate::middle::ops::{IndirectionKind, UnOp};
+use crate::middle::ops::UnOp;
 use crate::middle::thir::{Expr, ExprKind, Literal};
 use crate::source::Span;
-use crate::types::{Mutability, Type};
+use crate::types::Type;
 
 use super::literal::{LiteralClass, literal_class};
+use super::place::{deref_all, deref_to};
 use super::tuple::tuple_expr;
 use super::{Expectation, FnCtxt, SELF_NAME};
 
@@ -27,20 +28,36 @@ pub(super) enum Access {
 }
 
 impl FnCtxt<'_, '_> {
-    /// Checks the `base` of an element or member access.
+    /// Checks the `base` of an element or member access, following every
+    /// reference to the aggregate or struct it leads to.
     pub(super) fn check_base(&mut self, base: &ast::Expr, access: Access) -> SemanticResult<Expr> {
-        match access {
-            Access::Place => self.check_place(base),
-            Access::Value => self.check_expr(base, None),
-        }
+        Ok(deref_all(match access {
+            Access::Place => self.check_place(base)?,
+            Access::Value => self.check_expr_raw(base, None)?,
+        }))
     }
 
     /// Checks `expr`, using `expected` to type untyped literals and to pick
     /// the flavor of `@place`.
     ///
+    /// A reference is read as far as `expected` asks: up to a level of the
+    /// expected type, or else down to the value it leads to.
+    ///
     /// The expectation is only a hint: the result may have another type,
     /// which callers that require `expected` reject with [`Self::coerce`].
     pub(super) fn check_expr(
+        &mut self,
+        expr: &ast::Expr,
+        expected: Option<&Type>,
+    ) -> SemanticResult<Expr> {
+        let checked = self.check_expr_raw(expr, expected)?;
+        Ok(deref_to(checked, expected))
+    }
+
+    /// Checks `expr` like [`Self::check_expr`], but without following the
+    /// references its result leads to: a reference variable is the
+    /// reference itself.
+    pub(super) fn check_expr_raw(
         &mut self,
         expr: &ast::Expr,
         expected: Option<&Type>,
@@ -90,24 +107,10 @@ impl FnCtxt<'_, '_> {
             }
             Ast::Wildcard => Err(SemanticError::WildcardAsValue { span }),
             Ast::AddressOf(operand) => {
+                // The destination picks the flavor, `&T`, `&mut T`, `*T`
+                // or `*mut T`, as it picks the type of a literal.
                 let place = self.check_place(operand)?;
-                // The context picks the flavor: `&T` where a reference is
-                // expected, `*T` everywhere else.
-                let (kind, mutability) = match expected {
-                    Some(Type::Reference(_, mutability)) => {
-                        (IndirectionKind::Reference, *mutability)
-                    }
-                    Some(Type::Pointer(_, mutability)) => (IndirectionKind::Pointer, *mutability),
-                    _ => (IndirectionKind::Pointer, Mutability::Not),
-                };
-                Ok(Expr {
-                    ty: kind.pointer_to(place.ty.clone(), mutability),
-                    kind: ExprKind::AddressOf {
-                        kind,
-                        place: Box::new(place),
-                    },
-                    span,
-                })
+                self.address_of(place, expected, span)
             }
             Ast::UnaryOp { op, operand } => self.check_unary(op, operand, expected, span),
             Ast::Cast { operand, ty } => self.check_cast(operand, ty, span),
@@ -275,11 +278,11 @@ impl FnCtxt<'_, '_> {
         }
     }
 
-    /// Checks an expression that must denote a memory location.
-    ///
-    /// A variable of type `&T` denotes the `T` it refers to, so it is
-    /// wrapped in an explicit dereference. A `*T` must be dereferenced with
-    /// an explicit `*p`.
+    /// Checks an expression that must denote a memory location, which it
+    /// denotes exactly: a variable of type `&T` is the reference itself.
+    /// Field access and indexing follow the references to their base; a
+    /// `*T` must be dereferenced with an explicit `*p`, and a reference is
+    /// never: it dereferences automatically.
     pub(super) fn check_place(&mut self, expr: &ast::Expr) -> SemanticResult<Expr> {
         let span = expr.span;
         match &expr.kind {
@@ -294,28 +297,29 @@ impl FnCtxt<'_, '_> {
                         }
                     }
                 })?;
-                let storage = Expr {
+                Ok(Expr {
                     kind: ExprKind::Binding(binding),
                     ty: self.bindings[binding].ty.clone(),
                     span,
-                };
-                Ok(match &storage.ty {
-                    Type::Reference(pointee, _) => Expr {
-                        ty: (**pointee).clone(),
-                        kind: ExprKind::Deref(Box::new(storage)),
-                        span,
-                    },
-                    _ => storage,
                 })
             }
             Ast::Deref(operand) => {
-                let pointer = self.check_expr(operand, None)?;
-                let pointee = pointer.ty.pointee().cloned().ok_or_else(|| {
-                    SemanticError::CannotDereference {
+                let raw = self.check_expr_raw(operand, None)?;
+                let refers = matches!(raw.ty, Type::Reference(..));
+                let pointer = deref_all(raw);
+                let Some(pointee) = pointer.ty.pointee().cloned() else {
+                    if refers {
+                        let what = match &operand.kind {
+                            Ast::Ident(name) => format!("`{name}`"),
+                            _ => "this".to_owned(),
+                        };
+                        return Err(SemanticError::DerefOfReference { what, span });
+                    }
+                    return Err(SemanticError::CannotDereference {
                         found: pointer.ty.to_string(),
                         span,
-                    }
-                })?;
+                    });
+                };
                 Ok(Expr {
                     kind: ExprKind::Deref(Box::new(pointer)),
                     ty: pointee,

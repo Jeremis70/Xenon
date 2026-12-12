@@ -316,7 +316,7 @@ fn half_float_casts_round_to_their_format() {
             "{value}"
         );
         assert_eq!(
-            known_panics("fn f() { let [2]u8 a = [1, 2]; let i32 i = 2; a[0, i] = 1 / 0; }"),
+            known_panics("fn f() { var [2]u8 a = [1, 2]; let i32 i = 2; a[0, i] = 1 / 0; }"),
             vec![AssertKind::BoundsCheck],
             "the value must not be evaluated after a failed bounds check"
         );
@@ -431,9 +431,9 @@ fn reports_operations_that_always_trap() {
 fn accepts_operations_that_may_succeed() {
     for src in [
         "fn f(i32 a)->i32 { return 1 / a; }",
-        "fn f(bool set, i32 a)->i32 { if set { a = 0; } return 1 / a; }",
-        "fn f(i32 a)->i32 { let i32 z = 0; z = a; return 1 / z; }",
-        "fn f()->i32 { let i32 z = 0; let *i32 p = @z; *p = 1; return 1 / z; }",
+        "fn f(bool set, i32 a0)->i32 { var i32 a = a0; if set { a = 0; } return 1 / a; }",
+        "fn f(i32 a)->i32 { var i32 z = 0; z = a; return 1 / z; }",
+        "fn f()->i32 { var i32 z = 0; let *mut i32 p = @z; *p = 1; return 1 / z; }",
         "fn f(i8 a, u8 b)->bool { return a < b; }",
         "fn f()->f64 { return 1.0 / 0.0; }",
         "fn f()->u8 { return 2 + 3; }",
