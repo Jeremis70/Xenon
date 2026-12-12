@@ -136,10 +136,8 @@ fn arrays_reject_invalid_shapes_and_indices() {
         error("struct Recursive { [1]Recursive values; }"),
         SemanticError::RecursiveStruct { .. }
     ));
-    assert!(matches!(
-        error("struct Invalid { [1]&u8 values; }"),
-        SemanticError::ReferenceField { .. }
-    ));
+    // Reference fields are allowed, in arrays too.
+    check("struct View { [1]&u8 values; }").expect("reference fields are allowed");
 }
 
 /// Parses, folds, and type-checks `src`, as the pipeline does.
@@ -1228,7 +1226,7 @@ fn construction_errors() {
 
 #[test]
 fn struct_declaration_errors() {
-    let cases: [ErrorCase; 9] = [
+    let cases: [ErrorCase; 7] = [
         (
             "struct A {}\nstruct A {}",
             |e| matches!(e, SemanticError::DuplicateStruct { name, .. } if name == "A"),
@@ -1252,14 +1250,6 @@ fn struct_declaration_errors() {
         (
             "struct A { i32 x; bool x; }",
             |e| matches!(e, SemanticError::DuplicateMember { name, .. } if name == "x"),
-        ),
-        (
-            "struct A { &i32 r; }",
-            |e| matches!(e, SemanticError::ReferenceField { name, .. } if name == "r"),
-        ),
-        (
-            "struct A { (i32, &bool) t; }",
-            |e| matches!(e, SemanticError::ReferenceField { name, .. } if name == "t"),
         ),
         (
             "struct A { Missing m; }",
@@ -2275,5 +2265,61 @@ fn deferred_declarations_are_assigned_later() {
     assert_error(
         "fn f() { let i32 x; x += 1; }",
         "`x` is `let`; declare it with `var` to change it",
+    );
+}
+
+#[test]
+fn reference_fields_reseat_with_their_holder() {
+    let cursor = "struct C { &i32 cur; }\n";
+    assert_error(
+        &format!(
+            "{cursor}fn f() {{ let i32 a = 1; let i32 b = 2; let C c = C(cur = @a); c.cur = @b; }}"
+        ),
+        "`c` is `let`; declare it with `var` to change it",
+    );
+    assert_checks(&format!(
+        "{cursor}fn f() {{ let i32 a = 1; let i32 b = 2; var C c = C(cur = @a); c.cur = @b; }}"
+    ));
+}
+
+#[test]
+fn reference_fields_write_through_with_their_type() {
+    assert_checks(
+        "struct M { &mut i32 r; }\n\
+         fn f() { var i32 a = 1; let M m = M(r = @a); m.r = 5; m.r += 1; }",
+    );
+    assert_error(
+        "struct R { &i32 r; }\nfn f() { var i32 a = 1; var R m = R(r = @a); m.r = 5; }",
+        "cannot write through `&i32`: `m.r` is read-only; make it `&mut i32`",
+    );
+}
+
+#[test]
+fn reference_fields_are_set_at_construction() {
+    assert_error(
+        "struct C { &i32 cur; i32 n; }\nfn f() { let C c = C(n = 1); }",
+        "missing field `cur` in `C(..)`",
+    );
+    assert_checks("struct C { &i32 cur; i32 n; }\nfn f(&i32 p) { let C c = C(n = 1, cur = p); }");
+}
+
+#[test]
+fn views_follow_the_reference_rules_through_structs() {
+    // A loop value needs a zero value, which no view has.
+    assert!(matches!(
+        error("struct C { &i32 cur; }\nfn f(&i32 p) { let C c = loop { break C(cur = p); }; }"),
+        SemanticError::ReferenceLoop { .. }
+    ));
+    assert!(matches!(
+        error(
+            "struct C { &i32 cur; }\nstruct D { C c; }\n\
+             fn f(&i32 p) { let D d = loop { break D(c = C(cur = p)); }; }"
+        ),
+        SemanticError::ReferenceLoop { .. }
+    ));
+    // Comparing views would be ambiguous between values and identities.
+    assert_error(
+        "struct C { &i32 cur; }\nfn f(C a, C b) -> bool { return a == b; }",
+        "invalid operands for `Eq`: structs containing references cannot be compared: `C`",
     );
 }

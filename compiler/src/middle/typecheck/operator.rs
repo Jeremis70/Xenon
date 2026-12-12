@@ -194,9 +194,13 @@ impl FnCtxt<'_, '_> {
                     "{kinds} only support `==` and `!=`, not `{op:?}`"
                 )));
             }
-            if l.contains_reference() {
+            if l.contains_reference(&self.globals.structs.table) {
+                let kinds = match l {
+                    Type::Struct(_) => "structs",
+                    _ => "tuples",
+                };
                 return Err(invalid(format!(
-                    "tuples containing references cannot be compared: `{l}`"
+                    "{kinds} containing references cannot be compared: `{l}`"
                 )));
             }
             return Ok(binary(bin_op, Type::Bool, lhs, rhs, span));

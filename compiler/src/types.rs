@@ -298,13 +298,39 @@ impl Type {
         matches!(self, Type::Tuple(_) | Type::Struct(_) | Type::Array(..))
     }
 
-    /// Returns `true` for a reference type or a tuple or array containing one. A
-    /// struct never contains one: its fields cannot have reference types.
-    pub fn contains_reference(&self) -> bool {
+    /// Returns `true` for a view: a reference type, or a tuple, array or
+    /// struct with a reference anywhere in it. A struct `structs` does not
+    /// define yet contains none.
+    pub fn contains_reference(&self, structs: &StructTable) -> bool {
+        self.contains_reference_memo(structs, &mut HashMap::new())
+    }
+
+    /// [`Self::contains_reference`], remembering the answer for each struct
+    /// so that structs sharing field types are looked at once.
+    fn contains_reference_memo(
+        &self,
+        structs: &StructTable,
+        memo: &mut HashMap<StructId, bool>,
+    ) -> bool {
         match self {
             Type::Reference(..) => true,
-            Type::Array(elem, _) => elem.contains_reference(),
-            Type::Tuple(elems) => elems.iter().any(Type::contains_reference),
+            Type::Array(elem, _) => elem.contains_reference_memo(structs, memo),
+            Type::Tuple(elems) => elems
+                .iter()
+                .any(|elem| elem.contains_reference_memo(structs, memo)),
+            Type::Struct(struct_ty) => {
+                if let Some(&known) = memo.get(&struct_ty.id) {
+                    return known;
+                }
+                // A struct cannot contain itself, so this terminates.
+                let found = structs.get(struct_ty.id).is_some_and(|def| {
+                    def.fields
+                        .iter()
+                        .any(|field| field.ty.contains_reference_memo(structs, memo))
+                });
+                memo.insert(struct_ty.id, found);
+                found
+            }
             _ => false,
         }
     }

@@ -273,7 +273,7 @@ impl FnCtxt<'_, '_> {
             .unwrap_or(Type::Int(64));
         // A loop left through its condition produces the zero value of its
         // type, and a reference has none, not even inside a tuple.
-        if ty.contains_reference() {
+        if ty.contains_reference(&self.globals.structs.table) {
             return Err(SemanticError::ReferenceLoop { ty, span });
         }
         Ok(Expr {
