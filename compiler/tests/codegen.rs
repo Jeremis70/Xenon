@@ -59,7 +59,7 @@ fn llvm_backend_emits_runtime_mir() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("backend.ll");
     let mir = build_mir_for_source(
-        "#[entry]\nfn main() -> u8 { let u8 value = 20; value = value + 22; return value; }\n",
+        "#[entry]\nfn main() -> u8 { var u8 value = 20; value = value + 22; return value; }\n",
     );
 
     let llvm_ir = emit_ir(&mir, &path);
@@ -124,7 +124,7 @@ fn llvm_optimization_promotes_stack_slots_and_folds_constants() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("optimized.ll");
     let mir = build_mir_for_source(
-        "#[entry] fn main()->u8 { let u8 value = 40; value = value + 2; return value; }",
+        "#[entry] fn main()->u8 { var u8 value = 40; value = value + 2; return value; }",
     );
     let unoptimized = emit_ir(&mir, &path);
     assert!(unoptimized.contains("alloca"), "{unoptimized}");
@@ -274,7 +274,7 @@ fn zero_sized_integers_are_empty_structs() {
 fn tuples_lower_to_llvm_structs() {
     let ir = ir_for(
         "fn divmod(i32 n, i32 d)->i32 q, i32 r { q = n / d; r = n % d; return; }\n\
-         fn swap(i32 a, i32 b)->i32, i32 { a, b = b, a; return a, b; }\n\
+         fn swap(i32 a0, i32 b0)->i32, i32 { var i32 a, b = a0, b0; a, b = b, a; return a, b; }\n\
          fn unit() {}\n",
     );
     assert!(
@@ -291,7 +291,8 @@ fn tuples_lower_to_llvm_structs() {
 
 #[test]
 fn tuple_elements_are_addressed_with_struct_geps() {
-    let ir = ir_for("fn f((i32, bool) t)->bool { t.0 = 3; return t.1; }\n");
+    let ir =
+        ir_for("fn f((i32, bool) t0)->bool { var (i32, bool) t = t0; t.0 = 3; return t.1; }\n");
     assert!(ir.contains("getelementptr inbounds"), "{ir}");
     assert!(ir.contains("{ i32, i1 }"), "{ir}");
 }
@@ -487,12 +488,12 @@ fn methods_have_qualified_symbols() {
     let ir = ir_for(
         "struct Rect { f64 width; }\n\
          impl Rect {\n\
-             fn scale(&self, f64 k) { self.width *= k; }\n\
+             fn scale(&mut self, f64 k) { self.width *= k; }\n\
              fn width_of(self) -> f64 { return self.width; }\n\
              fn unit() -> Rect { return Rect(width = 1.0); }\n\
          }\n\
          fn scale(f64 k) -> f64 { return k; }\n\
-         fn f(Rect r) -> f64 { r.scale(scale(2.0)); return Rect.unit().width_of(); }\n",
+         fn f(Rect r0) -> f64 { var Rect r = r0; r.scale(scale(2.0)); return Rect.unit().width_of(); }\n",
     );
     assert!(
         ir.contains("define {} @Rect.scale(ptr %0, double %1)"),
@@ -655,18 +656,18 @@ fn for_loops_are_zero_cost() {
     for (name, with_for, by_hand) in [
         (
             "exclusive range",
-            "let u32 s = 0; for i in 0 until n { s += i * i; } return s;",
-            "let u32 s = 0; let u32 i = 0; while i < n { s += i * i; i += 1; } return s;",
+            "var u32 s = 0; for i in 0 until n { s += i * i; } return s;",
+            "var u32 s = 0; var u32 i = 0; while i < n { s += i * i; i += 1; } return s;",
         ),
         (
             "repeat",
-            "let u32 s = 1; repeat n { s = s * 3 + 1; } return s;",
-            "let u32 s = 1; let u32 i = 0; while i < n { s = s * 3 + 1; i += 1; } return s;",
+            "var u32 s = 1; repeat n { s = s * 3 + 1; } return s;",
+            "var u32 s = 1; var u32 i = 0; while i < n { s = s * 3 + 1; i += 1; } return s;",
         ),
         (
             "descending range",
-            "let u32 s = 0; for i in n until 0 by -1 { s = s * 3 + i; } return s;",
-            "let u32 s = 0; let u32 i = n; while i > 0 { s = s * 3 + i; i -= 1; } return s;",
+            "var u32 s = 0; for i in n until 0 by -1 { s = s * 3 + i; } return s;",
+            "var u32 s = 0; var u32 i = n; while i > 0 { s = s * 3 + i; i -= 1; } return s;",
         ),
     ] {
         let source =
@@ -684,9 +685,9 @@ fn for_loops_are_zero_cost() {
 #[test]
 fn for_over_array_is_zero_cost() {
     let ir = optimized_ir(
-        "fn a(&[64]u32 v) -> u32 { let u32 s = 0; for x in v { s += x; } return s; }\n\
+        "fn a(&[64]u32 v) -> u32 { var u32 s = 0; for x in v { s += x; } return s; }\n\
          fn b(&[64]u32 v) -> u32 {\n\
-             let u32 s = 0; let usize i = 0;\n\
+             var u32 s = 0; var usize i = 0;\n\
              while i < 64 { s += v[i]; i += 1; }\n\
              return s;\n\
          }\n",
@@ -727,9 +728,9 @@ zero:                                             ; preds = %entry
 #[test]
 fn with_counter_is_zero_cost() {
     let ir = optimized_ir(
-        "fn a(u64 b, u64 n) -> usize { let usize s = 0; for u64 v in b until n with i { s = s * 31 + i; } return s; }\n\
+        "fn a(u64 b, u64 n) -> usize { var usize s = 0; for u64 v in b until n with i { s = s * 31 + i; } return s; }\n\
          fn b(u64 b, u64 n) -> usize {\n\
-             let usize s = 0; let usize i = 0; let u64 v = b;\n\
+             var usize s = 0; var usize i = 0; var u64 v = b;\n\
              while v < n { let usize k = i; i += 1; s = s * 31 + k; v += 1; }\n\
              return s;\n\
          }\n",
@@ -741,9 +742,9 @@ fn with_counter_is_zero_cost() {
 #[test]
 fn with_counter_over_array_is_zero_cost() {
     let ir = optimized_ir(
-        "fn a(&[64]u32 v) -> usize { let usize s = 0; for x in v with i { s += i * x as usize; } return s; }\n\
+        "fn a(&[64]u32 v) -> usize { var usize s = 0; for x in v with i { s += i * x as usize; } return s; }\n\
          fn b(&[64]u32 v) -> usize {\n\
-             let usize s = 0; let usize i = 0;\n\
+             var usize s = 0; var usize i = 0;\n\
              while i < 64 { s += i * v[i] as usize; i += 1; }\n\
              return s;\n\
          }\n",
@@ -755,9 +756,9 @@ fn with_counter_over_array_is_zero_cost() {
 #[test]
 fn for_while_is_zero_cost() {
     let ir = optimized_ir(
-        "fn a(&[64]u32 v) -> u32 { let u32 s = 0; for x in v while x != 0 { s += x; } return s; }\n\
+        "fn a(&[64]u32 v) -> u32 { var u32 s = 0; for x in v while x != 0 { s += x; } return s; }\n\
          fn b(&[64]u32 v) -> u32 {\n\
-             let u32 s = 0; let usize i = 0;\n\
+             var u32 s = 0; var usize i = 0;\n\
              while i < 64 { let u32 x = v[i]; break if x == 0; s += x; i += 1; }\n\
              return s;\n\
          }\n",

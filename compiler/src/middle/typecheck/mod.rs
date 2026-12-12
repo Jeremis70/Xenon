@@ -43,6 +43,7 @@ mod for_loop;
 mod items;
 mod literal;
 mod operator;
+mod place;
 mod scope;
 mod stmt;
 mod structs;
@@ -59,7 +60,7 @@ use crate::middle::ids::{BindingId, DefId};
 use crate::middle::target::TargetSpec;
 use crate::middle::thir::{self, BindingKind, ThirProgram};
 use crate::source::Span;
-use crate::types::Type;
+use crate::types::{Mutability, Type};
 
 pub use entry::{is_entry_return_type, validate_entry_point};
 use items::{FnItem, StructItems};
@@ -332,7 +333,11 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
     /// Creates a binding for `binding`, whose resolved type is `ty`, and
     /// brings it into scope.
     fn declare(&mut self, binding: &ast::Binding, ty: Type, kind: BindingKind) -> BindingId {
-        self.declare_named(binding.name.clone(), ty, kind, binding.span)
+        let id = self.declare_named(binding.name.clone(), ty, kind, binding.span);
+        if kind == BindingKind::Local {
+            self.bindings[id].mutability = binding.mutability;
+        }
+        id
     }
 
     /// Creates a binding called `name`, if it has a name, and brings it
@@ -344,10 +349,19 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
         kind: BindingKind,
         span: Span,
     ) -> BindingId {
+        // A named result is filled in by the body; parameters and loop
+        // variables keep the value they were given. A local takes the
+        // mutability of its keyword, set by `declare`.
+        let mutability = match kind {
+            BindingKind::NamedReturn => Mutability::Mut,
+            BindingKind::Param | BindingKind::LoopName | BindingKind::Local => Mutability::Not,
+        };
         let id = self.bindings.push(thir::Binding {
             name: name.clone(),
             ty,
             kind,
+            mutability,
+            deferred: false,
             span,
         });
         if let Some(name) = name {
@@ -359,28 +373,33 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
     /// Creates an unnamed binding of type `ty` for a compiler temporary.
     /// It is never in scope, so it cannot shadow anything.
     fn declare_temp(&mut self, ty: Type, span: Span) -> BindingId {
+        // The compiler's own temporaries are assigned as the desugaring
+        // needs.
         self.bindings.push(thir::Binding {
             name: None,
             ty,
             kind: BindingKind::Local,
+            mutability: Mutability::Mut,
+            deferred: false,
             span,
         })
     }
 
-    /// Checks that `expr` has type `expected`.
+    /// Checks that `expr` has type `expected`, converting a `&mut T` to a
+    /// `&T` or a `*mut T` to a `*T`.
     ///
     /// Literals already took their type from the expectation when they were
-    /// checked, so no conversion happens here.
+    /// checked, so no other conversion happens here.
     fn coerce(&self, expr: thir::Expr, expected: &Type) -> SemanticResult<thir::Expr> {
-        if &expr.ty == expected {
-            Ok(expr)
-        } else {
-            Err(SemanticError::TypeMismatch {
+        let expr = place::convert(expr, expected);
+        if &expr.ty != expected {
+            return Err(SemanticError::TypeMismatch {
                 expected: expected.to_string(),
                 found: expr.ty.to_string(),
                 span: expr.span,
-            })
+            });
         }
+        Ok(expr)
     }
 
     /// The span covering the statements of `block`, or `fallback` if it is

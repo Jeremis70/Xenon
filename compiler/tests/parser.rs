@@ -946,7 +946,7 @@ fn parse_trailing_if_wraps_the_statement() {
 
 #[test]
 fn parse_trailing_unless_on_assignment() {
-    let body = parse_body("fn f(bool c)->i32{ let i32 x = 0; x++ unless c; return x; }");
+    let body = parse_body("fn f(bool c)->i32{ var i32 x = 0; x++ unless c; return x; }");
     assert!(matches!(
         &body[1].kind,
         StmtKind::If {
@@ -1563,7 +1563,7 @@ fn method_call_parses() {
 #[test]
 fn self_is_an_expression_and_a_statement_start() {
     let functions = impl_functions(
-        "impl Rect { fn f(&self) -> f64 { self.width = 1.0; self.reset(); return self.width; } }",
+        "impl Rect { fn f(&mut self) -> f64 { self.width = 1.0; self.reset(); return self.width; } }",
     );
     let body = &functions[0].body;
     assert!(matches!(&body[0].kind, StmtKind::Assign { target, .. }

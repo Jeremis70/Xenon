@@ -20,27 +20,27 @@ fn check_succeeds_on_tests_main_xe() {
 fn backend_runs_arrays_with_copy_equality_and_nested_places() {
     let source = "
         struct Cell { [2]u8 values; }
-        impl Cell { fn bump(&self) { self.values[1] += 1; } }
+        impl Cell { fn bump(&mut self) { self.values[1] += 1; } }
         fn make()->[2]u8 { return [3, 4]; }
         fn get([2]u8 a, u1 i)->u8 { return a[i]; }
         #[entry] fn main()->u8 {
-            let [2][2]u8 a = [make(), [5, 6]];
+            var [2][2]u8 a = [make(), [5, 6]];
             let [2][2]u8 copy = a;
             a[0][1]++;
             if copy != [[3, 4], [5, 6]] { return 1; }
             if a == copy { return 2; }
-            let Cell c = Cell(values = a[0]);
+            var Cell c = Cell(values = a[0]);
             c.bump();
-            let &[2]u8 row = @a[1];
+            let &mut [2]u8 row = @a[1];
             row[0] = 7;
-            let *[2][2]u8 pointer = @a;
+            let *mut [2][2]u8 pointer = @a;
             (*pointer)[1][1] = 8;
             let [0]u8 empty = [];
             if empty != [] { return 3; }
-            let [2]u0 zeros = [0, 0];
+            var [2]u0 zeros = [0, 0];
             zeros[1] = 0;
             if zeros != [0, 0] { return 4; }
-            let [2]&u8 refs = [@row[0], @row[1]];
+            let [2]&mut u8 refs = [@row[0], @row[1]];
             refs[0] = 9;
             return get(c.values, 1) + a[1][0] + a[1][1];
         }";
@@ -54,12 +54,12 @@ fn backend_runs_arrays_with_copy_equality_and_nested_places() {
 fn array_comparison_loops_preserve_values_and_evaluation_order() {
     let source = "
         struct Cell { [2]u8 values; bool flag; }
-        fn id(&[2]u8 a)->&[2]u8 { return @a; }
-        fn left(&[2]u8 a, &u32 log)->[2]u8 { log = log * 10 + 1; return a; }
-        fn right(&[2]u8 a, &u32 log)->[2]u8 { log = log * 10 + 2; a[0] = 3; return a; }
+        fn id(&[2]u8 a)->&[2]u8 { return a; }
+        fn left(&[2]u8 a, &mut u32 log)->[2]u8 { log = log * 10 + 1; return a; }
+        fn right(&mut [2]u8 a, &mut u32 log)->[2]u8 { log = log * 10 + 2; a[0] = 3; return a; }
         #[entry] fn main()->u8 {
-            let [2]u8 a = [1, 2];
-            let u32 log = 0;
+            var [2]u8 a = [1, 2];
+            var u32 log = 0;
             if left(@a, @log) == right(@a, @log) { return 1; }
             if log != 12 { return 2; }
             a = [1, 2];
@@ -83,22 +83,22 @@ fn array_comparison_loops_preserve_values_and_evaluation_order() {
 #[test]
 fn arrays_snapshot_assignment_targets_and_broadcast_values_once() {
     let source = "
-        fn base(&[5]u8 a, &u32 log)->*[5]u8 { log = log * 10 + 1; return @a; }
-        fn index(&u32 log, i32 i)->i32 { log = log * 10 + 2; return i; }
-        fn value(&u32 log)->u8 { log = log * 10 + 3; return 7; }
-        fn change(&i32 i)->u8 { i = 1; return 9; }
+        fn base(*mut [5]u8 a, &mut u32 log)->*mut [5]u8 { log = log * 10 + 1; return a; }
+        fn index(&mut u32 log, i32 i)->i32 { log = log * 10 + 2; return i; }
+        fn value(&mut u32 log)->u8 { log = log * 10 + 3; return 7; }
+        fn change(&mut i32 i)->u8 { i = 1; return 9; }
         #[entry] fn main()->u8 {
-            let [5]u8 a = [0, 0, 0, 0, 0];
-            let u32 log = 0;
+            var [5]u8 a = [0, 0, 0, 0, 0];
+            var u32 log = 0;
             (*base(@a, @log))[index(@log, 0), index(@log, 2), index(@log, 4)] = value(@log);
             if log != 12223 { return 1; }
             if a != [7, 0, 7, 0, 7] { return 2; }
-            let i32 i = 0;
+            var i32 i = 0;
             a[i] = change(@i);
             if a[0] != 9 or a[1] != 0 { return 3; }
             a[0, 0] = value(@log);
             if log != 122233 { return 4; }
-            let [2][2]u8 grid = [[0, 0], [0, 0]];
+            var [2][2]u8 grid = [[0, 0], [0, 0]];
             grid[0, 1] = [1, 2];
             grid[0][0] = 3;
             if grid != [[3, 2], [1, 2]] { return 5; }
@@ -117,7 +117,7 @@ fn arrays_trap_on_runtime_bounds_failures() {
             "a[0, i] = 3; return 0;",
         ] {
             let source = format!(
-                "fn access({ty} i)->u8 {{ let [2]u8 a = [1, 2]; {operation} }}
+                "fn access({ty} i)->u8 {{ var [2]u8 a = [1, 2]; {operation} }}
                  #[entry] fn main()->u8 {{ return access({value}); }}"
             );
             let status = run_status(&source);
@@ -145,7 +145,7 @@ fn arrays_require_initialization_and_report_bounds_in_json() {
     }
     let diagnostic = single_json_diagnostic(
         "check",
-        "#[entry] fn main() { let [2]u8 a = [1, 2]; let i32 i = 1 + 1; a[i] = 0; }",
+        "#[entry] fn main() { var [2]u8 a = [1, 2]; let i32 i = 1 + 1; a[i] = 0; }",
     );
     assert_eq!(diagnostic["code"], "known-panic", "{diagnostic}");
     assert!(
@@ -399,18 +399,18 @@ fn compile_succeeds_on_pointers_and_references() {
     std::fs::write(
         &path,
         concat!(
-            "fn increment(&i32 value) -> i32 {\n",
+            "fn increment(&mut i32 value) -> i32 {\n",
             "    value = value + 1;\n",
             "    return value;\n",
             "}\n",
             "#[entry]\n",
             "fn main() {\n",
-            "    let i32 x = 42;\n",
-            "    let *i32 p = @x;\n",
+            "    var i32 x = 42;\n",
+            "    let *mut i32 p = @x;\n",
             "    *p = 10;\n",
-            "    let &i32 r = @x;\n",
+            "    let &mut i32 r = @x;\n",
             "    r = r + 5;\n",
-            "    let **i32 pp = @p;\n",
+            "    let **mut i32 pp = @p;\n",
             "    **pp = **pp + 1;\n",
             "    increment(@x);\n",
             "}\n",
@@ -503,16 +503,16 @@ fn evaluation_order_program(assignment: &str) -> String {
         concat!(
             "#[entry]\n",
             "fn main() -> u8 {{\n",
-            "    let u8 log = 0;\n",
-            "    let u8 cell = 0;\n",
+            "    var u8 log = 0;\n",
+            "    var u8 cell = 0;\n",
             "    {assignment}\n",
             "    return log;\n",
             "}}\n",
-            "fn target(&u8 log, &u8 cell) -> *u8 {{\n",
+            "fn target(&mut u8 log, *mut u8 cell) -> *mut u8 {{\n",
             "    log = log * 10 + 1;\n",
-            "    return @cell;\n",
+            "    return cell;\n",
             "}}\n",
-            "fn bump(&u8 log) -> u8 {{\n",
+            "fn bump(&mut u8 log) -> u8 {{\n",
             "    log = log * 10 + 2;\n",
             "    return 1;\n",
             "}}\n",
@@ -549,7 +549,7 @@ fn backend_runs_wide_integer_shift_float_and_branch_operations() {
         "#[entry]\n",
         "fn main() -> u8 {\n",
         "    let i128 wide = 18446744073709551616;\n",
-        "    let u8 shifted = 1;\n",
+        "    var u8 shifted = 1;\n",
         "    shifted = shifted << 2;\n",
         "    let f64 fraction = 1.5;\n",
         "    if fraction > 1.0 and wide > 0 { return shifted + 1; }\n",
@@ -594,7 +594,7 @@ fn backend_runs_conditional_forms() {
         "fn main() -> u8 {\n",
         "    let bool yes = true;\n",
         "    let bool no = false;\n",
-        "    let u8 total = 0;\n",
+        "    var u8 total = 0;\n",
         "    if no { total += 100; } else if yes { total += 1; } else { total += 100; }\n",
         "    unless no { total += 2; }\n",
         "    unless yes { total += 100; }\n",
@@ -620,14 +620,14 @@ fn backend_runs_zero_sized_integers() {
         "fn main() -> u8 {\n",
         "    let u0 a = 0;\n",
         "    let i0 b = 0;\n",
-        "    let u0 c = id(a);\n",
+        "    var u0 c = id(a);\n",
         "    let i0 d = mix(b);\n",
-        "    let *u0 p = @c;\n",
+        "    let *mut u0 p = @c;\n",
         "    *p = a;\n",
         "    let i32 five = 5;\n",
         "    let i8 minus_three = -3;\n",
         "    let i32 x = 3;\n",
-        "    let u8 total = 0;\n",
+        "    var u8 total = 0;\n",
         "    total += 1 if c == a;\n",
         "    total += 2 if d >= b;\n",
         "    total += 4 unless d != b;\n",
@@ -661,7 +661,7 @@ fn zero_sized_shifts_are_known_panics() {
             &format!(
                 "fn f() -> {ty} {{ return 0 {op} 0; }}\n\
                  #[entry]\n\
-                 fn main() {{ let {ty} z = f(); }}\n",
+                 fn main() {{ var {ty} z = f(); }}\n",
             ),
         );
         assert_eq!(diagnostic["code"], "known-panic", "`0 {op} 0` as `{ty}`");
@@ -681,7 +681,7 @@ fn backend_complements_literal_zero_sized_integers() {
         let code = compile_and_run(&format!(
             "fn f() -> {ty} {{ return ~0; }}\n\
              #[entry]\n\
-             fn main() -> u8 {{ let {ty} z = f(); return 7; }}\n",
+             fn main() -> u8 {{ var {ty} z = f(); return 7; }}\n",
         ));
         assert_eq!(code, 7, "`~0` as `{ty}`");
     }
@@ -701,14 +701,14 @@ fn backend_runs_tuples_and_multiple_results() {
         "fn nothing() {}\n",
         "#[entry]\n",
         "fn main() -> u8 {\n",
-        "    let i32 q, i32 r = divmod(17, 5);\n",
+        "    var i32 q, i32 r = divmod(17, 5);\n",
         "    q, r = r, q;\n",
-        "    let (i32, i32) p = (12, 13);\n",
+        "    var (i32, i32) p = (12, 13);\n",
         "    p.0, p.1 = p.1, p.0;\n",
         "    let i32 a, (bool b, _) = 1, (true, 5);\n",
         "    let _, bool ok = pair();\n",
         "    nothing();\n",
-        "    let u8 total = 0;\n",
+        "    var u8 total = 0;\n",
         "    total += 1 if (q, r) == (2, 3);\n",
         "    total += 2 if p == (13, 12);\n",
         "    total += 4 if ok and b;\n",
@@ -725,15 +725,15 @@ fn backend_runs_tuples_and_multiple_results() {
 #[test]
 fn backend_evaluates_tuple_comparisons_in_order() {
     let code = compile_and_run(concat!(
-        "fn log(*i32 trace, i32 v) -> i32 {\n",
+        "fn log(*mut i32 trace, i32 v) -> i32 {\n",
         "    *trace = *trace * 10 + v;\n",
         "    return v;\n",
         "}\n",
         "#[entry]\n",
         "fn main() -> u8 {\n",
-        "    let i32 trace = 0;\n",
-        "    let *i32 p = @trace;\n",
-        "    let u8 total = 0;\n",
+        "    var i32 trace = 0;\n",
+        "    let *mut i32 p = @trace;\n",
+        "    var u8 total = 0;\n",
         "    total += 1 unless (log(p, 1), log(p, 2)) == (log(p, 3), log(p, 4));\n",
         "    total += 2 if trace == 1234;\n",
         "    trace = 0;\n",
@@ -773,7 +773,8 @@ fn backend_runs_exact_casts() {
         "    return 4 unless to_f32(16777216) == 16777216.0;\n",
         "    return 5 unless narrow(0.5) == 0.5;\n",
         "    let u64 x = 12;\n",
-        "    let *u8 p = (@x as usize) as *u8;\n",
+        "    let *u64 px = @x;\n",
+        "    let *u8 p = (px as usize) as *u8;\n",
         "    return 6 unless *(p as *u64) == 12;\n",
         "    let i32 total = 300;\n",
         "    return (total - 100) as u8;\n",
@@ -892,8 +893,8 @@ fn wide_float_int_casts_compile_and_run() {
         "}\n",
         "fn pow2(i32 k) -> f64\n",
         "{\n",
-        "    let f64 r = 1.0;\n",
-        "    let i32 i = 0;\n",
+        "    var f64 r = 1.0;\n",
+        "    var i32 i = 0;\n",
         "    while i < k { r *= 2.0; i++; }\n",
         "    return r;\n",
         "}\n",
@@ -922,14 +923,14 @@ fn backend_runs_structs() {
         "struct Node { i32 value; *Node next; }\n",
         "struct Empty {}\n",
         "fn flip(Point p) -> Point { return Point(y = p.x, x = p.y); }\n",
-        "fn bump(&Point p) { p.x += 10; }\n",
-        "fn log(*i32 trace, i32 v) -> i32 {\n",
+        "fn bump(&mut Point p) { p.x += 10; }\n",
+        "fn log(*mut i32 trace, i32 v) -> i32 {\n",
         "    *trace = *trace * 10 + v;\n",
         "    return v;\n",
         "}\n",
         "#[entry]\n",
         "fn main() -> u8 {\n",
-        "    let u8 total = 0;\n",
+        "    var u8 total = 0;\n",
         "    // Fields may be given in any order.\n",
         "    let Point p = Point(y = 2, x = 1);\n",
         "    total += 1 if p.x == 1 and p.y == 2;\n",
@@ -937,7 +938,7 @@ fn backend_runs_structs() {
         "    let Point q = flip(p);\n",
         "    total += 2 if q == Point(x = 2, y = 1) and p != q and p == Point(x = 1, y = 2);\n",
         "    // Fields are places, also nested and through a reference.\n",
-        "    let Line l = Line(from = p, end = (q, 7));\n",
+        "    var Line l = Line(from = p, end = (q, 7));\n",
         "    l.from.x = 5;\n",
         "    l.end.0.y += 4;\n",
         "    l.end.1++;\n",
@@ -948,8 +949,8 @@ fn backend_runs_structs() {
         "    let Node first = Node(value = 12, next = @last);\n",
         "    total += 8 if (*first.next).value + first.value == 42;\n",
         "    // Values are computed in the order they are written.\n",
-        "    let i32 trace = 0;\n",
-        "    let Point t = Point(y = log(@trace, 1), x = log(@trace, 2));\n",
+        "    var i32 trace = 0;\n",
+        "    var Point t = Point(y = log(@trace, 1), x = log(@trace, 2));\n",
         "    total += 16 if trace == 12 and t.x == 2 and t.y == 1;\n",
         "    // Fields swap in parallel, and empty structs are all equal.\n",
         "    t.x, t.y = t.y, t.x;\n",
@@ -969,22 +970,22 @@ fn backend_runs_methods() {
         "struct Counter { i32 n; }\n",
         "impl Counter {\n",
         "    fn zero() -> Counter { return Counter(n = 0); }\n",
-        "    fn bump(&self) { self.n += 1; }\n",
-        "    fn add(&self, i32 amount) { self.n += amount; }\n",
-        "    fn bumped(self) -> Counter { self.n += 1; return self; }\n",
+        "    fn bump(&mut self) { self.n += 1; }\n",
+        "    fn add(&mut self, i32 amount) { self.n += amount; }\n",
+        "    fn bumped(self) -> Counter { var Counter copy = self; copy.n += 1; return copy; }\n",
         "    fn get(self) -> i32 { return self.n; }\n",
-        "    fn twice(&self) { self.bump(); self.bump(); }\n",
+        "    fn twice(&mut self) { self.bump(); self.bump(); }\n",
         "}\n",
         "impl Counter {\n",
         "    fn area(self) -> i32 { return self.n * self.n; }\n",
         "}\n",
         "fn area(i32 n) -> i32 { return n + 1; }\n",
-        "fn bump_through(&Counter c) { c.bump(); }\n",
+        "fn bump_through(&mut Counter c) { c.bump(); }\n",
         "#[entry]\n",
         "fn main() -> u8 {\n",
-        "    let u8 total = 0;\n",
-        "    // A `&self` method changes the value it is called on.\n",
-        "    let Counter c = Counter.zero();\n",
+        "    var u8 total = 0;\n",
+        "    // A `&mut self` method changes the value it is called on.\n",
+        "    var Counter c = Counter.zero();\n",
         "    c.bump();\n",
         "    c.twice();\n",
         "    total += 1 if c.get() == 3;\n",
@@ -996,11 +997,10 @@ fn backend_runs_methods() {
         "    total += 4 if c.n == 6;\n",
         "    // Through a reference and a pointer.\n",
         "    bump_through(@c);\n",
-        "    let *Counter p = @c;\n",
+        "    let *mut Counter p = @c;\n",
         "    (*p).bump();\n",
         "    total += 8 if c.n == 8;\n",
-        "    // On a value that is no variable: the change is to a temporary.\n",
-        "    Counter.zero().bump();\n",
+        "    // On a value that is no variable.\n",
         "    total += 16 if Counter.zero().bumped().bumped().get() == 2;\n",
         "    // A method and a function may share a name.\n",
         "    total += 32 if c.area() == 64 and area(8) == 9;\n",
@@ -1025,14 +1025,14 @@ fn backend_runs_properties() {
         "    fn scaled(self, i32 k) -> Rect {\n",
         "        return Rect(width = self.width * k, height = self.height * k);\n",
         "    }\n",
-        "    fn scale(&self, i32 k) { self.width *= k; self.height *= k; }\n",
+        "    fn scale(&mut self, i32 k) { self.width *= k; self.height *= k; }\n",
         "    fn unit() -> Rect { return Rect(width = 1, height = 1); }\n",
         "}\n",
         "fn area_of(&Rect r) -> i32 { return r.area; }\n",
         "#[entry]\n",
         "fn main() -> u8 {\n",
-        "    let u8 total = 0;\n",
-        "    let Rect r = Rect(width = 3, height = 4);\n",
+        "    var u8 total = 0;\n",
+        "    var Rect r = Rect(width = 3, height = 4);\n",
         "    total += 1 if r.area == 12 and r.perimeter == 14 and not r.square;\n",
         "    // A property follows the fields it reads.\n",
         "    r.width = 5;\n",
@@ -1065,7 +1065,7 @@ fn backend_runs_deep_trees_of_empty_structs() {
         source.push_str(&format!(
             "struct S{level} {{ S{inner} a; S{inner} b; }}\n\
              impl S{level} {{ fn make() -> S{level} {{ \
-                 let S{inner} half = S{inner}.make(); \
+                 var S{inner} half = S{inner}.make(); \
                  return S{level}(a = half, b = half); }} }}\n"
         ));
     }
@@ -1074,12 +1074,12 @@ fn backend_runs_deep_trees_of_empty_structs() {
         "fn same(S40 a, S40 b) -> bool { return a == b; }\n",
         "#[entry]\n",
         "fn main() -> u8 {\n",
-        "    let S40 x = S40.make();\n",
+        "    var S40 x = S40.make();\n",
         "    return 1 unless same(x, x);\n",
         "    let S39 inner = x.b;\n",
         "    x.a = inner;\n",
         "    return 2 unless x.a.b == inner.b;\n",
-        "    let Tagged t = Tagged(nothing = x, tag = 7);\n",
+        "    var Tagged t = Tagged(nothing = x, tag = 7);\n",
         "    t.nothing.a.a = x.b.b;\n",
         "    return 3 unless t.tag == 7 and t == Tagged(nothing = S40.make(), tag = 7);\n",
         "    return 0;\n",
@@ -1095,14 +1095,14 @@ fn backend_runs_shared_type_declarations() {
         "fn pair() -> i32, i32 { return 3, 4; }\n",
         "#[entry]\n",
         "fn main() -> u8 {\n",
-        "    let u8 total = 0;\n",
-        "    let i32 a, b = 1, 2;\n",
+        "    var u8 total = 0;\n",
+        "    var i32 a, b = 1, 2;\n",
         "    total += 1 if a + b == 3;\n",
-        "    let i32 x, y = pair();\n",
+        "    var i32 x, y = pair();\n",
         "    total += 2 if x == 3 and y == 4;\n",
-        "    let u8 small, (i64 big, wide), _, last = 1, (2, 3), 9, 4;\n",
+        "    var u8 small, (i64 big, wide), _, last = 1, (2, 3), 9, 4;\n",
         "    total += 4 if small + last == 5 and big + wide == 5;\n",
-        "    let [2]u8 row, copy = [1, 2], [3, 4];\n",
+        "    var [2]u8 row, copy = [1, 2], [3, 4];\n",
         "    row[0] = 9;\n",
         "    total += 8 if row == [9, 2] and copy == [3, 4];\n",
         "    return total;\n",
@@ -1136,26 +1136,26 @@ fn main_exit_with(items: &str, body: &str) -> i32 {
 #[test]
 fn repeat_runs() {
     for (body, expected) in [
-        ("let u8 s = 0; repeat 10 { s += 1; } return s;", 10),
-        ("let u8 s = 0; repeat 0 { s += 1; } return s;", 0),
+        ("var u8 s = 0; repeat 10 { s += 1; } return s;", 10),
+        ("var u8 s = 0; repeat 0 { s += 1; } return s;", 0),
         (
-            "let i32 n = -5; let u8 s = 0; repeat n { s += 1; } return s;",
+            "let i32 n = -5; var u8 s = 0; repeat n { s += 1; } return s;",
             0,
         ),
         (
-            "let u8 s = 0; let u8 k = 0; repeat 6 { k += 1; continue if k > 4; s += 1; } return s;",
+            "var u8 s = 0; var u8 k = 0; repeat 6 { k += 1; continue if k > 4; s += 1; } return s;",
             4,
         ),
         (
-            "let u8 s = 0; repeat 9 { s += 1; break if s == 3; } return s;",
+            "var u8 s = 0; repeat 9 { s += 1; break if s == 3; } return s;",
             3,
         ),
         (
-            "let u8 n = 3; let u8 s = 0; repeat n { n = 9; s += 1; } return s;",
+            "var u8 n = 3; var u8 s = 0; repeat n { n = 9; s += 1; } return s;",
             3,
         ),
         (
-            "let u8 s = 0; repeat 3 { repeat 4 { s += 1; } } return s;",
+            "var u8 s = 0; repeat 3 { repeat 4 { s += 1; } } return s;",
             12,
         ),
     ] {
@@ -1168,70 +1168,70 @@ fn repeat_runs() {
 fn for_range_runs() {
     for (body, expected) in [
         (
-            "let u8 s = 0; for u8 i in 0 until 5 { s += i; } return s;",
+            "var u8 s = 0; for u8 i in 0 until 5 { s += i; } return s;",
             10,
         ),
-        ("let u8 s = 0; for u8 i in 0 to 5 { s += i; } return s;", 15),
+        ("var u8 s = 0; for u8 i in 0 to 5 { s += i; } return s;", 15),
         // Two literal bounds give the direction: 5, 4, 3, 2, 1.
         (
-            "let u8 s = 0; for u8 i in 5 to 1 { s = s * 2 + i; } return s;",
+            "var u8 s = 0; for u8 i in 5 to 1 { s = s * 2 + i; } return s;",
             129,
         ),
         (
-            "let u8 s = 0; for u8 i in 5 until 1 { s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 5 until 1 { s += 1; } return s;",
             4,
         ),
         // Runtime bounds count up: a start past the end is an empty loop.
         (
-            "let u8 a = 5; let u8 b = 1; let u8 s = 0; for i in a to b { s += 1; } return s;",
+            "let u8 a = 5; let u8 b = 1; var u8 s = 0; for i in a to b { s += 1; } return s;",
             0,
         ),
         (
-            "let u8 a = 5; let u8 b = 1; let u8 s = 0; for i in a to b by -1 { s += 1; } return s;",
+            "let u8 a = 5; let u8 b = 1; var u8 s = 0; for i in a to b by -1 { s += 1; } return s;",
             5,
         ),
         // The whole range of a type, without trapping or wrapping.
         (
-            "let u8 s = 0; for u8 i in 0 to 255 { s = i; } return s;",
+            "var u8 s = 0; for u8 i in 0 to 255 { s = i; } return s;",
             255,
         ),
         (
-            "let u8 s = 0; for u8 i in 255 to 0 { s += 1 if i < 3; } return s;",
+            "var u8 s = 0; for u8 i in 255 to 0 { s += 1 if i < 3; } return s;",
             3,
         ),
         (
-            "let u8 s = 0; for i8 i in -128 to 127 { s += 1 if i == 0; } return s;",
+            "var u8 s = 0; for i8 i in -128 to 127 { s += 1 if i == 0; } return s;",
             1,
         ),
         (
-            "let u8 s = 0; for u8 i in 255 to 255 { s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 255 to 255 { s += 1; } return s;",
             1,
         ),
         (
-            "let u8 s = 0; for u8 i in 0 until 0 { s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 0 until 0 { s += 1; } return s;",
             0,
         ),
-        ("let u8 s = 0; for u0 i in 0 to 0 { s += 1; } return s;", 1),
-        ("let u8 s = 0; for i1 i in -1 to 0 { s += 1; } return s;", 2),
+        ("var u8 s = 0; for u0 i in 0 to 0 { s += 1; } return s;", 1),
+        ("var u8 s = 0; for i1 i in -1 to 0 { s += 1; } return s;", 2),
         (
-            "let u8 s = 0; for u8 i in 0 to 9 { continue if i % 2 == 0; s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 0 to 9 { continue if i % 2 == 0; s += 1; } return s;",
             5,
         ),
         (
-            "let u8 s = 0; for u8 i in 0 to 9 { break if i == 4; s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 0 to 9 { break if i == 4; s += 1; } return s;",
             4,
         ),
         // The bounds are read once.
         (
-            "let u8 n = 3; let u8 s = 0; for i in 0 until n { n = 9; s += 1; } return s;",
+            "var u8 n = 3; var u8 s = 0; for i in 0 until n { n = 9; s += 1; } return s;",
             3,
         ),
         (
-            "let u8 i = 4; let u8 s = 0; for j in 0 until i { for j in 0 until j { s += 1; } } return s;",
+            "let u8 i = 4; var u8 s = 0; for j in 0 until i { for j in 0 until j { s += 1; } } return s;",
             6,
         ),
         (
-            "let u8 s = 0; for u8 _ in 0 until 7 { s += 1; } return s;",
+            "var u8 s = 0; for u8 _ in 0 until 7 { s += 1; } return s;",
             7,
         ),
     ] {
@@ -1242,9 +1242,9 @@ fn for_range_runs() {
 #[cfg(feature = "llvm-backend")]
 #[test]
 fn for_bounds_evaluated_once_in_order() {
-    let items = "fn first(*u8 log) -> u8 { *log = *log * 10 + 1; return 2; }
-                 fn second(*u8 log) -> u8 { *log = *log * 10 + 2; return 5; }";
-    let body = "let u8 log = 0; let u8 n = 0;
+    let items = "fn first(*mut u8 log) -> u8 { *log = *log * 10 + 1; return 2; }
+                 fn second(*mut u8 log) -> u8 { *log = *log * 10 + 2; return 5; }";
+    let body = "var u8 log = 0; var u8 n = 0;
                 for i in first(@log) to second(@log) { n += 1; }
                 return log if n == 4 else 0;";
     assert_eq!(main_exit_with(items, body), 12);
@@ -1266,64 +1266,64 @@ fn for_return_inside() {
 fn for_stepped_range_runs() {
     for (body, expected) in [
         (
-            "let u8 s = 0; for u8 i in 0 until 10 by 4 { s += i; } return s;",
+            "var u8 s = 0; for u8 i in 0 until 10 by 4 { s += i; } return s;",
             12,
         ),
         (
-            "let u8 s = 0; for u8 i in 0 to 8 by 4 { s += i; } return s;",
+            "var u8 s = 0; for u8 i in 0 to 8 by 4 { s += i; } return s;",
             12,
         ),
         (
-            "let u8 s = 0; for u8 i in 0 until 8 by 4 { s += i; } return s;",
+            "var u8 s = 0; for u8 i in 0 until 8 by 4 { s += i; } return s;",
             4,
         ),
         // The step never leaves the type: 250, 253.
         (
-            "let u8 s = 0; for u8 i in 250 to 255 by 3 { s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 250 to 255 by 3 { s += 1; } return s;",
             2,
         ),
         (
-            "let u8 s = 0; for u8 i in 0 to 3 by 10 { s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 0 to 3 by 10 { s += 1; } return s;",
             1,
         ),
         (
-            "let u8 s = 0; for u8 i in 0 to 255 by 255 { s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 0 to 255 by 255 { s += 1; } return s;",
             2,
         ),
         // 10, 7, 4, 1.
         (
-            "let u8 s = 0; for u8 i in 10 to 0 by -3 { s = s * 2 + 1; } return s;",
+            "var u8 s = 0; for u8 i in 10 to 0 by -3 { s = s * 2 + 1; } return s;",
             15,
         ),
         (
-            "let u8 s = 0; for u8 i in 10 until 1 by -3 { s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 10 until 1 by -3 { s += 1; } return s;",
             3,
         ),
         // -128, -28, 72 and back: the distance between the bounds does not
         // fit the type.
         (
-            "let u8 s = 0; for i8 i in -128 to 127 by 100 { s += 1; } return s;",
+            "var u8 s = 0; for i8 i in -128 to 127 by 100 { s += 1; } return s;",
             3,
         ),
         (
-            "let u8 s = 0; for i8 i in 127 to -128 by -100 { s += 1; } return s;",
+            "var u8 s = 0; for i8 i in 127 to -128 by -100 { s += 1; } return s;",
             3,
         ),
         (
-            "let u8 s = 0; for i8 i in -128 until 127 by 127 { s += 1; } return s;",
+            "var u8 s = 0; for i8 i in -128 until 127 by 127 { s += 1; } return s;",
             3,
         ),
         (
-            "let u8 s = 0; for u8 i in 0 to 20 by 5 { continue if i == 10; s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 0 to 20 by 5 { continue if i == 10; s += 1; } return s;",
             4,
         ),
         // Runtime bounds count up, so a start past the end is empty.
         (
-            "let u8 a = 9; let u8 b = 2; let u8 s = 0; for i in a until b by 2 { s += 1; } return s;",
+            "let u8 a = 9; let u8 b = 2; var u8 s = 0; for i in a until b by 2 { s += 1; } return s;",
             0,
         ),
         (
-            "let i32 a = -9; let i32 b = 9; let u8 s = 0; for i in a to b by 6 { s += 1; } return s;",
+            "let i32 a = -9; let i32 b = 9; var u8 s = 0; for i in a to b by 6 { s += 1; } return s;",
             4,
         ),
     ] {
@@ -1334,55 +1334,55 @@ fn for_stepped_range_runs() {
 #[cfg(feature = "llvm-backend")]
 #[test]
 fn for_array_runs() {
-    let items = "fn make(*u8 log) -> [3]u8 { *log += 1; return [1, 2, 3]; }
-                 fn sum(&[3]u8 r) -> u8 { let u8 s = 0; for x in r { s += x; } return s; }";
+    let items = "fn make(*mut u8 log) -> [3]u8 { *log += 1; return [1, 2, 3]; }
+                 fn sum(&[3]u8 r) -> u8 { var u8 s = 0; for x in r { s += x; } return s; }";
     for (body, expected) in [
         (
-            "let [4]u8 a = [1,2,3,4]; let u8 s = 0; for x in a { s += x; } return s;",
+            "let [4]u8 a = [1,2,3,4]; var u8 s = 0; for x in a { s += x; } return s;",
             10,
         ),
         (
-            "let [0]u8 a = []; let u8 s = 7; for x in a { s += 1; } return s;",
+            "let [0]u8 a = []; var u8 s = 7; for x in a { s += 1; } return s;",
             7,
         ),
         // Not a place: evaluated once into a temporary.
         (
-            "let u8 s = 0; for u8 x in [5,6,7] { s += x; } return s;",
+            "var u8 s = 0; for u8 x in [5,6,7] { s += x; } return s;",
             18,
         ),
         (
-            "let u8 log = 0; let u8 s = 0; for x in make(@log) { s += x; } return s * 10 + log;",
+            "var u8 log = 0; var u8 s = 0; for x in make(@log) { s += x; } return s * 10 + log;",
             61,
         ),
         // Walked in place: a write is seen by the iterations after it.
         (
-            "let [3]u8 a = [1,1,1]; let u8 s = 0; let usize k = 0;
+            "var [3]u8 a = [1,1,1]; var u8 s = 0; var usize k = 0;
              for x in a { a[k + 1] = 5 if k < 2; s += x; k += 1; } return s;",
             11,
         ),
         (
-            "let [2][2]u8 g = [[1,2],[3,4]]; let u8 s = 0;
+            "let [2][2]u8 g = [[1,2],[3,4]]; var u8 s = 0;
              for row in g { for x in row { s += x; } } return s;",
             10,
         ),
         // Which array is walked is decided once, before the loop.
         (
-            "let [2][2]u8 g = [[1,2],[3,4]]; let usize r = 0; let u8 s = 0;
+            "let [2][2]u8 g = [[1,2],[3,4]]; var usize r = 0; var u8 s = 0;
              for x in g[r] { r = 1; s += x; } return s;",
             3,
         ),
         (
-            "let [3]u8 a = [1,2,3]; let [3]u8 b = [9,9,9]; let *[3]u8 p = @a; let u8 s = 0;
+            "let [3]u8 a = [1,2,3]; let [3]u8 b = [9,9,9]; var *[3]u8 p = @a; var u8 s = 0;
              for x in *p { p = @b; s += x; } return s;",
             6,
         ),
         ("let [3]u8 a = [1,2,3]; return sum(@a);", 6),
         (
-            "let [4]u8 a = [1,2,3,4]; let u8 s = 0; for x in a { break if x == 3; s += x; } return s;",
+            "let [4]u8 a = [1,2,3,4]; var u8 s = 0; for x in a { break if x == 3; s += x; } return s;",
             3,
         ),
         (
-            "let [4]u8 a = [1,2,3,4]; let u8 s = 0; for x in a { continue if x == 3; s += x; } return s;",
+            "let [4]u8 a = [1,2,3,4]; var u8 s = 0; for x in a { continue if x == 3; s += x; } return s;",
             7,
         ),
     ] {
@@ -1395,46 +1395,46 @@ fn for_array_runs() {
 fn for_clauses_run() {
     for (body, expected) in [
         (
-            "let usize s = 0; for x in a with i { s += i; } return s as u8;",
+            "var usize s = 0; for x in a with i { s += i; } return s as u8;",
             15,
         ),
         (
-            "let u8 s = 0; for x in a where x == 8 { s += 1; } return s;",
+            "var u8 s = 0; for x in a where x == 8 { s += 1; } return s;",
             3,
         ),
         // `i` counts every element, `k` those that passed the `where`:
         // (1, 0), (3, 1), (5, 2).
         (
-            "let usize s = 0; for x in a with i where x == 8 with k { s += i * 10 + k; } return s as u8;",
+            "var usize s = 0; for x in a with i where x == 8 with k { s += i * 10 + k; } return s as u8;",
             93,
         ),
         (
-            "let usize s = 0; for x in a where x == 8 with k where k > 0 with j { s += j + 1; } return s as u8;",
+            "var usize s = 0; for x in a where x == 8 with k where k > 0 with j { s += j + 1; } return s as u8;",
             3,
         ),
         // `continue` still counts the element.
         (
-            "let usize s = 0; for x in a with i { continue if x == 8; s += i; } return s as u8;",
+            "var usize s = 0; for x in a with i { continue if x == 8; s += i; } return s as u8;",
             6,
         ),
         (
-            "let u8 s = 0; for x in a with i where i % 2 == 0 { break if x == 1; s += x; } return s;",
+            "var u8 s = 0; for x in a with i where i % 2 == 0 { break if x == 1; s += x; } return s;",
             8,
         ),
         (
-            "let usize s = 0; for u8 v in 10 to 0 by -5 with n { s = s * 10 + n; } return s as u8;",
+            "var usize s = 0; for u8 v in 10 to 0 by -5 with n { s = s * 10 + n; } return s as u8;",
             12,
         ),
         (
-            "let u8 s = 0; for x in a with i { a[i] = 0; } for x in a { s += x; } return s;",
+            "var u8 s = 0; for x in a with i { a[i] = 0; } for x in a { s += x; } return s;",
             0,
         ),
         (
-            "let u8 s = 0; for x in a with u8 i with i8 j { s += i + j as u8; } return s;",
+            "var u8 s = 0; for x in a with u8 i with i8 j { s += i + j as u8; } return s;",
             30,
         ),
     ] {
-        let body = format!("let [6]u8 a = [3,8,5,8,1,8]; {body}");
+        let body = format!("var [6]u8 a = [3,8,5,8,1,8]; {body}");
         assert_eq!(main_exit(&body), expected, "{body}");
     }
 }
@@ -1444,7 +1444,7 @@ fn for_clauses_run() {
 fn with_counter_overflow() {
     // A `u8` counter holds 256 elements.
     assert_eq!(
-        main_exit("let u8 s = 0; for u16 v in 0 until 256 with u8 i { s = i; } return s;"),
+        main_exit("var u8 s = 0; for u16 v in 0 until 256 with u8 i { s = i; } return s;"),
         255
     );
     // The 257th does not fit, with and without optimization.
@@ -1469,16 +1469,16 @@ fn signed_minimum_step_runs() {
     for (body, expected) in [
         // 127, -1.
         (
-            "let u8 s = 0; for i8 i in 127 to -128 by -128 { s = s * 10 + 1 if i == 127; s = s * 10 + 2 if i == -1; } return s;",
+            "var u8 s = 0; for i8 i in 127 to -128 by -128 { s = s * 10 + 1 if i == 127; s = s * 10 + 2 if i == -1; } return s;",
             12,
         ),
         // 0, -128.
         (
-            "let u8 s = 0; for i8 i in 0 to -128 by -128 { s += 1; } return s;",
+            "var u8 s = 0; for i8 i in 0 to -128 by -128 { s += 1; } return s;",
             2,
         ),
         (
-            "let u8 s = 0; for i8 i in 0 until -128 by -128 { s += 1; } return s;",
+            "var u8 s = 0; for i8 i in 0 until -128 by -128 { s += 1; } return s;",
             1,
         ),
     ] {
@@ -1492,7 +1492,7 @@ fn tiny_with_counters() {
     // An `i0` or `u0` counter has room for exactly one element.
     for counter in ["i0", "u0"] {
         let body =
-            format!("let u8 s = 0; for u8 x in 0 until 1 with {counter} n {{ s += 1; }} return s;");
+            format!("var u8 s = 0; for u8 x in 0 until 1 with {counter} n {{ s += 1; }} return s;");
         assert_eq!(main_exit(&body), 1, "{counter}");
         let source = format!(
             "#[entry] fn main() -> u8 {{ for u8 x in 0 until 2 with {counter} n {{ }} return 0; }}"
@@ -1569,21 +1569,21 @@ fn for_while_runs() {
             21,
         ),
     ] {
-        let body = format!("let [6]u8 a = {array}; let u8 s = 0; {body} return s;");
+        let body = format!("let [6]u8 a = {array}; var u8 s = 0; {body} return s;");
         assert_eq!(main_exit(&body), expected, "{body}");
     }
     // Over ranges, both directions.
     for (body, expected) in [
         (
-            "let u8 s = 0; for u16 i in 0 to 1000 while i * i < 50 { s += 1; } return s;",
+            "var u8 s = 0; for u16 i in 0 to 1000 while i * i < 50 { s += 1; } return s;",
             8,
         ),
         (
-            "let u8 s = 0; for u8 i in 255 to 0 while i > 250 { s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 255 to 0 while i > 250 { s += 1; } return s;",
             5,
         ),
         (
-            "let u8 s = 0; for u8 i in 0 until 100 by 7 while i < 30 { s += 1; } return s;",
+            "var u8 s = 0; for u8 i in 0 until 100 by 7 while i < 30 { s += 1; } return s;",
             5,
         ),
     ] {
@@ -1596,11 +1596,11 @@ fn for_while_runs() {
 fn for_clauses_evaluate_left_to_right() {
     // Each clause appends a digit to a log. An element that a `while` stops
     // evaluates no clause after it, and a skipped one none after its `where`.
-    let items = "fn note(*u32 log, u32 digit, bool result) -> bool {
+    let items = "fn note(*mut u32 log, u32 digit, bool result) -> bool {
                      *log = *log * 10 + digit;
                      return result;
                  }";
-    let body = "let [3]u8 a = [1, 2, 3]; let u32 log = 0;
+    let body = "let [3]u8 a = [1, 2, 3]; var u32 log = 0;
                 for x in a where note(@log, 1, x != 2) while note(@log, 2, x != 3) where note(@log, 3, true) { }
                 return 0 if log == 123112 else 1;";
     assert_eq!(main_exit_with(items, body), 0);
@@ -1627,7 +1627,7 @@ fn powers_compute_at_runtime() {
             if narrow(-5, 1) != -5 { return 9; }
             if -2 ** 2 != -4 { return 10; }
             if 2 ** 3 ** 2 != 512 { return 11; }
-            let i32 x = 5;
+            var i32 x = 5;
             x **= 2;
             if x != 25 { return 12; }
             let *i32 p = @x;
@@ -1690,7 +1690,7 @@ fn powers_in_types_that_cannot_hold_one() {
     }
     for (ty, call) in [("i1", "p1(-1, 2)"), ("i1", "p1(0, 0)"), ("u0", "p0(0, 0)")] {
         let source =
-            format!("{items} #[entry] fn main() -> u8 {{ let {ty} r = {call}; return 0; }}");
+            format!("{items} #[entry] fn main() -> u8 {{ var {ty} r = {call}; return 0; }}");
         let checked = run_status(&source);
         assert!(
             checked.code() != Some(0),

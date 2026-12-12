@@ -52,7 +52,9 @@ impl FnCtxt<'_, '_> {
                 };
                 // Declared only after the initializer, which therefore
                 // still sees any shadowed binding of the same name.
+                let deferred = init.is_none();
                 let binding = self.declare(binding, ty, BindingKind::Local);
+                self.bindings[binding].deferred = deferred;
                 StmtKind::Let { binding, init }
             }
             AstStmt::Destructure {
@@ -73,20 +75,20 @@ impl FnCtxt<'_, '_> {
                 return self.check_multi_index_assign(target, value, span, out);
             }
             AstStmt::Assign { target, value } if target.is_place() => {
-                let place = self.check_assign_target(target)?;
-                let value = self.check_expr_has_type(value, &place.ty)?;
+                let place = self.check_place(target)?;
+                let (place, value) = self.check_assignment(place, value)?;
                 StmtKind::Assign { place, value }
             }
             AstStmt::Assign { target, value } => {
                 return self.check_parallel_assign(target, value, span, out);
             }
             AstStmt::CompoundAssign { target, op, value } => {
-                let place = self.check_assign_target(target)?;
+                let place = self.check_update_target(target)?;
                 let (op, value) = self.check_compound(op, &place, value, span)?;
                 StmtKind::CompoundAssign { op, place, value }
             }
             AstStmt::IncDec { target, op } => {
-                let place = self.check_assign_target(target)?;
+                let place = self.check_update_target(target)?;
                 if !place.ty.is_integer() && !place.ty.is_float() {
                     return Err(SemanticError::InvalidOperands {
                         op: format!("{op:?}"),

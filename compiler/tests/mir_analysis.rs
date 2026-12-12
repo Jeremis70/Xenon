@@ -278,11 +278,11 @@ fn call_destination_is_initialized_only_on_normal_return() {
 
 #[test]
 fn liveness_reaches_a_fixed_point_through_a_loop() {
-    let program = built("fn f(i32 x)->i32 { while x > 0 { x--; } return x; }");
+    let program = built("fn f(i32 n)->i32 { var i32 x = n; while x > 0 { x--; } return x; }");
     let body = program.body(DefId::new(0)).expect("body");
     let liveness = analyze_liveness(body);
     let header = BasicBlock::new(1);
-    let x = Local::new(1);
+    let x = Local::new(2);
     assert!(liveness.is_live_in(header, x));
     assert!(liveness.is_live_out(header, x));
 }
@@ -564,7 +564,7 @@ fn element_store_is_a_use_for_liveness() {
 fn tuple_programs_pass_flow_analysis() {
     checked(
         "fn g()->(i32, bool) { return 1, true; }\n\
-         fn f()->i32 { let i32 a, bool b = g(); let (i32, bool) t = g(); \
+         fn f()->i32 { var i32 a, bool b = g(); var (i32, bool) t = g(); \
          t.0 = a; a, t.1 = t.0, b; return a if t == (1, true) else 0; }",
     );
 }
@@ -705,7 +705,7 @@ fn struct_loop_value_has_a_zero() {
 }
 
 const COUNTER: &str = "struct Counter { i32 n; }\n\
-    impl Counter { fn bump(&self) { self.n += 1; } fn get(self) -> i32 { return self.n; } }\n";
+    impl Counter { fn bump(&mut self) { self.n += 1; } fn get(self) -> i32 { return self.n; } }\n";
 
 #[test]
 fn reference_receiver_on_uninitialized_local_is_an_error() {
@@ -728,7 +728,7 @@ fn reference_receiver_on_uninitialized_local_is_an_error() {
 fn pointer_to_uninitialized_local_still_allowed() {
     // A `*T` is how a function fills in a variable of its caller.
     checked(
-        "fn init(*i32 p) { *p = 1; }\n\
+        "fn init(*mut i32 p) { *p = 1; }\n\
          fn f() -> i32 x { init(@x); x = 2; return; }",
     );
 }

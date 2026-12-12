@@ -110,21 +110,21 @@ fn every_construct_builds_verified_mir() {
         "fn f(i32 a)->i32 { return -a; }",
         "fn f(u8 a)->u8 { return ~a >> 1 << 2; }",
         "fn f(bool a, bool b)->bool { return not (a xor b) or a and b; }",
-        "fn f(f64 a)->f64 { let f64 b = a / 2.0; b -= 1.0; return b * a; }",
+        "fn f(f64 a)->f64 { var f64 b = a / 2.0; b -= 1.0; return b * a; }",
         "fn f(i32 a, i64 b)->bool { return a < b; }",
         "fn f(i32 a, u32 b)->bool { return a != b; }",
-        "fn f(*i32 p)->i32 { *p = *p % 3; return *p; }",
-        "fn f(&i32 r)->i32 { r *= 2; r++; return r; }",
+        "fn f(*mut i32 p)->i32 { *p = *p % 3; return *p; }",
+        "fn f(&mut i32 r)->i32 { r *= 2; r++; return r; }",
         "fn f()->i32 { let i32 x = 1; let &i32 r = @x; let *i32 p = @x; return r + *p; }",
         "fn f(i32 a)->i32 { return 1 if a > 0 else 2 if a < 0 else 0; }",
-        "fn f(i32 a)->i32 { if a > 0 { a = 1; } else if a < 0 { a = 2; } return a; }",
-        "fn f(i32 a)->i32 { while a > 0 { a--; } return a; }",
-        "fn f(i32 a)->i32 { until a == 0 { a--; } return a; }",
-        "fn f(i32 a)->i32 { do { a--; } while a > 0 return a; }",
-        "fn f(i32 a)->i32 { do { a--; } until a < 0 return a; }",
-        "fn f(i32 a)->i32 { let i32 x = loop { if a > 9 { break a; } a++; }; return x; }",
+        "fn f(i32 n)->i32 { var i32 a = n; if a > 0 { a = 1; } else if a < 0 { a = 2; } return a; }",
+        "fn f(i32 n)->i32 { var i32 a = n; while a > 0 { a--; } return a; }",
+        "fn f(i32 n)->i32 { var i32 a = n; until a == 0 { a--; } return a; }",
+        "fn f(i32 n)->i32 { var i32 a = n; do { a--; } while a > 0 return a; }",
+        "fn f(i32 n)->i32 { var i32 a = n; do { a--; } until a < 0 return a; }",
+        "fn f(i32 n)->i32 { var i32 a = n; let i32 x = loop { if a > 9 { break a; } a++; }; return x; }",
         "fn f(i32 a)->i32 { return loop { break loop { break a; }; }; }",
-        "fn f(i32 a)->i32 { loop { if a > 3 { break; } a++; continue; } return a; }",
+        "fn f(i32 n)->i32 { var i32 a = n; loop { if a > 3 { break; } a++; continue; } return a; }",
         "fn f()->i32 r { r = 5; return r; }",
         "fn f(i32 n)->i32 { return 1 if n < 2 else n * f(n - 1); }",
         "fn f()->usize { let usize x = 3; let isize y = -1; return x; }",
@@ -135,7 +135,7 @@ fn every_construct_builds_verified_mir() {
 
 #[test]
 fn small_program_snapshot() {
-    let dump = mir("#[entry] fn main()->i32 { let i32 x = 0; while x < 10 { x++; } return x; }");
+    let dump = mir("#[entry] fn main()->i32 { var i32 x = 0; while x < 10 { x++; } return x; }");
     let expected = "\
 // MIR for `main` (phase: built)
 fn main() -> i32 {
@@ -225,7 +225,7 @@ fn comparison_widening_is_an_explicit_cast() {
 
 #[test]
 fn references_and_pointers_lower_to_deref_projections() {
-    let dump = mir("fn f(&i32 r, *i32 p)->i32 { r = *p; return r; }");
+    let dump = mir("fn f(&mut i32 r, *i32 p)->i32 { r = *p; return r; }");
     assert!(dump.contains("(*_1) = copy (*_2);"), "{dump}");
     assert!(dump.contains("_0 = copy (*_1);"), "{dump}");
 }
@@ -261,7 +261,7 @@ fn place_operand_without_later_effects_is_not_copied() {
 
 #[test]
 fn assignment_target_pointer_is_fixed_before_the_value() {
-    let dump = mir("fn h(*i32 p)->i32 { *p = h(p); return 0; }");
+    let dump = mir("fn h(*mut i32 p)->i32 { *p = h(p); return 0; }");
     assert_in_order(
         &dump,
         &[
@@ -274,7 +274,7 @@ fn assignment_target_pointer_is_fixed_before_the_value() {
 
 #[test]
 fn compound_assignment_reads_the_old_value_after_the_operand() {
-    let dump = mir("fn h(*i32 p)->i32 { *p += h(p); return 0; }");
+    let dump = mir("fn h(*mut i32 p)->i32 { *p += h(p); return 0; }");
     assert_in_order(
         &dump,
         &[
@@ -303,17 +303,17 @@ fn call_arguments_are_evaluated_left_to_right() {
 
 #[test]
 fn if_without_else_joins_without_an_extra_block() {
-    let dump = mir("fn f(i32 a)->i32 { if a > 0 { a = 0; } return a; }");
+    let dump = mir("fn f(i32 n)->i32 { var i32 a = n; if a > 0 { a = 0; } return a; }");
     assert_in_order(
         &dump,
         &[
-            "switchInt(copy _2) -> [0: bb2, otherwise: bb1];",
+            "switchInt(copy _3) -> [0: bb2, otherwise: bb1];",
             "bb1: {",
             "goto -> bb3;",
             "bb2: {",
             "goto -> bb3;",
             "bb3: {",
-            "_0 = copy _1;",
+            "_0 = copy _2;",
         ],
     );
 }
@@ -327,14 +327,14 @@ fn if_with_diverging_branches_diverges() {
 
 #[test]
 fn statements_after_return_are_not_lowered() {
-    let dump = mir("fn f(i32 a)->i32 { return 1; a = 2; return a; }");
+    let dump = mir("fn f(i32 n)->i32 { var i32 a = n; return 1; a = 2; return a; }");
     assert_eq!(dump.matches("return;").count(), 1, "{dump}");
     assert!(!dump.contains("const 2_i32"), "{dump}");
 }
 
 #[test]
 fn falling_off_the_end_is_end_of_body() {
-    let dump = mir("fn f(i32 a)->i32 { a = 1; }");
+    let dump = mir("fn f(i32 n)->i32 { var i32 a = n; a = 1; }");
     assert!(dump.contains("end_of_body;"), "{dump}");
 }
 
@@ -347,13 +347,14 @@ fn infinite_loop_without_break_diverges() {
 
 #[test]
 fn loop_value_comes_from_break() {
-    let dump = mir("fn f(i32 a)->i32 { return loop { if a > 3 { break a; } a++; }; }");
+    let dump =
+        mir("fn f(i32 n)->i32 { var i32 a = n; return loop { if a > 3 { break a; } a++; }; }");
     assert_in_order(
         &dump,
         &[
             "_0 = const 0_i32;",
             "goto -> bb1;",
-            "_0 = copy _1;",
+            "_0 = copy _2;",
             "goto -> bb4;",
         ],
     );
@@ -361,24 +362,24 @@ fn loop_value_comes_from_break() {
 
 #[test]
 fn until_loop_swaps_the_switch_targets() {
-    let dump = mir("fn f(i32 a)->i32 { until a == 0 { a--; } return a; }");
+    let dump = mir("fn f(i32 n)->i32 { var i32 a = n; until a == 0 { a--; } return a; }");
     assert!(
-        dump.contains("switchInt(copy _3) -> [0: bb2, otherwise: bb3];"),
+        dump.contains("switchInt(copy _4) -> [0: bb2, otherwise: bb3];"),
         "{dump}"
     );
 }
 
 #[test]
 fn do_while_tests_the_condition_after_the_body() {
-    let dump = mir("fn f(i32 a)->i32 { do { a--; } while a > 0 return a; }");
+    let dump = mir("fn f(i32 n)->i32 { var i32 a = n; do { a--; } while a > 0 return a; }");
     assert_in_order(
         &dump,
         &[
             "bb1: {",
-            "_1 = Sub(copy _1, const 1_i32);",
+            "_2 = Sub(copy _2, const 1_i32);",
             "goto -> bb2;",
             "bb2: {",
-            "Gt(copy _1, const 0_i32);",
+            "Gt(copy _2, const 0_i32);",
             "-> [0: bb3, otherwise: bb1];",
         ],
     );
@@ -393,11 +394,11 @@ fn do_loop_whose_body_always_breaks_has_no_latch() {
 #[test]
 fn break_and_continue_end_storage_of_inner_scopes() {
     let dump = mir(
-        "fn f(i32 a)->i32 { while a > 0 { let i32 t = a; if t == 3 { continue; } \
+        "fn f(i32 n)->i32 { var i32 a = n; while a > 0 { let i32 t = a; if t == 3 { continue; } \
          if t == 5 { break; } a--; } return a; }",
     );
     // `t` dies on the `continue` edge, the `break` edge, and the back edge.
-    assert_eq!(dump.matches("StorageDead(_4);").count(), 3, "{dump}");
+    assert_eq!(dump.matches("StorageDead(_5);").count(), 3, "{dump}");
 }
 
 #[test]
@@ -434,7 +435,7 @@ fn named_return_value_is_an_uninitialized_local() {
 
 #[test]
 fn built_bodies_contain_only_built_terminators() {
-    let program = build("fn f(i32 a)->i32 { while a > 0 { a--; } }");
+    let program = build("fn f(i32 n)->i32 { var i32 a = n; while a > 0 { a--; } }");
     let body = program.body(DefId::new(0)).expect("`f` has a body");
     let has_end = body
         .basic_blocks()
@@ -447,7 +448,7 @@ fn built_bodies_contain_only_built_terminators() {
 
 #[test]
 fn tuples_are_built_by_aggregates_and_written_by_element() {
-    let dump = mir("fn f(i32 a)->i32 { let (i32, bool) t = (a, true); t.0 += 1; return t.0; }");
+    let dump = mir("fn f(i32 a)->i32 { var (i32, bool) t = (a, true); t.0 += 1; return t.0; }");
     assert_in_order(
         &dump,
         &[
@@ -575,9 +576,9 @@ fn call_destination(dump: &str, call: &str) -> String {
 #[test]
 fn struct_fields_lower_to_field_projections() {
     let dump = mir("struct P { i32 a; i32 b; }\n\
-         fn f(P p) -> i32 { p.b = 3; return p.b; }\n\
+         fn f(P q) -> i32 { var P p = q; p.b = 3; return p.b; }\n\
          fn g(P x, P y) -> bool { return x == y; }");
-    assert!(dump.contains("_1.1 = const 3_i32"), "{dump}");
+    assert!(dump.contains("_2.1 = const 3_i32"), "{dump}");
     // Equality compares field by field.
     assert_in_order(
         &dump,
@@ -615,7 +616,7 @@ fn repeat_continue_reaches_increment() {
 
 #[test]
 fn for_range_matches_while() {
-    let dump = mir("fn f(u8 n) -> u8 { let u8 s = 0; for i in 0 until n { s += i; } return s; }");
+    let dump = mir("fn f(u8 n) -> u8 { var u8 s = 0; for i in 0 until n { s += i; } return s; }");
     // One header testing `counter < end`, as the hand-written `while` has,
     // and nothing that can trap.
     assert_eq!(dump.matches("switchInt(").count(), 1, "{dump}");

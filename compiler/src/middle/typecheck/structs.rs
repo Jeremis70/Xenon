@@ -185,7 +185,12 @@ impl FnCtxt<'_, '_> {
             }) => {
                 let receiver = match kind {
                     ReceiverKind::Value => receiver,
-                    ReceiverKind::Reference(mutability) => reference_to(receiver, *mutability),
+                    ReceiverKind::Reference(mutability) => {
+                        if mutability.is_mut() {
+                            self.check_mut_receiver(&receiver, name)?;
+                        }
+                        reference_to(receiver, *mutability)
+                    }
                 };
                 self.call(*def, name, Some(receiver), args, span)
             }

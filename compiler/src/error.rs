@@ -149,8 +149,6 @@ pub enum SemanticError {
     },
     #[error("a `with` counter must be an integer, found `{ty}`")]
     NonIntegerCounter { ty: Type, span: Span },
-    #[error("cannot assign to loop variable `{name}`")]
-    AssignToLoopName { name: String, span: Span },
     #[error("no `#[entry]` function found")]
     NoEntryPoint,
     #[error("multiple `#[entry]` functions: first at {first_span:?}, duplicate at {span:?}")]
@@ -165,10 +163,22 @@ pub enum SemanticError {
     UnknownAttribute { name: String, span: Span },
     #[error("invalid assignment target: expected an addressable location")]
     NotAPlaceExpression { span: Span },
-    #[error("cannot dereference `{found}`: expected a pointer or reference type")]
+    #[error("cannot dereference `{found}`: expected a pointer type")]
     CannotDereference { found: String, span: Span },
+    #[error("{what} is a reference and dereferences automatically; remove the `*`")]
+    DerefOfReference { what: String, span: Span },
     #[error("address literal requires a pointer or reference type in context")]
     AddressLiteralWithoutPointerType { span: Span },
+    #[error(
+        "cannot tell what `@` makes here: give its destination a type, such as `&T`, `&mut T`, `*T` or `*mut T`"
+    )]
+    AddressOfWithoutType { span: Span },
+    #[error("{}", access.message(root))]
+    NotWritable {
+        root: WriteRoot,
+        access: WriteAccess,
+        span: Span,
+    },
     #[error("literal {value} is out of range for type `{ty}`")]
     LiteralOutOfRange {
         value: num_bigint::BigInt,
@@ -316,6 +326,105 @@ pub enum SemanticError {
 
 pub type SemanticResult<T> = Result<T, SemanticError>;
 
+/// Why a place cannot be changed: what [`SemanticError::NotWritable`]
+/// blames.
+#[derive(Debug, Clone, PartialEq)]
+pub enum WriteRoot {
+    /// A variable declared with `let`.
+    Let { name: String },
+    /// A parameter, `self` included.
+    Param { name: String },
+    /// The variable of a `for` loop or one of its `with` counters.
+    LoopVariable { name: String },
+    /// The place is reached through the read-only reference or pointer
+    /// `what`, of type `ty`.
+    ReadOnly { what: String, ty: Type },
+    /// `place` is reached through the `self` of a `&self` method.
+    SelfReference { place: String, method: String },
+    /// A temporary value, which nothing refers to after the change.
+    Temporary,
+}
+
+/// How a place was going to be changed, for [`SemanticError::NotWritable`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum WriteAccess {
+    /// Assigned, compound-assigned, incremented, or decremented.
+    Assign,
+    /// Given to a `&mut T` or `*mut T` with `@`.
+    Borrow,
+    /// The receiver of `method`, which takes `&mut self`.
+    MutSelf { method: String },
+}
+
+impl WriteAccess {
+    /// The message, with its fix, for changing `root` this way.
+    pub fn message(&self, root: &WriteRoot) -> String {
+        let made_mut = |ty: &Type| match ty {
+            Type::Reference(inner, _) => format!("&mut {inner}"),
+            Type::Pointer(inner, _) => format!("*mut {inner}"),
+            other => other.to_string(),
+        };
+        match (self, root) {
+            (WriteAccess::Assign, WriteRoot::Let { name }) => {
+                format!("`{name}` is `let`; declare it with `var` to change it")
+            }
+            (WriteAccess::Assign, WriteRoot::Param { name }) => {
+                format!("`{name}` is a parameter; copy it into a `var` to change it")
+            }
+            (WriteAccess::Assign, WriteRoot::LoopVariable { name }) => {
+                format!("cannot assign to loop variable `{name}`")
+            }
+            (WriteAccess::Assign, WriteRoot::ReadOnly { what, ty }) => format!(
+                "cannot write through `{ty}`: {what} is read-only; make it `{}`",
+                made_mut(ty)
+            ),
+            (WriteAccess::Assign, WriteRoot::SelfReference { place, method }) => format!(
+                "cannot write `{place}`: `{method}` takes `&self`; take `&mut self` to change it"
+            ),
+            (WriteAccess::Borrow, WriteRoot::Let { name }) => {
+                format!("`{name}` is `let`; declare it with `var` to change it through a reference")
+            }
+            (WriteAccess::Borrow, WriteRoot::Param { name }) => format!(
+                "`{name}` is a parameter; copy it into a `var` to change it through a reference"
+            ),
+            (WriteAccess::Borrow, WriteRoot::LoopVariable { name }) => {
+                format!("loop variable `{name}` cannot be changed through a reference")
+            }
+            (WriteAccess::Borrow, WriteRoot::ReadOnly { what, ty }) => format!(
+                "cannot take a mutable address through `{ty}`: {what} is read-only; make it `{}`",
+                made_mut(ty)
+            ),
+            (WriteAccess::Borrow, WriteRoot::SelfReference { place, method }) => format!(
+                "cannot take a mutable address of `{place}`: `{method}` takes `&self`; \
+                 take `&mut self` to change it"
+            ),
+            (WriteAccess::MutSelf { method }, WriteRoot::Let { name }) => format!(
+                "`{method}` takes `&mut self`, but `{name}` is `let`; declare it with `var`"
+            ),
+            (WriteAccess::MutSelf { method }, WriteRoot::Param { name }) => format!(
+                "`{method}` takes `&mut self`, but `{name}` is a parameter; copy it into a `var`"
+            ),
+            (WriteAccess::MutSelf { method }, WriteRoot::LoopVariable { name }) => format!(
+                "`{method}` takes `&mut self`, but `{name}` is a loop variable; copy it into a `var`"
+            ),
+            (WriteAccess::MutSelf { method }, WriteRoot::ReadOnly { what, ty }) => format!(
+                "`{method}` takes `&mut self`, but {what} is a read-only `{ty}`; make it `{}`",
+                made_mut(ty)
+            ),
+            (WriteAccess::MutSelf { method }, WriteRoot::SelfReference { method: outer, .. }) => {
+                format!(
+                    "`{method}` takes `&mut self`, but `{outer}` takes `&self`; \
+                     take `&mut self` to change it"
+                )
+            }
+            (WriteAccess::MutSelf { method }, WriteRoot::Temporary) => format!(
+                "`{method}` takes `&mut self`; calling it on a temporary would lose the change"
+            ),
+            (_, WriteRoot::Temporary) => "a temporary value cannot be changed".to_owned(),
+        }
+    }
+}
+
 impl SemanticError {
     pub fn span(&self) -> Option<Span> {
         match self {
@@ -356,14 +465,16 @@ impl SemanticError {
             | SemanticError::NotIterable { span, .. }
             | SemanticError::LoopVariableType { span, .. }
             | SemanticError::RangeStepUnsupported { span, .. }
-            | SemanticError::AssignToLoopName { span, .. }
             | SemanticError::MultipleEntryPoints { span, .. }
             | SemanticError::EntryWithParams { span }
             | SemanticError::EntryWrongReturn { span, .. }
             | SemanticError::UnknownAttribute { span, .. }
             | SemanticError::NotAPlaceExpression { span }
             | SemanticError::CannotDereference { span, .. }
+            | SemanticError::DerefOfReference { span, .. }
             | SemanticError::AddressLiteralWithoutPointerType { span }
+            | SemanticError::AddressOfWithoutType { span }
+            | SemanticError::NotWritable { span, .. }
             | SemanticError::LiteralOutOfRange { span, .. }
             | SemanticError::ReferenceNamedReturn { span, .. }
             | SemanticError::ReferenceLoop { span, .. }

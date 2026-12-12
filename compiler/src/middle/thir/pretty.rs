@@ -217,6 +217,9 @@ impl Printer<'_> {
                     IndirectionKind::Pointer => "&raw ",
                     IndirectionKind::Reference => "&",
                 })?;
+                if expr.ty.indirect_mutability().is_some_and(|m| m.is_mut()) {
+                    self.out.write_str("mut ")?;
+                }
                 self.expr(place)
             }
             ExprKind::Unary { op, operand } => {

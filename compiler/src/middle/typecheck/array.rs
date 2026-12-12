@@ -2,7 +2,7 @@
 
 use num_bigint::BigInt;
 
-use crate::error::{SemanticError, SemanticResult};
+use crate::error::{SemanticError, SemanticResult, WriteAccess};
 use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ops::{CastKind, IndirectionKind};
 use crate::middle::thir::{Expr, ExprKind, Literal, Stmt, StmtKind};
@@ -11,7 +11,8 @@ use crate::types::{Mutability, Type};
 
 use super::FnCtxt;
 use super::expr::needs_context;
-use super::tuple::{auto_deref, binding_expr};
+use super::place::{deref_all, deref_n, levels};
+use super::tuple::binding_expr;
 
 impl FnCtxt<'_, '_> {
     pub(super) fn check_array(
@@ -71,7 +72,7 @@ impl FnCtxt<'_, '_> {
         index: &ast::Expr,
         span: Span,
     ) -> SemanticResult<Expr> {
-        let base = auto_deref(base);
+        let base = deref_all(base);
         let Type::Array(elem, len) = &base.ty else {
             return Err(SemanticError::IndexOfNonArray { ty: base.ty, span });
         };
@@ -128,14 +129,14 @@ impl FnCtxt<'_, '_> {
                 },
             }
         };
-        Ok(auto_deref(Expr {
+        Ok(Expr {
             kind: ExprKind::Index {
                 base: Box::new(base),
                 index: Box::new(index),
             },
             ty,
             span,
-        }))
+        })
     }
 
     pub(super) fn check_multi_index_assign(
@@ -148,7 +149,8 @@ impl FnCtxt<'_, '_> {
         let Ast::Index { base, indices } = &target.kind else {
             return Err(SemanticError::NotAPlaceExpression { span });
         };
-        let base = self.check_assign_target(base)?;
+        let base = deref_all(self.check_place(base)?);
+        self.check_writable(&base, WriteAccess::Assign, false)?;
         let base_ty = base.ty.clone();
         let pointer = Expr {
             ty: Type::Reference(Box::new(base_ty.clone()), Mutability::Mut),
@@ -185,10 +187,16 @@ impl FnCtxt<'_, '_> {
         }
         let first = places
             .first()
+            .cloned()
             .ok_or(SemanticError::NotAPlaceExpression { span })?;
-        let value = self.check_expr_has_type(value, &first.ty)?;
+        // Every element is written at the level the first one is.
+        let depth = levels(&first.ty).len();
+        let (first, value) = self.check_assignment(first, value)?;
+        let level = depth - levels(&first.ty).len();
         let value = self.array_temp(value, out);
         for place in places {
+            let place = deref_n(place, level);
+            self.check_writable(&place, WriteAccess::Assign, false)?;
             out.push(Stmt {
                 kind: StmtKind::Assign {
                     place,
