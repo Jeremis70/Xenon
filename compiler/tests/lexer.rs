@@ -242,3 +242,28 @@ fn power_operators_lex_longest_match() {
     assert_eq!(kinds("a***p"), vec![Ident, Pow, Star, Ident]);
     assert_eq!(kinds("a****p"), vec![Ident, Pow, Pow, Ident]);
 }
+
+#[test]
+fn var_and_mut_are_keywords() {
+    assert_eq!(
+        kinds("let var mut variable mutable"),
+        [
+            TokenKind::Let,
+            TokenKind::Var,
+            TokenKind::Mut,
+            TokenKind::Ident,
+            TokenKind::Ident
+        ]
+    );
+    assert_eq!(
+        kinds("&mut *mut **mut"),
+        [
+            TokenKind::Ampersand,
+            TokenKind::Mut,
+            TokenKind::Star,
+            TokenKind::Mut,
+            TokenKind::Pow,
+            TokenKind::Mut
+        ]
+    );
+}

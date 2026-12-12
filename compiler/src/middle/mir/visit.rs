@@ -331,7 +331,7 @@ macro_rules! make_mir_visitor {
                         self.visit_operand(lhs, location);
                         self.visit_operand(rhs, location);
                     }
-                    Rvalue::AddressOf(kind, place) => {
+                    Rvalue::AddressOf(kind, _, place) => {
                         let context = PlaceContext::MutatingUse(match kind {
                             crate::middle::ops::IndirectionKind::Pointer => {
                                 MutatingUseContext::AddressOf

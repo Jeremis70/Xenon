@@ -184,8 +184,8 @@ pub fn rvalue_ty(
             check_cast(*kind, source, target)?;
             Ok(Type::Bool)
         }
-        Rvalue::AddressOf(kind, place) => {
-            Ok(kind.pointer_to(place_ty(place, decls, structs)?.clone()))
+        Rvalue::AddressOf(kind, mutability, place) => {
+            Ok(kind.pointer_to(place_ty(place, decls, structs)?.clone(), *mutability))
         }
         Rvalue::Aggregate(AggregateKind::Tuple, operands) => Ok(Type::Tuple(
             operands

@@ -3,7 +3,7 @@ use crate::frontend::tokens::TokenKind;
 use crate::source::Span;
 use num_bigint::BigInt;
 
-use crate::types::Type;
+use crate::types::{Mutability, Type};
 
 /// A type as written in the source, before names are resolved.
 ///
@@ -19,10 +19,10 @@ pub struct TypeExpr {
 pub enum TypeExprKind {
     /// A built-in scalar type, such as `i32` or `bool`.
     Primitive(Type),
-    /// `*T`
-    Pointer(Box<TypeExpr>),
-    /// `&T`
-    Reference(Box<TypeExpr>),
+    /// `*T` or `*mut T`
+    Pointer(Box<TypeExpr>, Mutability),
+    /// `&T` or `&mut T`
+    Reference(Box<TypeExpr>, Mutability),
     /// `(T, U, ..)`; empty for the unit type `()`.
     Tuple(Vec<TypeExpr>),
     /// `[N]T`
@@ -43,8 +43,11 @@ impl PartialEq<Type> for TypeExpr {
     fn eq(&self, other: &Type) -> bool {
         match (&self.kind, other) {
             (TypeExprKind::Primitive(ty), other) => ty == other,
-            (TypeExprKind::Pointer(inner), Type::Pointer(other))
-            | (TypeExprKind::Reference(inner), Type::Reference(other)) => **inner == **other,
+            (TypeExprKind::Pointer(inner, mutability), Type::Pointer(other, other_mutability))
+            | (
+                TypeExprKind::Reference(inner, mutability),
+                Type::Reference(other, other_mutability),
+            ) => mutability == other_mutability && **inner == **other,
             (TypeExprKind::Tuple(elems), Type::Tuple(others)) => {
                 elems.len() == others.len() && elems.iter().zip(others).all(|(a, b)| a == b)
             }
@@ -60,8 +63,12 @@ impl std::fmt::Display for TypeExpr {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match &self.kind {
             TypeExprKind::Primitive(ty) => write!(f, "{ty}"),
-            TypeExprKind::Pointer(inner) => write!(f, "*{inner}"),
-            TypeExprKind::Reference(inner) => write!(f, "&{inner}"),
+            TypeExprKind::Pointer(inner, mutability) => {
+                write!(f, "*{}{inner}", mutability.prefix_str())
+            }
+            TypeExprKind::Reference(inner, mutability) => {
+                write!(f, "&{}{inner}", mutability.prefix_str())
+            }
             TypeExprKind::Array(elem, len) => write!(f, "[{len}]{elem}"),
             TypeExprKind::Tuple(elems) => {
                 f.write_str("(")?;
@@ -87,12 +94,20 @@ pub struct Binding {
     pub name: Option<String>,
     pub ty: TypeExpr,
     pub default: Option<Box<Expr>>,
+    /// `let` ([`Mutability::Not`]) or `var` ([`Mutability::Mut`]) for a
+    /// declared variable. Parameters and results have no keyword: they are
+    /// [`Mutability::Not`] here, and the type checker gives each kind of
+    /// binding its own rule.
+    pub mutability: Mutability,
     pub span: Span,
 }
 
 impl PartialEq for Binding {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.ty == other.ty && self.default == other.default
+        self.name == other.name
+            && self.ty == other.ty
+            && self.default == other.default
+            && self.mutability == other.mutability
     }
 }
 
@@ -136,15 +151,19 @@ pub enum StmtKind {
     Return(Option<Box<Expr>>),
     Expr(Box<Expr>),
 
-    /// Variable declaration: `<type> <name> = <expr>;`
+    /// Variable declaration: `let <type> <name> = <expr>;`, or a deferred
+    /// `let <type> <name>;` whose binding has no `default`. `var` works the
+    /// same; the binding records which keyword declared it.
     VarDecl(Binding),
-    /// Destructuring declaration: `let i32 a, (bool b, _) = <expr>;`.
+    /// Destructuring declaration: `let i32 a, (bool b, _) = <expr>;`, or a
+    /// deferred list `let i32 a, i32 b;` (`init` is `None`), whose pattern
+    /// is then a flat list of bindings.
     ///
     /// `pattern` is never a plain [`Pattern::Binding`]; that form is a
     /// [`StmtKind::VarDecl`].
     Destructure {
         pattern: Pattern,
-        init: Box<Expr>,
+        init: Option<Box<Expr>>,
     },
     /// Assignment: `<target> = <value>`. The target is a place expression
     /// ([`ExprKind::Ident`], [`ExprKind::Deref`], [`ExprKind::Field`]), `_`,
@@ -578,13 +597,18 @@ pub struct Function {
 pub enum Receiver {
     /// `self`: the method gets a copy of the value.
     Value(Span),
-    /// `&self`: the method gets a reference to the value and can change it.
-    Reference(Span),
+    /// `&self` or `&mut self`: the method gets a reference to the value,
+    /// and can change it only through a `&mut self`.
+    Reference(Mutability, Span),
 }
 
 impl PartialEq for Receiver {
     fn eq(&self, other: &Self) -> bool {
-        std::mem::discriminant(self) == std::mem::discriminant(other)
+        match (self, other) {
+            (Receiver::Value(_), Receiver::Value(_)) => true,
+            (Receiver::Reference(a, _), Receiver::Reference(b, _)) => a == b,
+            _ => false,
+        }
     }
 }
 

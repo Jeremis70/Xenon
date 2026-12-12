@@ -7,7 +7,7 @@ use crate::frontend::ast::{
 };
 use crate::frontend::precedence::{AS_BP, OpInfo, PLACE_PREFIX_BP, infix_info};
 use crate::frontend::tokens::{Span, Token, TokenKind};
-use crate::types::Type;
+use crate::types::{Mutability, Type};
 
 /// A simple statement's trailing `if c` or `unless c`.
 struct TrailingCondition {
@@ -307,20 +307,26 @@ impl<'a> Parser<'a> {
         let Some(first) = self.peek() else {
             return Ok(None);
         };
-        let by_reference = first.kind == TokenKind::Ampersand
-            && self
-                .tokens
-                .get(self.position + 1)
-                .is_some_and(|next| next.kind == TokenKind::SelfValue);
-        if by_reference {
+        if first.kind == TokenKind::Ampersand && self.self_after_ampersand() {
             self.advance();
+            let mutability = self.parse_mutability();
             let self_token = self.expect(TokenKind::SelfValue)?;
-            return Ok(Some(Receiver::Reference(first.span.to(self_token.span))));
+            return Ok(Some(Receiver::Reference(
+                mutability,
+                first.span.to(self_token.span),
+            )));
         }
         if self.eat(TokenKind::SelfValue) {
             return Ok(Some(Receiver::Value(first.span)));
         }
         Ok(None)
+    }
+
+    /// Whether the `&` at the current position starts `&self` or
+    /// `&mut self`.
+    fn self_after_ampersand(&self) -> bool {
+        let offset = if self.nth_is(1, TokenKind::Mut) { 2 } else { 1 };
+        self.nth_is(offset, TokenKind::SelfValue)
     }
 
     fn parse_type(&mut self) -> ParseResult<TypeExpr> {
@@ -341,21 +347,32 @@ impl<'a> Parser<'a> {
             }
             TokenKind::Star => {
                 self.advance();
-                TypeExprKind::Pointer(Box::new(self.parse_type()?))
+                let mutability = self.parse_mutability();
+                TypeExprKind::Pointer(Box::new(self.parse_type()?), mutability)
             }
             TokenKind::Pow => {
-                // `**T` lexes as one token: a pointer to a pointer.
+                // `**T` lexes as one token: a pointer to a pointer. A `mut`
+                // after it belongs to the second `*`, the one right before
+                // it: `**mut T` is a `*` to a `*mut T`.
                 self.advance();
+                let mutability = self.parse_mutability();
                 let inner = self.parse_type()?;
                 let inner = TypeExpr {
                     span: self.span_since(start + 1),
-                    kind: TypeExprKind::Pointer(Box::new(inner)),
+                    kind: TypeExprKind::Pointer(Box::new(inner), mutability),
                 };
-                TypeExprKind::Pointer(Box::new(inner))
+                TypeExprKind::Pointer(Box::new(inner), Mutability::Not)
             }
             TokenKind::Ampersand => {
                 self.advance();
-                TypeExprKind::Reference(Box::new(self.parse_type()?))
+                let mutability = self.parse_mutability();
+                TypeExprKind::Reference(Box::new(self.parse_type()?), mutability)
+            }
+            TokenKind::Mut => {
+                return Err(ParseError::new(
+                    "`mut` goes after the `&` or `*` it modifies: write `&mut T` or `*mut T`",
+                    token.span,
+                ));
             }
             TokenKind::LParen => {
                 // `()` is unit, `(T)` is `T`, `(T,)` and `(T, U, ..)` are tuples.
@@ -401,6 +418,15 @@ impl<'a> Parser<'a> {
             kind,
             span: self.span_since(start),
         })
+    }
+
+    /// Parses the `mut` that may follow a `&` or `*`.
+    fn parse_mutability(&mut self) -> Mutability {
+        if self.eat(TokenKind::Mut) {
+            Mutability::Mut
+        } else {
+            Mutability::Not
+        }
     }
 
     fn parse_expression(&mut self) -> ParseResult<Expr> {
@@ -545,9 +571,13 @@ impl<'a> Parser<'a> {
             .ok_or_else(|| self.error("expected statement"))?;
         let start = first.span.start;
         match first.kind {
-            TokenKind::Let => {
+            TokenKind::Let | TokenKind::Var => {
                 self.advance();
-                self.parse_var_decl(start)
+                let mutability = match first.kind {
+                    TokenKind::Var => Mutability::Mut,
+                    _ => Mutability::Not,
+                };
+                self.parse_var_decl(mutability, start)
             }
             TokenKind::If | TokenKind::Unless => {
                 self.advance();
@@ -731,6 +761,7 @@ impl<'a> Parser<'a> {
             name: Some(name),
             ty,
             default: None,
+            mutability: Mutability::Not,
             span: Span {
                 start,
                 end: name_token.span.end,
@@ -917,18 +948,35 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_var_decl(&mut self, start: usize) -> ParseResult<Stmt> {
-        let pattern = self.parse_pattern_list()?;
-        self.expect(TokenKind::Eq)?;
-        let init = self.parse_expr_list()?;
-        if init.trailing.is_some() {
-            return Err(self.error("expected `else` to complete the `if` expression"));
+    /// Parses a `let` or `var` declaration after its keyword. Without an
+    /// initializer the declaration is deferred: `let i32 x;`, or a flat
+    /// list `let i32 a, i32 b;`.
+    fn parse_var_decl(&mut self, mutability: Mutability, start: usize) -> ParseResult<Stmt> {
+        if mutability == Mutability::Not
+            && let Some(token) = self.peek().filter(|t| t.kind == TokenKind::Mut)
+        {
+            return Err(ParseError::new(
+                "Xenon has no `let mut`: declare a variable that can change with `var`",
+                token.span,
+            ));
         }
-        self.expect(TokenKind::Semicolon)?;
-        let init = Box::new(init.expr);
+        let mut pattern = self.parse_pattern_list()?;
+        set_mutability(&mut pattern, mutability);
+        let init = if self.eat(TokenKind::Semicolon) {
+            check_deferred_pattern(&pattern)?;
+            None
+        } else {
+            self.expect([TokenKind::Eq, TokenKind::Semicolon])?;
+            let init = self.parse_expr_list()?;
+            if init.trailing.is_some() {
+                return Err(self.error("expected `else` to complete the `if` expression"));
+            }
+            self.expect(TokenKind::Semicolon)?;
+            Some(Box::new(init.expr))
+        };
         let kind = match pattern {
             Pattern::Binding(mut binding) => {
-                binding.default = Some(init);
+                binding.default = init;
                 StmtKind::VarDecl(binding)
             }
             pattern => StmtKind::Destructure { pattern, init },
@@ -950,7 +998,7 @@ impl<'a> Parser<'a> {
         let mut types = ListTypes::new(&first);
         let mut items = vec![first];
         while self.eat(TokenKind::Comma) {
-            if self.at(TokenKind::Eq) {
+            if self.at(TokenKind::Eq) || self.at(TokenKind::Semicolon) {
                 return Err(ParseError::new(
                     "trailing comma: a one-element pattern needs parentheses, as in `(i32 x,)`",
                     self.prev_span(),
@@ -977,7 +1025,7 @@ impl<'a> Parser<'a> {
                 && self.tokens.get(self.position + 1).is_none_or(|next| {
                     matches!(
                         next.kind,
-                        TokenKind::Comma | TokenKind::Eq | TokenKind::RParen
+                        TokenKind::Comma | TokenKind::Eq | TokenKind::RParen | TokenKind::Semicolon
                     )
                 })
         });
@@ -1008,6 +1056,7 @@ impl<'a> Parser<'a> {
             name: Some(name.to_string()),
             ty: ty.clone(),
             default: None,
+            mutability: Mutability::Not,
             span: name_token.span,
         }))
     }
@@ -1042,6 +1091,7 @@ impl<'a> Parser<'a> {
                             name: Some(name_token.ident_value()?.to_string()),
                             ty,
                             default: None,
+                            mutability: Mutability::Not,
                             span: token.span.to(name_token.span),
                         }))
                     }
@@ -1109,6 +1159,7 @@ impl<'a> Parser<'a> {
                     name: Some(name),
                     ty,
                     default: None,
+                    mutability: Mutability::Not,
                     span: Span {
                         start,
                         end: name_token.span.end,
@@ -1119,6 +1170,7 @@ impl<'a> Parser<'a> {
                 name: None,
                 ty,
                 default: None,
+                mutability: Mutability::Not,
                 span: self.span_since(start),
             },
         })
@@ -1138,12 +1190,9 @@ impl<'a> Parser<'a> {
                 self.expect(TokenKind::Comma)?;
             }
             // A receiver was already taken where one is allowed.
-            let reference = usize::from(self.at(TokenKind::Ampersand));
-            if self
-                .tokens
-                .get(self.position + reference)
-                .is_some_and(|t| t.kind == TokenKind::SelfValue)
-            {
+            let is_self = self.at(TokenKind::SelfValue)
+                || (self.at(TokenKind::Ampersand) && self.self_after_ampersand());
+            if is_self {
                 return Err(self.error("`self` is only allowed as the first parameter of a method"));
             }
             params.push(self.parse_typed_binding()?);
@@ -1625,4 +1674,52 @@ fn invalid_tuple_index(span: Span) -> ParseError {
         "invalid tuple index: expected plain decimal digits without a leading zero",
         span,
     )
+}
+
+/// Gives every binding of a declaration's pattern the mutability of its
+/// keyword: `let` or `var`.
+fn set_mutability(pattern: &mut Pattern, mutability: Mutability) {
+    match pattern {
+        Pattern::Binding(binding) => binding.mutability = mutability,
+        Pattern::Tuple(items, _) => {
+            for item in items {
+                set_mutability(item, mutability);
+            }
+        }
+        Pattern::Wildcard(_) => {}
+    }
+}
+
+/// Rejects a deferred declaration that is not a list of names: without a
+/// value there is nothing for `_` to ignore or for a nested pattern to
+/// destructure.
+fn check_deferred_pattern(pattern: &Pattern) -> ParseResult<()> {
+    let items = match pattern {
+        Pattern::Binding(_) => return Ok(()),
+        Pattern::Tuple(items, _) => items,
+        Pattern::Wildcard(span) => {
+            return Err(ParseError::new(
+                "a declaration without a value needs a name, not `_`",
+                *span,
+            ));
+        }
+    };
+    for item in items {
+        match item {
+            Pattern::Binding(_) => {}
+            Pattern::Wildcard(span) => {
+                return Err(ParseError::new(
+                    "a declaration without a value needs a name, not `_`",
+                    *span,
+                ));
+            }
+            Pattern::Tuple(_, span) => {
+                return Err(ParseError::new(
+                    "a declaration without a value lists names: there is no value to destructure",
+                    *span,
+                ));
+            }
+        }
+    }
+    Ok(())
 }

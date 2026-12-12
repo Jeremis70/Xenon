@@ -4,7 +4,7 @@
 //! operators one to one and never re-derives their meaning. Operator
 //! *typing* rules live in [`crate::middle::mir::typing`].
 
-use crate::types::Type;
+use crate::types::{Mutability, Type};
 
 /// Binary operators.
 ///
@@ -148,11 +148,12 @@ pub enum IndirectionKind {
 }
 
 impl IndirectionKind {
-    /// The pointer type of this kind pointing at `pointee`.
-    pub fn pointer_to(self, pointee: Type) -> Type {
+    /// The pointer type of this kind pointing at `pointee`, which can be
+    /// written through when `mutability` is [`Mutability::Mut`].
+    pub fn pointer_to(self, pointee: Type, mutability: Mutability) -> Type {
         match self {
-            IndirectionKind::Pointer => Type::Pointer(Box::new(pointee)),
-            IndirectionKind::Reference => Type::Reference(Box::new(pointee)),
+            IndirectionKind::Pointer => Type::Pointer(Box::new(pointee), mutability),
+            IndirectionKind::Reference => Type::Reference(Box::new(pointee), mutability),
         }
     }
 }

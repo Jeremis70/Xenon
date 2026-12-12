@@ -17,7 +17,7 @@ use xenonc::middle::mir::{
 use xenonc::middle::target::TargetSpec;
 use xenonc::middle::typecheck::check_program;
 use xenonc::source::Span;
-use xenonc::types::Type;
+use xenonc::types::{Mutability, Type};
 use xenonc::{frontend::lexer::lex, frontend::parser::Parser};
 
 const TARGET: TargetSpec = TargetSpec::new(64);
@@ -300,13 +300,16 @@ fn liveness_tracks_places_and_address_takes() {
     });
     let mut builder = BodyBuilder::new(def_id, Span::ZERO, Type::Int(32), []);
     let local = builder.new_local(LocalDecl::named(Type::Int(32), "x", SI));
-    let pointer = builder.new_temp(Type::Pointer(Box::new(Type::Int(32))), Span::ZERO);
+    let pointer = builder.new_temp(
+        Type::Pointer(Box::new(Type::Int(32)), Mutability::Not),
+        Span::ZERO,
+    );
     builder.storage_live(BasicBlock::new(0), SI, local);
     builder.push_assign(
         BasicBlock::new(0),
         SI,
         pointer.into(),
-        Rvalue::AddressOf(IndirectionKind::Pointer, local.into()),
+        Rvalue::AddressOf(IndirectionKind::Pointer, Mutability::Not, local.into()),
     );
     builder.push_assign(
         BasicBlock::new(0),

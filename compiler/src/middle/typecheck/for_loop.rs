@@ -14,7 +14,7 @@ use crate::middle::thir::{
     BindingKind, Block, ConditionPlacement, Expr, ExprKind, Literal, LoopCondition, Stmt, StmtKind,
 };
 use crate::source::Span;
-use crate::types::{MAX_INT_WIDTH, Type};
+use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 
 use super::expr::needs_context;
 use super::operator::{binary, widen};
@@ -134,7 +134,7 @@ impl FnCtxt<'_, '_> {
             // reference, without copying the array.
             _ if array.is_place() => {
                 let reference = Expr {
-                    ty: Type::Reference(Box::new(array.ty.clone())),
+                    ty: Type::Reference(Box::new(array.ty.clone()), Mutability::Not),
                     span: value.span,
                     kind: ExprKind::AddressOf {
                         kind: IndirectionKind::Reference,

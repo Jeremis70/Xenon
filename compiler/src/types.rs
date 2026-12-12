@@ -38,10 +38,12 @@ pub enum Type {
 
     Bool,
 
-    /// Opaque pointer `*T`: reads and writes require an explicit dereference.
-    Pointer(Box<Type>),
-    /// Transparent reference `&T`: the source language auto-dereferences it.
-    Reference(Box<Type>),
+    /// Opaque pointer `*T` or `*mut T`: reads and writes require an
+    /// explicit dereference, and only a `*mut T` can be written through.
+    Pointer(Box<Type>, Mutability),
+    /// Transparent reference `&T` or `&mut T`: the source language
+    /// auto-dereferences it, and only a `&mut T` can be written through.
+    Reference(Box<Type>, Mutability),
 
     /// Anonymous positional product `(T1, T2, ..)`. The empty tuple `()` is
     /// the unit type, the return type of functions that return nothing.
@@ -52,6 +54,31 @@ pub enum Type {
     /// A user-defined `struct`. Its fields live in the program's
     /// [`StructTable`].
     Struct(StructTy),
+}
+
+/// Whether something can be changed: a variable (`let` or `var`), or what a
+/// pointer or reference leads to (`*T` or `*mut T`, `&T` or `&mut T`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum Mutability {
+    /// Read-only: `let`, `*T`, `&T`.
+    Not,
+    /// Writable: `var`, `*mut T`, `&mut T`.
+    Mut,
+}
+
+impl Mutability {
+    /// Whether this is [`Mutability::Mut`].
+    pub fn is_mut(self) -> bool {
+        self == Mutability::Mut
+    }
+
+    /// The `mut ` written after `&` or `*`, or nothing.
+    pub fn prefix_str(self) -> &'static str {
+        match self {
+            Mutability::Not => "",
+            Mutability::Mut => "mut ",
+        }
+    }
 }
 
 newtype_index! {
@@ -189,14 +216,36 @@ impl Type {
     /// Returns the pointee type for `*T` and `&T`, `None` otherwise.
     pub fn pointee(&self) -> Option<&Type> {
         match self {
-            Type::Pointer(inner) | Type::Reference(inner) => Some(inner),
+            Type::Pointer(inner, _) | Type::Reference(inner, _) => Some(inner),
+            _ => None,
+        }
+    }
+
+    /// Whether a pointer or reference can be written through; `None` for
+    /// any other type.
+    pub fn indirect_mutability(&self) -> Option<Mutability> {
+        match self {
+            Type::Pointer(_, mutability) | Type::Reference(_, mutability) => Some(*mutability),
             _ => None,
         }
     }
 
     /// Returns `true` for pointer and reference types.
     pub fn is_indirect(&self) -> bool {
-        matches!(self, Type::Pointer(_) | Type::Reference(_))
+        matches!(self, Type::Pointer(..) | Type::Reference(..))
+    }
+
+    /// The type a value of this type converts to implicitly where `target`
+    /// is expected: `&mut T` to `&T` and `*mut T` to `*T`, at the outer
+    /// level only. Returns whether the conversion applies.
+    pub fn coerces_to(&self, target: &Type) -> bool {
+        match (self, target) {
+            (Type::Reference(inner, Mutability::Mut), Type::Reference(other, Mutability::Not))
+            | (Type::Pointer(inner, Mutability::Mut), Type::Pointer(other, Mutability::Not)) => {
+                inner == other
+            }
+            _ => false,
+        }
     }
 
     /// Returns `true` for every integer type, including `usize`/`isize`.
@@ -253,7 +302,7 @@ impl Type {
     /// struct never contains one: its fields cannot have reference types.
     pub fn contains_reference(&self) -> bool {
         match self {
-            Type::Reference(_) => true,
+            Type::Reference(..) => true,
             Type::Array(elem, _) => elem.contains_reference(),
             Type::Tuple(elems) => elems.iter().any(Type::contains_reference),
             _ => false,
@@ -420,8 +469,10 @@ impl std::fmt::Display for Type {
             Type::Float64 => write!(f, "f64"),
             Type::Float128 => write!(f, "f128"),
             Type::Bool => write!(f, "bool"),
-            Type::Pointer(inner) => write!(f, "*{inner}"),
-            Type::Reference(inner) => write!(f, "&{inner}"),
+            Type::Pointer(inner, mutability) => write!(f, "*{}{inner}", mutability.prefix_str()),
+            Type::Reference(inner, mutability) => {
+                write!(f, "&{}{inner}", mutability.prefix_str())
+            }
             Type::Array(elem, len) => write!(f, "[{len}]{elem}"),
             Type::Tuple(elems) => {
                 f.write_str("(")?;

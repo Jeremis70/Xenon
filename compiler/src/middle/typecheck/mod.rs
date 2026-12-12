@@ -294,7 +294,7 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
         let mut param_tys = signature.params.iter();
         let mut params = Vec::with_capacity(signature.params.len());
         if let Some(receiver) = function.receiver {
-            let (ast::Receiver::Value(span) | ast::Receiver::Reference(span)) = receiver;
+            let (ast::Receiver::Value(span) | ast::Receiver::Reference(_, span)) = receiver;
             let ty = param_tys.next().expect("a method has a receiver type");
             let name = Some(SELF_NAME.to_owned());
             params.push(self.declare_named(name, ty.clone(), BindingKind::Param, span));
@@ -306,7 +306,7 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
         for (result, ty) in results.filter(|(r, _)| r.name.is_some()) {
             // A reference can only be bound at its declaration, and a named
             // result has none: it could never refer to anything.
-            if matches!(ty, Type::Reference(_)) {
+            if matches!(ty, Type::Reference(..)) {
                 return Err(SemanticError::ReferenceNamedReturn {
                     ty: ty.clone(),
                     span: result.span,

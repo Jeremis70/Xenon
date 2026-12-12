@@ -7,7 +7,7 @@ use xenonc::middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, NonU
 use xenonc::middle::mir::*;
 use xenonc::middle::target::TargetSpec;
 use xenonc::source::Span;
-use xenonc::types::Type;
+use xenonc::types::{Mutability, Type};
 
 const SI: SourceInfo = SourceInfo::outermost(Span::ZERO);
 
@@ -328,7 +328,7 @@ fn first_def(program: &MirProgram) -> DefId {
 #[test]
 fn deref_reads_the_base_pointer() -> Result<(), Box<dyn std::error::Error>> {
     let mut program = MirProgram::new();
-    let ptr_ty = Type::Pointer(Box::new(Type::Int(32)));
+    let ptr_ty = Type::Pointer(Box::new(Type::Int(32)), Mutability::Not);
     let def_id = program.declare(FnDecl {
         name: "store".to_owned(),
         sig: FnSig {

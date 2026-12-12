@@ -55,8 +55,17 @@ impl FnCtxt<'_, '_> {
                 let binding = self.declare(binding, ty, BindingKind::Local);
                 StmtKind::Let { binding, init }
             }
-            AstStmt::Destructure { pattern, init } => {
+            AstStmt::Destructure {
+                pattern,
+                init: Some(init),
+            } => {
                 return self.check_destructure(pattern, init, span, out);
+            }
+            AstStmt::Destructure {
+                pattern,
+                init: None,
+            } => {
+                return self.check_deferred_list(pattern, span, out);
             }
             AstStmt::Expr(expr) => StmtKind::Expr(self.check_expr(expr, None)?),
             AstStmt::Assign { target, value } if matches!(&target.kind, Ast::Index { indices, .. } if indices.len() > 1) =>
