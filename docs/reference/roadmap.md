@@ -24,6 +24,23 @@ This page tracks long-term goals currently listed in project notes.
   modules; the two reserved struct names are dropped with it. FFI then
   needs a way to opt a function out of mangling.
 
+## Borrow check, later
+
+- **Per-field loans for views.** The loans a local's value carries are
+  tracked for the local as a whole: a view with `a = @x` and `b = @y` keeps
+  both `x` and `y` borrowed while any part of it is used. Tracking them per
+  field (and per field of the memory a reference points into) would accept
+  more correct programs.
+- **Two-phase borrows for every `@` call argument.** Only the `&mut` a
+  method call takes of its receiver is two-phase today, so
+  `add(@list, list.length)` is an error while `list.push(list.length)` is
+  fine. Making every `@place` passed to a `&mut` parameter two-phase would
+  treat both the same.
+- **Spans for closing braces.** The AST keeps no span for a block's braces,
+  so an error about the end of a block cannot point at its `}`: the borrow
+  check labels the block's statements instead. Blocks should record where
+  they open and close.
+
 ## Status
 
 No milestone dates are documented yet.
