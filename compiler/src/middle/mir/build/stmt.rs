@@ -3,7 +3,9 @@
 use crate::middle::thir::{Block, Expr, Stmt, StmtKind};
 
 use super::super::{BasicBlock, Operand, Place, Rvalue};
+use super::control_flow::LoopParts;
 use super::expr::has_side_effects;
+use super::scope::LoopJump;
 use super::{Builder, Flow, LowerResult};
 
 impl Builder<'_> {
@@ -57,8 +59,27 @@ impl Builder<'_> {
                 then_block,
                 else_block,
             } => self.lower_if_stmt(block, condition, then_block, else_block.as_ref(), stmt.span),
-            StmtKind::Break(value) => self.lower_break(block, value.as_ref(), stmt.span),
-            StmtKind::Continue => self.lower_continue(block, stmt.span),
+            StmtKind::Loop {
+                label,
+                condition,
+                increment,
+                body,
+            } => self.lower_loop(
+                block,
+                LoopParts {
+                    label: label.as_deref(),
+                    condition: condition.as_deref(),
+                    increment: increment.as_ref(),
+                    body,
+                },
+                stmt.span,
+            ),
+            StmtKind::Break(label) => {
+                self.lower_loop_jump(block, LoopJump::Break, label.as_deref(), stmt.span)
+            }
+            StmtKind::Continue(label) => {
+                self.lower_loop_jump(block, LoopJump::Continue, label.as_deref(), stmt.span)
+            }
         }
     }
 

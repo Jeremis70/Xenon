@@ -125,20 +125,6 @@ impl FnCtxt<'_, '_> {
                 let (then_expr, else_expr) = self.check_pair(then_branch, else_branch, expected)?;
                 if_else(condition, then_expr, else_expr, span)
             }
-            Ast::Loop { body } => {
-                self.check_loop(None, body, Expectation::from_type(expected), span)
-            }
-            Ast::CondLoop {
-                post,
-                inverted,
-                condition,
-                body,
-            } => self.check_loop(
-                Some((condition, *post, *inverted)),
-                body,
-                Expectation::from_type(expected),
-                span,
-            ),
         }
     }
 
@@ -147,8 +133,8 @@ impl FnCtxt<'_, '_> {
     ///
     /// A fully known expectation is the plain [`Self::check_expr`]. A
     /// partial one reaches the elements of tuple literals through
-    /// conditional expressions and loop `break` values; anything else is
-    /// checked without expectation.
+    /// conditional expressions; anything else is checked without
+    /// expectation.
     pub(super) fn check_expr_expecting(
         &mut self,
         expr: &ast::Expr,
@@ -197,18 +183,6 @@ impl FnCtxt<'_, '_> {
                     };
                 if_else(condition, then_expr, else_expr, span)
             }
-            Ast::Loop { body } => self.check_loop(None, body, expected.clone(), span),
-            Ast::CondLoop {
-                post,
-                inverted,
-                condition,
-                body,
-            } => self.check_loop(
-                Some((condition, *post, *inverted)),
-                body,
-                expected.clone(),
-                span,
-            ),
             _ => self.check_expr(expr, None),
         }
     }

@@ -10,7 +10,6 @@ use crate::types::Type;
 use super::super::{
     AggregateKind, AssertKind, BasicBlock, Constant, Local, Operand, Place, Rvalue, TerminatorKind,
 };
-use super::control_flow::LoopParts;
 use super::{Builder, Flow, LowerErrorKind, LowerResult};
 
 impl Builder<'_> {
@@ -199,7 +198,7 @@ impl Builder<'_> {
                 let (block, place) = unpack!(self.as_place(block, place));
                 (block, Rvalue::AddressOf(*kind, mutability, place))
             }
-            ExprKind::Call { .. } | ExprKind::If { .. } | ExprKind::Loop { .. } => {
+            ExprKind::Call { .. } | ExprKind::If { .. } => {
                 let (block, temp) = unpack!(self.as_temp(block, expr));
                 (block, Rvalue::Use(Operand::Copy(temp.into())))
             }
@@ -501,21 +500,6 @@ impl Builder<'_> {
                 else_expr,
                 expr.span,
             ),
-            ExprKind::Loop {
-                condition,
-                increment,
-                body,
-            } => self.lower_loop(
-                block,
-                destination,
-                &expr.ty,
-                LoopParts {
-                    condition: condition.as_deref(),
-                    increment: increment.as_ref(),
-                    body,
-                },
-                expr.span,
-            ),
             _ => {
                 let (block, rvalue) = unpack!(self.as_rvalue(block, expr));
                 let source_info = self.source_info(expr.span);
@@ -528,7 +512,7 @@ impl Builder<'_> {
 }
 
 /// Returns `true` if evaluating `expr` may change the value of a place:
-/// it contains a call or a loop (whose body may assign).
+/// it contains a call.
 pub(super) fn has_side_effects(expr: &Expr) -> bool {
     struct Finder {
         found: bool,
@@ -536,7 +520,7 @@ pub(super) fn has_side_effects(expr: &Expr) -> bool {
 
     impl<'thir> Visitor<'thir> for Finder {
         fn visit_expr(&mut self, expr: &'thir Expr) {
-            if matches!(expr.kind, ExprKind::Call { .. } | ExprKind::Loop { .. }) {
+            if matches!(expr.kind, ExprKind::Call { .. }) {
                 self.found = true;
             } else if !self.found {
                 walk_expr(self, expr);

@@ -538,7 +538,6 @@ fn zero_sized_struct_trees_compile_without_being_expanded() {
         "{}\
          fn same(S60 a, S60 b) -> bool {{ return a == b; }}\n\
          fn different(S60 a, S60 b) -> bool {{ return a != b; }}\n\
-         fn zero(S60 value, bool c) {{ while c {{ break value; }} }}\n\
          fn copy(S60 value) -> S60 {{ let S60 other = value; return other; }}\n",
         doubling_empty_structs(60)
     );
@@ -549,8 +548,6 @@ fn zero_sized_struct_trees_compile_without_being_expanded() {
     assert!(!ir.contains("%S60"), "{ir}");
     // Two values without data are equal, whatever their fields.
     assert!(ir.contains("store i1 true, ptr %_0"), "{ir}");
-    // The zero value is one constant, not one per field.
-    assert!(ir.contains("store {} zeroinitializer"), "{ir}");
 }
 
 /// The optimized LLVM IR of `source` (without an entry point), compiled as

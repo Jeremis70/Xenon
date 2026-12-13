@@ -66,9 +66,9 @@ fn array_comparison_loops_preserve_values_and_evaluation_order() {
             if a == right(@a, @log) { return 3; }
             if log != 122 { return 4; }
             if id(@a)[0] != 3 { return 5; }
-            let [2]u8 zero = loop { break; };
+            var [2]u8 zero = [0, 0];
             if zero != [0, 0] { return 6; }
-            let Cell cell = loop { break; };
+            var Cell cell = Cell(values = zero, flag = false);
             if cell != Cell(values = [0, 0], flag = false) { return 7; }
             let u8 x = 0;
             if [x, 0] != [0, 0] { return 8; }
@@ -1729,6 +1729,29 @@ fn reference_named_results_run() {
         ),
         42
     );
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn labeled_loops_run() {
+    // Counts the pairs (i, j) with j < i, skipping the rest of a row at
+    // j == 3 and leaving both loops at i == 6: 0+1+2+3+3+3 = 12, then the
+    // inner `for` and `repeat` add 30.
+    let body = "var u8 n = 0; \
+        rows: for u8 i in 0 until 10 { \
+            var u8 j = 0; \
+            while true { \
+                continue rows if j == i or j == 3; \
+                break rows if i == 6; \
+                n++; j++; \
+            } \
+        } \
+        outer: repeat 5 { cells: for u8 k in 0 until 9 { n++; continue outer if k == 5; } } \
+        return n;";
+    for args in [vec![], vec!["-O", "3"]] {
+        let source = format!("#[entry] fn main()->u8 {{ {body} }}");
+        assert_eq!(run_status_with(&source, &args).code(), Some(42));
+    }
 }
 
 #[cfg(feature = "llvm-backend")]

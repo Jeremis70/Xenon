@@ -197,18 +197,55 @@ pub enum StmtKind {
         then_branch: Vec<Stmt>,
         else_branch: Option<Vec<Stmt>>,
     },
-    Break(Option<Box<Expr>>),
-    Continue,
+    /// `break;` or `break label;`: leaves the innermost loop, or the
+    /// enclosing loop with that label.
+    Break(Option<Label>),
+    /// `continue;` or `continue label;`: starts the next iteration of the
+    /// innermost loop, or of the enclosing loop with that label.
+    Continue(Option<Label>),
+    /// `loop { .. }`, or a conditional loop: `while c { .. }`,
+    /// `until c { .. }`, `do { .. } while c` or `do { .. } until c`.
+    /// Loops are statements: they produce no value.
+    Loop {
+        label: Option<Label>,
+        condition: Option<LoopCondition>,
+        body: Vec<Stmt>,
+    },
     /// `for <header> { .. }`: runs the body once per element.
     For {
+        label: Option<Label>,
         header: ForHeader,
         body: Vec<Stmt>,
     },
     /// `repeat <count> { .. }`: runs the body `count` times.
     Repeat {
+        label: Option<Label>,
         count: Box<Expr>,
         body: Vec<Stmt>,
     },
+}
+
+/// The name of a loop, written before it: `outer: while c { .. }`.
+#[derive(Debug, Clone)]
+pub struct Label {
+    pub name: String,
+    pub span: Span,
+}
+
+impl PartialEq for Label {
+    fn eq(&self, other: &Self) -> bool {
+        self.name == other.name
+    }
+}
+
+/// The condition of a `while`/`until` loop or of its `do` form.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LoopCondition {
+    /// `true` for `do { .. } while c`: the body runs before the test.
+    pub post: bool,
+    /// `true` for `until`: the loop goes on while the condition is false.
+    pub inverted: bool,
+    pub condition: Box<Expr>,
 }
 
 /// What a `for` loop walks and the names it introduces:
@@ -394,15 +431,6 @@ pub enum ExprKind {
         condition: Box<Expr>,
         then_branch: Box<Expr>,
         else_branch: Box<Expr>,
-    },
-    Loop {
-        body: Vec<Stmt>,
-    },
-    CondLoop {
-        post: bool,
-        inverted: bool,
-        condition: Box<Expr>,
-        body: Vec<Stmt>,
     },
 }
 

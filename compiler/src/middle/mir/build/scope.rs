@@ -13,7 +13,7 @@
 use crate::middle::ids::BindingId;
 use crate::source::Span;
 
-use super::super::{BasicBlock, Local, OUTERMOST_SOURCE_SCOPE, Place, SourceInfo, SourceScope};
+use super::super::{BasicBlock, Local, OUTERMOST_SOURCE_SCOPE, SourceInfo, SourceScope};
 use super::{Builder, Flow, LowerErrorKind, local_decl};
 
 /// The scope stacks of a function being lowered.
@@ -49,8 +49,8 @@ struct LexicalScope {
 /// An enclosing loop.
 #[derive(Debug)]
 pub(super) struct LoopScope {
-    /// Where `break value` stores the loop's value.
-    pub(super) destination: Place,
+    /// The loop's label, if it has one.
+    label: Option<String>,
     /// Where `continue` jumps, once created.
     pub(super) continue_block: Option<BasicBlock>,
     /// Where `break` jumps, once created.
@@ -137,16 +137,16 @@ impl Builder<'_> {
         Ok(local)
     }
 
-    /// Enters a loop whose `break value` writes into `destination`.
+    /// Enters a loop labeled `label`.
     pub(super) fn push_loop(
         &mut self,
-        destination: Place,
+        label: Option<&str>,
         continue_block: Option<BasicBlock>,
         break_block: Option<BasicBlock>,
     ) {
         let depth = self.scope_depth();
         self.scopes.loops.push(LoopScope {
-            destination,
+            label: label.map(str::to_owned),
             continue_block,
             break_block,
             depth,
@@ -169,16 +169,25 @@ impl Builder<'_> {
             .ok_or(LowerErrorKind::BreakOutsideLoop)
     }
 
-    /// The scope depth of the innermost loop and the block `jump` goes to,
-    /// created on first use.
+    /// The scope depth of the loop labeled `label`, or of the innermost
+    /// loop, and the block `jump` goes to, created on first use.
     pub(super) fn loop_target(
         &mut self,
         jump: LoopJump,
+        label: Option<&str>,
     ) -> Result<(usize, BasicBlock), LowerErrorKind> {
-        let frame = self.scopes.loops.last_mut().ok_or(match jump {
-            LoopJump::Break => LowerErrorKind::BreakOutsideLoop,
-            LoopJump::Continue => LowerErrorKind::ContinueOutsideLoop,
-        })?;
+        let loops = &mut self.scopes.loops;
+        let frame = match label {
+            Some(label) => loops
+                .iter_mut()
+                .rev()
+                .find(|frame| frame.label.as_deref() == Some(label))
+                .ok_or_else(|| LowerErrorKind::UnknownLabel(label.to_owned()))?,
+            None => loops.last_mut().ok_or(match jump {
+                LoopJump::Break => LowerErrorKind::BreakOutsideLoop,
+                LoopJump::Continue => LowerErrorKind::ContinueOutsideLoop,
+            })?,
+        };
         let target = match jump {
             LoopJump::Break => &mut frame.break_block,
             LoopJump::Continue => &mut frame.continue_block,

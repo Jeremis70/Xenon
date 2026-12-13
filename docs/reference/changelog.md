@@ -23,6 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - `while` clauses on `for`: `while condition` ends the loop at the first
   element it rejects. Clauses are evaluated left to right.
 - `repeat count { }` runs a body a number of times.
+- Loop labels: `outer: while c { .. }`, then `break outer;` or
+  `continue outer;` from anywhere inside it. Any loop can be labeled. A label
+  cannot reuse the label of a loop around it.
 - `in`, `to`, `by`, `with`, `where` and `repeat` are now keywords.
 - Tuples: tuple types `(T1, T2)`, the unit type `()`, one-element tuples
   `(T,)`, tuple expressions, element access `t.0` (assignable on places),
@@ -84,7 +87,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   reference variable is the address of the variable, a `&&T`.
 - `*r` on a reference is an error: references dereference automatically.
 - Tuples, arrays and structs with a reference anywhere in them cannot be
-  compared or be the value of a loop.
+  compared.
+- Loops are statements and produce no value. `break value;` and a loop
+  used as a value are errors: "loops don't produce values; assign a
+  variable or return from a helper function". The zero result of a loop
+  that ended without a `break` value is gone with them.
 - `struct`, `impl`, and `self` are keywords.
 - Any name that is not a built-in type is a type name: an unknown type is
   now reported by the type checker as "unknown type `foo`". `let x = 5;`

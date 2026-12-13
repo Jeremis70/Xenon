@@ -141,14 +141,31 @@ impl Printer<'_> {
                 }
                 return writeln!(self.out);
             }
-            StmtKind::Break(value) => {
+            StmtKind::Loop {
+                label,
+                condition,
+                increment,
+                body,
+            } => {
+                self.loop_stmt(label.as_deref(), condition.as_deref(), body)?;
+                if let Some(increment) = increment {
+                    self.out.write_str(" step ")?;
+                    self.block(increment)?;
+                }
+                return writeln!(self.out);
+            }
+            StmtKind::Break(label) => {
                 self.out.write_str("break")?;
-                if let Some(value) = value {
-                    self.out.write_str(" ")?;
-                    self.expr(value)?;
+                if let Some(label) = label {
+                    write!(self.out, " {label}")?;
                 }
             }
-            StmtKind::Continue => self.out.write_str("continue")?,
+            StmtKind::Continue(label) => {
+                self.out.write_str("continue")?;
+                if let Some(label) = label {
+                    write!(self.out, " {label}")?;
+                }
+            }
         }
         writeln!(self.out, ";")
     }
@@ -274,30 +291,18 @@ impl Printer<'_> {
                 self.expr(else_expr)?;
                 self.out.write_str(" })")
             }
-            ExprKind::Loop {
-                condition,
-                increment,
-                body,
-            } => {
-                self.loop_expr(expr, condition.as_deref(), body)?;
-                match increment {
-                    Some(increment) => {
-                        self.out.write_str(" step ")?;
-                        self.block(increment)
-                    }
-                    None => Ok(()),
-                }
-            }
         }
     }
 
-    fn loop_expr(
+    fn loop_stmt(
         &mut self,
-        expr: &Expr,
+        label: Option<&str>,
         condition: Option<&LoopCondition>,
         body: &Block,
     ) -> fmt::Result {
-        write!(self.out, "(loop: {}) ", expr.ty)?;
+        if let Some(label) = label {
+            write!(self.out, "{label}: ")?;
+        }
         match condition {
             Some(condition) if condition.placement == ConditionPlacement::Before => {
                 self.out.write_str(keyword(condition))?;

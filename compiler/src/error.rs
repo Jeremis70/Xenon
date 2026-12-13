@@ -111,22 +111,16 @@ pub enum SemanticError {
         found: String,
         span: Span,
     },
-    #[error("break value type mismatch: expected `{expected}`, found `{found}`")]
-    BreakTypeMismatch {
-        expected: String,
-        found: String,
-        span: Span,
-    },
-    #[error("conflicting break value types in loop: `{earlier}` vs `{found}`")]
-    BreakTypeConflict {
-        earlier: String,
-        found: String,
-        span: Span,
-    },
     #[error("`break` outside of a loop")]
     BreakOutsideLoop { span: Span },
     #[error("`continue` outside of a loop")]
     ContinueOutsideLoop { span: Span },
+    #[error("loops don't produce values; assign a variable or return from a helper function")]
+    LoopValue { span: Span },
+    #[error("no enclosing loop is labeled `{name}`")]
+    UnknownLabel { name: String, span: Span },
+    #[error("an enclosing loop is already labeled `{name}`; give this loop another label")]
+    DuplicateLabel { name: String, span: Span },
     #[error("`repeat` count must be an integer, found `{ty}`")]
     NonIntegerRepeatCount { ty: Type, span: Span },
     #[error("`repeat` count cannot be negative")]
@@ -185,8 +179,6 @@ pub enum SemanticError {
         ty: Type,
         span: Span,
     },
-    #[error("loop cannot have reference type `{ty}`")]
-    ReferenceLoop { ty: Type, span: Span },
     #[error("unknown type `{name}`")]
     UnknownType { name: String, span: Span },
     #[error("struct `{name}` is defined more than once")]
@@ -446,10 +438,11 @@ impl SemanticError {
             | SemanticError::UndefinedFunction { span, .. }
             | SemanticError::ArgumentCountMismatch { span, .. }
             | SemanticError::ArgumentTypeMismatch { span, .. }
-            | SemanticError::BreakTypeMismatch { span, .. }
-            | SemanticError::BreakTypeConflict { span, .. }
             | SemanticError::BreakOutsideLoop { span }
             | SemanticError::ContinueOutsideLoop { span }
+            | SemanticError::LoopValue { span }
+            | SemanticError::UnknownLabel { span, .. }
+            | SemanticError::DuplicateLabel { span, .. }
             | SemanticError::NonIntegerRepeatCount { span, .. }
             | SemanticError::NegativeRepeatCount { span }
             | SemanticError::RangeTypeUnknown { span }
@@ -470,7 +463,6 @@ impl SemanticError {
             | SemanticError::AddressOfWithoutType { span }
             | SemanticError::NotWritable { span, .. }
             | SemanticError::LiteralOutOfRange { span, .. }
-            | SemanticError::ReferenceLoop { span, .. }
             | SemanticError::UnknownType { span, .. }
             | SemanticError::DuplicateStruct { span, .. }
             | SemanticError::NameConflict { span, .. }

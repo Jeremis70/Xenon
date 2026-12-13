@@ -111,8 +111,8 @@ AST ──typecheck::check_program──▶ THIR ──mir::build_mir──▶ M
   construction expands.
 - **Partial expectations.** A `_` in a pattern or assignment target leaves
   its element unconstrained without dropping the expected types of the
-  others (`Expectation::Tuple`), through tuple literals, conditional
-  expressions, and loop `break` values.
+  others (`Expectation::Tuple`), through tuple literals and conditional
+  expressions.
 - **Destructuring and parallel assignment are desugared** into ordinary
   statements over unnamed temporaries (bindings with no name):
   - `let i32 a, i32 b = e1, e2;` matches a tuple literal element by element
@@ -134,9 +134,11 @@ AST ──typecheck::check_program──▶ THIR ──mir::build_mir──▶ M
   context-dependent address expression uses the other side's type when that
   side is not context-dependent; this works in either order. When both sides
   are context-dependent, they use the enclosing expected type instead.
-- **Loops.** The first `break` fixes a loop's type. A loop with no `break`
-  takes the type its context expects, or `i64` if there is none. Every
-  `break` in the same loop must agree. Reference-valued loops are rejected.
+- **Loops.** A loop is a statement (`StmtKind::Loop`) and produces no
+  value. Its label, if any, is kept as a name, and `break`/`continue` carry
+  the label they target. The type checker makes sure that label belongs to
+  an enclosing loop, and that no loop reuses the label of a loop around
+  it, so a name always picks a single loop.
 - **`for` and `repeat`.** Neither has a THIR node. Both become hidden
   temporaries followed by a `Loop` with a condition tested before the body
   and an `increment` block. The increment runs after each iteration and on
