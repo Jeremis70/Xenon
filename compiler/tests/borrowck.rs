@@ -225,6 +225,23 @@ fn a_mut_reference_may_be_passed_again_after_the_call() {
 }
 
 #[test]
+fn a_shared_reference_read_through_a_reference_keeps_only_its_own_loans() {
+    // Copying a `&T` out through the loop's reference to `t` yields the
+    // reference stored in `t`, which points into the caller's memory.
+    accepts("fn f(([1]&i32,) t) -> &i32 { for &i32 x in t.0 { return x; } return t.0[0]; }");
+    accepts("fn f([1]&i32 t) -> &i32 { let &[1]&i32 r = @t; return r[0]; }");
+    // A `&mut` read the same way is a reborrow through that reference, so
+    // it keeps the loan of `t`, which ends with the function.
+    rejects(
+        "fn f(([1]&mut i32,) t) -> &mut i32 { for &mut i32 x in t.0 { return x; } \
+         return t.0[0]; }",
+        "cannot return a reference to parameter `t`: it is passed by value and ends with the \
+         function; take the parameter by reference",
+        &["`t.0` is borrowed here", "and returned here"],
+    );
+}
+
+#[test]
 fn copying_a_shared_reference_copies_its_loan() {
     accepts("fn f(&i32 r) -> i32 { let &i32 s = r; let &i32 t = r; return s + t + r; }");
 }
