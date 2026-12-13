@@ -125,7 +125,7 @@ fn blocks(file: &Path) -> Result<Vec<Block>, String> {
         };
         let mut body = Vec::new();
         i += 1;
-        while i < lines.len() && lines[i].trim() != "```" {
+        while i < lines.len() && !closes_fence(lines[i]) {
             let raw = lines[i];
             let raw = raw
                 .get(indent..)
@@ -146,6 +146,12 @@ fn blocks(file: &Path) -> Result<Vec<Block>, String> {
         i += 1;
     }
     Ok(blocks)
+}
+
+/// Whether `line` closes a fence: three or more backticks and nothing else.
+fn closes_fence(line: &str) -> bool {
+    let line = line.trim();
+    line.len() >= 3 && line.chars().all(|c| c == '`')
 }
 
 fn parse_line(raw: &str, doc_line: usize) -> Line {
@@ -203,7 +209,10 @@ fn program(lines: &[&Line]) -> Program {
     let mut in_item = false;
     for line in lines {
         let code = &line.code;
-        let starts_item = depth == 0 && ITEM_STARTS.iter().any(|start| code.starts_with(start));
+        let starts_item = depth == 0
+            && ITEM_STARTS
+                .iter()
+                .any(|start| code.trim_start().starts_with(start));
         if starts_item {
             in_item = true;
         }
@@ -224,7 +233,13 @@ fn program(lines: &[&Line]) -> Program {
             depth += brace_delta(code);
         }
     }
-    let has_entry = items.iter().any(|(code, _)| code.trim() == "#[entry]");
+    let has_entry = items.iter().any(|(code, _)| {
+        code.split("//")
+            .next()
+            .unwrap_or("")
+            .trim()
+            .starts_with("#[entry]")
+    });
     let mut all = items;
     if !stmts.is_empty() {
         all.push(("#[entry]".to_owned(), None));
@@ -420,4 +435,30 @@ fn doc_examples_check() {
         problems.len(),
         problems.join("\n")
     );
+}
+
+/// The harness reads blocks the way Markdown does and keeps their items at
+/// the top level, whatever their layout.
+#[test]
+fn doc_harness_handles_layout_variants() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let doc = dir.path().join("layout.md");
+    let text = "\
+```xe
+#[entry] fn main() {}  // an entry on one line
+````
+
+```xe
+    fn helper() -> u8 { return 1; }
+let u8 x = helper();
+```
+";
+    fs::write(&doc, text).expect("doc is writable");
+    let blocks = blocks(&doc).expect("a longer closing fence closes the block");
+    assert_eq!(blocks.len(), 2);
+    let mut problems = Vec::new();
+    for block in &blocks {
+        check_block(block, dir.path(), &mut problems);
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
 }

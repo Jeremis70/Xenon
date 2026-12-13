@@ -892,6 +892,17 @@ fn references_into_parameters_may_be_returned() {
         // Named results holding references into parameters.
         "fn pick(bool c, &i32 a, &i32 b) -> &i32 r { r = a; if c { r = b; } return; }",
         "fn wrap(&i32 a) -> V v, i32 n { v = V(r = a); n = 1; return; }",
+        // A call may store references that come from parameters.
+        "fn set(&mut C c, &i32 r) { c.cur = r; }\n\
+         fn f(&mut C c, &i32 p) { set(c, p); }",
+        // A value without references carries none of its base's.
+        "fn pick(i32 n, &i32 p) -> &i32 { return p; }\n\
+         fn f(&i32 p) -> &i32 { let i32 x = 1; let &i32 r = @x; return pick(r, p); }",
+        "struct S { &i32 r; i32 n; }\n\
+         fn f(&i32 p) -> S { let i32 x = 1; let S s = S(r = @x, n = 2); return S(r = p, n = s.n); }",
+        // What a view parameter holds is read through the loop's reference
+        // to it, not taken from where that reference points.
+        "fn f(([1]&i32,) t) -> &i32 { for &i32 x in t.0 { return x; } return t.0[0]; }",
     ] {
         checked(&format!("{VIEWS}{src}"));
     }
@@ -922,6 +933,16 @@ fn references_to_function_storage_may_not_be_returned() {
             local,
         ),
         ("fn f() -> [1]&i32 { let i32 x = 1; return [@x]; }", local),
+        (
+            "fn f(&i32 r) -> [2]&i32 { var [2]&i32 a = [r, r]; let i32 x = 1; \
+             a[0, 1] = @x; return a; }",
+            local,
+        ),
+        (
+            "fn set(&mut C c, &i32 r) { c.cur = r; }\n\
+             fn f(&i32 p) -> C { let i32 x = 1; var C c = C(cur = p); set(@c, @x); return c; }",
+            local,
+        ),
         // A store through a local reference reaches the local it points to.
         (
             "fn f(&i32 p) -> C { let i32 x = 2; var C s = C(cur = p); \
@@ -979,6 +1000,26 @@ fn references_to_function_storage_may_not_be_stored_through_parameters() {
             "fn f(&mut C c, i32 p) { c.cur = @p; }",
             "cannot store a reference to parameter `p` through parameter `c`: `p` is passed \
              by value and ends with the function; take the parameter by reference",
+        ),
+        // A callee may store one argument through another.
+        (
+            "fn set(&mut C c, &i32 r) { c.cur = r; }\n\
+             fn f(&mut C c) { let i32 x = 1; set(c, @x); }",
+            "cannot store a reference to `x` through parameter `c`: `x` is a local variable \
+             and ends with the function",
+        ),
+        // Every level of references is followed to the memory written.
+        (
+            "fn f(&mut C c) { let i32 x = 1; var &mut C r = c; let &mut &mut C rr = @r; \
+             rr.cur = @x; }",
+            "cannot store a reference to `x` through parameter `c`: `x` is a local variable \
+             and ends with the function",
+        ),
+        // Assigning several elements at once is tracked like one at a time.
+        (
+            "fn f(&mut [2]&i32 a) { let i32 x = 1; a[0, 1] = @x; }",
+            "cannot store a reference to `x` through parameter `a`: `x` is a local variable \
+             and ends with the function",
         ),
         (
             "fn f(&mut C c) { c.cur = P.unit().get(); }",

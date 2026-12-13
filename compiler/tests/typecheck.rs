@@ -2399,3 +2399,70 @@ fn views_follow_the_reference_rules_through_structs() {
         "invalid operands for `Eq`: structs containing references cannot be compared: `C`",
     );
 }
+
+// ── Review follow-ups ─────────────────────────────────────────────────────────
+
+#[test]
+fn multi_index_assignment_checks_the_level_it_writes() {
+    // Writing through `&mut` elements changes what they point to, not the
+    // array, which may then be `let` or a parameter.
+    assert_checks(
+        "fn f() { var i32 a = 1; var i32 b = 2; let [2]&mut i32 refs = [@a, @b]; \
+         refs[0, 1] = 5; }",
+    );
+    assert_checks("fn f([2]&mut i32 a) { a[0, 1] = 7; }");
+    // Replacing the elements themselves still needs a writable array.
+    assert_error(
+        "fn f() { let [2]u8 a = [1, 2]; a[0, 1] = 3; }",
+        "`a` is `let`; declare it with `var` to change it",
+    );
+    assert_error(
+        "fn f(&i32 p, &i32 q) { let [2]&i32 refs = [p, p]; refs[0, 1] = q; }",
+        "`refs` is `let`; declare it with `var` to change it",
+    );
+    // So does writing through read-only elements.
+    assert_error(
+        "fn f(&i32 p) { var [2]&i32 refs = [p, p]; refs[0, 1] = 3; }",
+        "cannot write through `&i32`: `refs[0]` is read-only; make it `&mut i32`",
+    );
+}
+
+#[test]
+fn conditional_branches_and_tuple_elements_convert_to_shared() {
+    assert_checks("fn f(bool c, &mut i32 a, &i32 b) -> &i32 { return a if c else b; }");
+    assert_checks("fn f(&mut i32 p) -> (&i32,) { return (p,); }");
+    assert_checks("fn f(bool c, *mut i32 a, *i32 b) -> *i32 { return a if c else b; }");
+    // Never the other way.
+    assert_error(
+        "fn f(bool c, &i32 a, &mut i32 b) -> &mut i32 { return a if c else b; }",
+        "type mismatch: expected `&i32`, found `&mut i32`",
+    );
+    assert_error(
+        "fn f(&i32 p) -> (&mut i32,) { return (p,); }",
+        "type mismatch: expected `(&mut i32,)`, found `(&i32,)`",
+    );
+}
+
+#[test]
+fn conditionals_are_assigned_at_the_level_of_their_branches() {
+    let dump = thir(
+        "fn f(bool c, &i32 a, &i32 b) { var i32 v = 0; var &i32 r = @v; \
+         r = a if c else b; v = a if c else b; r = @v if c else @v; }",
+    );
+    // Reference branches reseat `r`; read as values, they assign `v`.
+    assert!(
+        dump.contains("r@b4 = (if c@b0 { a@b1 } else { b@b2 });"),
+        "{dump}"
+    );
+    assert!(
+        dump.contains("v@b3 = (if c@b0 { (*a@b1) } else { (*b@b2) });"),
+        "{dump}"
+    );
+    assert!(
+        dump.contains("r@b4 = (if c@b0 { &v@b3 } else { &v@b3 });"),
+        "{dump}"
+    );
+    // A literal conditional writes the value at the end of the references.
+    let dump = thir("fn f(bool c, &mut i32 r) { r = 1 if c else 2; }");
+    assert!(dump.contains("(*r@b1) = (if c@b0"), "{dump}");
+}
