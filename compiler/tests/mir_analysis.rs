@@ -711,16 +711,6 @@ fn named_struct_result_needs_whole_assignment() {
     ));
 }
 
-#[test]
-fn struct_loop_value_has_a_zero() {
-    // A loop that exits through its condition yields the zero value.
-    let program = checked(&format!(
-        "{POINT}fn f(bool c) {{ while c {{ break Point(x = 1, y = 2); }} }}"
-    ));
-    let dump = mir_program_to_string(&program);
-    assert!(dump.contains("const Point(0, 0)"), "{dump}");
-}
-
 const COUNTER: &str = "struct Counter { i32 n; }\n\
     impl Counter { fn bump(&mut self) { self.n += 1; } fn get(self) -> i32 { return self.n; } }\n";
 

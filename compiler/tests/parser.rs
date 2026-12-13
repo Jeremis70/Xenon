@@ -960,16 +960,84 @@ fn parse_trailing_unless_on_assignment() {
 #[test]
 fn parse_trailing_if_on_valueless_break() {
     let body = parse_body("fn f(bool c)->i32{ loop { break if c; } return 0; }");
-    let StmtKind::Expr(loop_expr) = &body[0].kind else {
+    let StmtKind::Loop { body, .. } = &body[0].kind else {
         panic!("expected loop, got {:?}", body[0].kind);
-    };
-    let ExprKind::Loop { body } = &loop_expr.kind else {
-        panic!("expected loop, got {:?}", loop_expr.kind);
     };
     assert!(matches!(
         &body[0].kind,
         StmtKind::If { then_branch, .. } if matches!(then_branch[0].kind, StmtKind::Break(None))
     ));
+}
+
+#[test]
+fn loops_are_statements_not_values() {
+    const MESSAGE: &str =
+        "loops don't produce values; assign a variable or return from a helper function";
+    for src in [
+        "fn f() { let i32 x = loop { break; }; }",
+        "fn f(bool c)->i32 { return while c { }; }",
+        "fn f(bool c) { g(until c { }); }",
+        "fn f(bool c) { let i32 x = 1 + do { } while c; }",
+        "fn f() { let u8 x = repeat 3 { }; }",
+    ] {
+        assert_eq!(parse_error(src).0, MESSAGE, "{src}");
+    }
+    // The error points at the value after `break`.
+    let src = "fn f() { loop { break 5 + 1; } }";
+    let (message, span) = parse_error(src);
+    assert_eq!(message, MESSAGE);
+    assert_eq!(&src[span.start..span.end], "5 + 1");
+    let src = "fn f() { loop { break (1, 2) if true; } }";
+    assert_eq!(parse_error(src).0, MESSAGE);
+}
+
+#[test]
+fn loop_labels() {
+    let body = parse_body(
+        "fn f(bool c) { outer: while c { continue outer; break outer if c; } \
+         l: for x in a { } r: repeat 2 { } d: do { } until c }",
+    );
+    let StmtKind::Loop {
+        label: Some(label),
+        condition: Some(_),
+        body: inner,
+    } = &body[0].kind
+    else {
+        panic!("expected a labeled loop, got {:?}", body[0].kind);
+    };
+    assert_eq!(label.name, "outer");
+    assert!(matches!(&inner[0].kind, StmtKind::Continue(Some(l)) if l.name == "outer"));
+    assert!(matches!(
+        &inner[1].kind,
+        StmtKind::If { then_branch, .. }
+            if matches!(&then_branch[0].kind, StmtKind::Break(Some(l)) if l.name == "outer")
+    ));
+    assert!(matches!(&body[1].kind, StmtKind::For { label: Some(l), .. } if l.name == "l"));
+    assert!(matches!(&body[2].kind, StmtKind::Repeat { label: Some(l), .. } if l.name == "r"));
+    assert!(matches!(
+        &body[3].kind,
+        StmtKind::Loop { label: Some(l), condition: Some(c), .. } if l.name == "d" && c.post
+    ));
+    // The statement starts at its label.
+    let src = "fn f() { outer: loop { } }";
+    let body = parse_body(src);
+    assert_eq!(
+        &src[body[0].span.start..body[0].span.end],
+        "outer: loop { }"
+    );
+}
+
+#[test]
+fn only_loops_take_labels() {
+    assert_eq!(
+        parse_error("fn f(bool c) { l: if c { } }").0,
+        "only loops can be labeled: expected `loop`, `while`, `until`, `do`, `for` or `repeat` \
+         after `l:`"
+    );
+    assert_eq!(
+        parse_error("fn f() { loop { continue 1; } }").0,
+        "expected a loop label or `;` after `continue`"
+    );
 }
 
 #[test]
@@ -1007,7 +1075,7 @@ fn parse_nested_trailing_conditions_in_linear_time() {
             // Every condition is parsed once; reparsing would double the work per level.
             let mut condition = "true".to_owned();
             for _ in 0..64 {
-                condition = format!("loop {{ break true if {condition}; break false; }}");
+                condition = format!("(true if {condition} else false)");
             }
             let body = parse_body(&format!("fn f()->i32{{ return 1 if {condition}; }}"));
             assert!(matches!(body[0].kind, StmtKind::If { .. }));
@@ -1925,12 +1993,12 @@ fn repeat_statement() {
     let body = body_of("fn f() { repeat 10 { } }");
     assert!(matches!(
         &body[0].kind,
-        StmtKind::Repeat { count, body } if matches!(&count.kind, ExprKind::Int(v) if *v == bi(10)) && body.is_empty()
+        StmtKind::Repeat { count, body, .. } if matches!(&count.kind, ExprKind::Int(v) if *v == bi(10)) && body.is_empty()
     ));
     let body = body_of("fn f() { repeat n + 1 { g(); } }");
     assert!(matches!(
         &body[0].kind,
-        StmtKind::Repeat { count, body } if matches!(&count.kind, ExprKind::BinOp { .. }) && body.len() == 1
+        StmtKind::Repeat { count, body, .. } if matches!(&count.kind, ExprKind::BinOp { .. }) && body.len() == 1
     ));
 }
 
@@ -1941,7 +2009,7 @@ fn until_keeps_loop_meaning() {
     for stmt in &body[..2] {
         assert!(matches!(
             &stmt.kind,
-            StmtKind::Expr(e) if matches!(&e.kind, ExprKind::CondLoop { inverted: true, .. })
+            StmtKind::Loop { condition: Some(condition), .. } if condition.inverted
         ));
     }
     assert!(matches!(&body[2].kind, StmtKind::For { .. }));

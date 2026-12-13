@@ -9,7 +9,7 @@ use crate::middle::thir::{
 use crate::source::Span;
 use crate::types::Type;
 
-use super::{Expectation, FnCtxt, LoopFrame};
+use super::{FnCtxt, LoopFrame};
 
 impl FnCtxt<'_, '_> {
     /// Checks `stmts` as one lexical scope.
@@ -133,18 +133,26 @@ impl FnCtxt<'_, '_> {
                         .transpose()?,
                 }
             }
-            AstStmt::For { header, body } => {
-                return self.check_for(header, body, span, out);
+            AstStmt::Loop {
+                label,
+                condition,
+                body,
+            } => self.check_loop(label.as_ref(), condition.as_ref(), body, span)?,
+            AstStmt::For {
+                label,
+                header,
+                body,
+            } => {
+                return self.check_for(label.as_ref(), header, body, span, out);
             }
-            AstStmt::Repeat { count, body } => {
-                return self.check_repeat(count, body, span, out);
+            AstStmt::Repeat { label, count, body } => {
+                return self.check_repeat(label.as_ref(), count, body, span, out);
             }
-            AstStmt::Break(value) => StmtKind::Break(self.check_break(value.as_deref(), span)?),
-            AstStmt::Continue => {
-                if self.loops.is_empty() {
-                    return Err(SemanticError::ContinueOutsideLoop { span });
-                }
-                StmtKind::Continue
+            AstStmt::Break(label) => {
+                StmtKind::Break(self.jump_target(label.as_ref(), true, span)?)
+            }
+            AstStmt::Continue(label) => {
+                StmtKind::Continue(self.jump_target(label.as_ref(), false, span)?)
             }
         };
         out.push(Stmt { kind, span });
@@ -192,98 +200,90 @@ impl FnCtxt<'_, '_> {
         self.int_literal(1.into(), ty.clone(), span)
     }
 
-    /// Checks `break value`, unifying its type with the innermost loop.
-    ///
-    /// The first `break` fixes the loop's type: from its value, or for a
-    /// bare `break` from the context of the loop (`i64` without one).
-    fn check_break(
-        &mut self,
-        value: Option<&ast::Expr>,
+    /// Resolves the loop a `break` (`is_break`) or `continue` jumps out
+    /// of: the innermost one, or the enclosing one with `label`.
+    fn jump_target(
+        &self,
+        label: Option<&ast::Label>,
+        is_break: bool,
         span: Span,
-    ) -> SemanticResult<Option<Expr>> {
-        let Some(frame) = self.loops.last() else {
-            return Err(SemanticError::BreakOutsideLoop { span });
-        };
-        let expected = match &frame.break_ty {
-            Some(ty) => Expectation::Type(ty.clone()),
-            None => frame.contextual.clone(),
-        };
-
-        let value = match value {
-            Some(value) => Some(self.check_expr_expecting(value, &expected)?),
-            None => None,
-        };
-        let (ty, ty_span) = match &value {
-            Some(value) => (value.ty.clone(), value.span),
-            None => (expected.to_type().unwrap_or(Type::Int(64)), span),
-        };
-
-        let Some(frame) = self.loops.last_mut() else {
-            return Err(SemanticError::BreakOutsideLoop { span });
-        };
-        match &frame.break_ty {
-            None => frame.break_ty = Some(ty),
-            Some(earlier) if *earlier == ty => {}
-            Some(earlier) => {
-                return Err(SemanticError::BreakTypeConflict {
-                    earlier: earlier.to_string(),
-                    found: ty.to_string(),
-                    span: ty_span,
-                });
-            }
+    ) -> SemanticResult<Option<String>> {
+        if self.loops.is_empty() {
+            return Err(if is_break {
+                SemanticError::BreakOutsideLoop { span }
+            } else {
+                SemanticError::ContinueOutsideLoop { span }
+            });
         }
-        Ok(value)
+        let Some(label) = label else {
+            return Ok(None);
+        };
+        if self
+            .loops
+            .iter()
+            .any(|frame| frame.label.as_deref() == Some(label.name.as_str()))
+        {
+            return Ok(Some(label.name.clone()));
+        }
+        // `break x;` with a variable `x` reads as a loop value.
+        if is_break && self.scopes.lookup(&label.name).is_some() {
+            return Err(SemanticError::LoopValue { span: label.span });
+        }
+        Err(SemanticError::UnknownLabel {
+            name: label.name.clone(),
+            span: label.span,
+        })
     }
 
-    /// Checks a loop expression. `condition` is `(condition, post, inverted)`
-    /// for `while`/`until` loops and their `do` forms.
-    ///
-    /// The loop's type is fixed by its first `break`; without one, it is
-    /// the type its context expects, or `i64`.
-    pub(super) fn check_loop(
+    /// Enters a loop labeled `label`. A label names one loop among those
+    /// around it.
+    pub(super) fn push_loop(&mut self, label: Option<&ast::Label>) -> SemanticResult<()> {
+        if let Some(label) = label
+            && self
+                .loops
+                .iter()
+                .any(|frame| frame.label.as_deref() == Some(label.name.as_str()))
+        {
+            return Err(SemanticError::DuplicateLabel {
+                name: label.name.clone(),
+                span: label.span,
+            });
+        }
+        self.loops.push(LoopFrame {
+            label: label.map(|label| label.name.clone()),
+        });
+        Ok(())
+    }
+
+    /// Checks `loop`, `while`, `until` and their `do` forms.
+    fn check_loop(
         &mut self,
-        condition: Option<(&ast::Expr, bool, bool)>,
+        label: Option<&ast::Label>,
+        condition: Option<&ast::LoopCondition>,
         body: &[ast::Stmt],
-        expected: Expectation,
         span: Span,
-    ) -> SemanticResult<Expr> {
+    ) -> SemanticResult<StmtKind> {
         let condition = match condition {
-            Some((expr, post, inverted)) => Some(Box::new(LoopCondition {
-                expr: self.check_condition(expr)?,
-                placement: if post {
+            Some(condition) => Some(Box::new(LoopCondition {
+                expr: self.check_condition(&condition.condition)?,
+                placement: if condition.post {
                     ConditionPlacement::After
                 } else {
                     ConditionPlacement::Before
                 },
-                continue_if: !inverted,
+                continue_if: !condition.inverted,
             })),
             None => None,
         };
 
-        self.loops.push(LoopFrame {
-            contextual: expected,
-            break_ty: None,
-        });
+        self.push_loop(label)?;
         let body = self.check_block(body, span);
-        let frame = self.loops.pop();
-        let body = body?;
-
-        let ty = frame
-            .and_then(|frame| frame.break_ty.or_else(|| frame.contextual.to_type()))
-            .unwrap_or(Type::Int(64));
-        // A loop left through its condition produces the zero value of its
-        // type, and a reference has none, not even inside a tuple.
-        if ty.contains_reference(&self.globals.structs.table) {
-            return Err(SemanticError::ReferenceLoop { ty, span });
-        }
-        Ok(Expr {
-            kind: ExprKind::Loop {
-                condition,
-                increment: None,
-                body,
-            },
-            ty,
-            span,
+        self.loops.pop();
+        Ok(StmtKind::Loop {
+            label: label.map(|label| label.name.clone()),
+            condition,
+            increment: None,
+            body: body?,
         })
     }
 }

@@ -229,10 +229,6 @@ enum Expectation {
 }
 
 impl Expectation {
-    fn from_type(expected: Option<&Type>) -> Self {
-        expected.map_or(Expectation::Unknown, |ty| Expectation::Type(ty.clone()))
-    }
-
     /// The expected type, if every part of it is known.
     fn to_type(&self) -> Option<Type> {
         match self {
@@ -250,10 +246,8 @@ impl Expectation {
 /// The innermost-first stack entry of an enclosing loop.
 #[derive(Debug)]
 struct LoopFrame {
-    /// What the loop's context expects of its value.
-    contextual: Expectation,
-    /// The result type fixed by the first `break`.
-    break_ty: Option<Type>,
+    /// The loop's label, if it has one.
+    label: Option<String>,
 }
 
 /// The state of checking one function body.

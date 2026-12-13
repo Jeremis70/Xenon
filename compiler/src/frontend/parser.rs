@@ -1,13 +1,17 @@
 use crate::error::{ParseError, ParseResult, TypeError};
 use crate::frontend::ast::{
     Attribute, BinOp, Binding, Expr, ExprKind, FieldDecl, ForClause, ForHeader, ForIterable,
-    Function, ImplBlock, ImplMember, IncDecOp, MethodCall, NamedArg, Pattern, Program,
-    PropertyDecl, RangeExpr, RangeStep, Receiver, Stmt, StmtKind, StructDecl, TypeExpr,
+    Function, ImplBlock, ImplMember, IncDecOp, Label, LoopCondition, MethodCall, NamedArg, Pattern,
+    Program, PropertyDecl, RangeExpr, RangeStep, Receiver, Stmt, StmtKind, StructDecl, TypeExpr,
     TypeExprKind, UnaryOp,
 };
 use crate::frontend::precedence::{AS_BP, OpInfo, PLACE_PREFIX_BP, infix_info};
 use crate::frontend::tokens::{Span, Token, TokenKind};
 use crate::types::{Mutability, Type};
+
+/// The error for a loop used as a value, or a value after `break`.
+const LOOP_VALUE: &str =
+    "loops don't produce values; assign a variable or return from a helper function";
 
 /// A simple statement's trailing `if c` or `unless c`.
 struct TrailingCondition {
@@ -583,40 +587,21 @@ impl<'a> Parser<'a> {
                 self.advance();
                 self.parse_if(first.kind == TokenKind::Unless, start)
             }
-            TokenKind::Loop => {
+            TokenKind::Ident if self.nth_is(1, TokenKind::Colon) => {
                 self.advance();
-                let loop_expr = self.parse_loop(start)?;
-                Ok(Stmt {
-                    span: loop_expr.span,
-                    kind: StmtKind::Expr(Box::new(loop_expr)),
-                })
-            }
-            TokenKind::While | TokenKind::Do | TokenKind::Until => {
-                let first_token = self.advance().ok_or_else(|| self.error("expected token"))?;
-                let loop_expr = self.parse_cond_loop(first_token, start)?;
-                Ok(Stmt {
-                    span: loop_expr.span,
-                    kind: StmtKind::Expr(Box::new(loop_expr)),
-                })
-            }
-            TokenKind::For => {
                 self.advance();
-                let header = self.parse_for_header()?;
-                let body = self.parse_block()?;
-                Ok(Stmt {
-                    kind: StmtKind::For { header, body },
-                    span: self.span_since(start),
-                })
+                let label = Label {
+                    name: first.ident_value()?.to_owned(),
+                    span: first.span,
+                };
+                self.parse_loop_statement(Some(label), start)
             }
-            TokenKind::Repeat => {
-                self.advance();
-                let count = Box::new(self.parse_expression()?);
-                let body = self.parse_block()?;
-                Ok(Stmt {
-                    kind: StmtKind::Repeat { count, body },
-                    span: self.span_since(start),
-                })
-            }
+            TokenKind::Loop
+            | TokenKind::While
+            | TokenKind::Do
+            | TokenKind::Until
+            | TokenKind::For
+            | TokenKind::Repeat => self.parse_loop_statement(None, start),
             TokenKind::Return
             | TokenKind::Break
             | TokenKind::Continue
@@ -674,14 +659,10 @@ impl<'a> Parser<'a> {
             return Ok((StmtKind::Return(Some(Box::new(list.expr))), list.trailing));
         }
         if self.eat(TokenKind::Break) {
-            if self.at_statement_end() {
-                return Ok((StmtKind::Break(None), None));
-            }
-            let (value, trailing) = self.parse_guarded_expression()?;
-            return Ok((StmtKind::Break(Some(Box::new(value))), trailing));
+            return Ok((StmtKind::Break(self.parse_jump_label("break")?), None));
         }
         if self.eat(TokenKind::Continue) {
-            return Ok((StmtKind::Continue, None));
+            return Ok((StmtKind::Continue(self.parse_jump_label("continue")?), None));
         }
 
         let ExprList {
@@ -720,6 +701,35 @@ impl<'a> Parser<'a> {
             // Expression statement (e.g. a function call).
             _ => Ok((StmtKind::Expr(Box::new(expr)), trailing)),
         }
+    }
+
+    /// Parses the optional label after `break` or `continue`.
+    ///
+    /// Loops produce no value, so anything else after `break` is an error.
+    fn parse_jump_label(&mut self, keyword: &str) -> ParseResult<Option<Label>> {
+        if self.at_statement_end() {
+            return Ok(None);
+        }
+        if let Some(token) = self.peek().filter(|t| t.kind == TokenKind::Ident) {
+            let ends = self.tokens.get(self.position + 1).is_none_or(|t| {
+                matches!(
+                    t.kind,
+                    TokenKind::Semicolon | TokenKind::If | TokenKind::Unless
+                )
+            });
+            if ends {
+                self.advance();
+                return Ok(Some(Label {
+                    name: token.ident_value()?.to_owned(),
+                    span: token.span,
+                }));
+            }
+        }
+        if keyword == "break" {
+            let (value, _) = self.parse_guarded_expression()?;
+            return Err(ParseError::new(LOOP_VALUE, value.span));
+        }
+        Err(self.error(format!("expected a loop label or `;` after `{keyword}`")))
     }
 
     /// Whether the simple statement being parsed has no more operands:
@@ -864,47 +874,73 @@ impl<'a> Parser<'a> {
         }
     }
 
-    fn parse_loop(&mut self, start: usize) -> ParseResult<Expr> {
-        let body = self.parse_block()?;
-        Ok(Expr {
-            kind: ExprKind::Loop { body },
-            span: self.span_since(start),
-        })
-    }
-
-    fn parse_cond_loop(&mut self, token: &Token, start: usize) -> ParseResult<Expr> {
-        match token.kind {
+    /// Parses a loop statement, after its label if it has one.
+    fn parse_loop_statement(&mut self, label: Option<Label>, start: usize) -> ParseResult<Stmt> {
+        let token = self
+            .advance()
+            .ok_or_else(|| self.error("expected a loop"))?;
+        let kind = match token.kind {
+            TokenKind::Loop => StmtKind::Loop {
+                label,
+                condition: None,
+                body: self.parse_block()?,
+            },
             TokenKind::While | TokenKind::Until => {
-                let inverted = token.kind == TokenKind::Until;
                 let condition = Box::new(self.parse_expression()?);
-                let body = self.parse_block()?;
-                Ok(Expr {
-                    kind: ExprKind::CondLoop {
+                StmtKind::Loop {
+                    label,
+                    condition: Some(LoopCondition {
                         post: false,
-                        inverted,
+                        inverted: token.kind == TokenKind::Until,
                         condition,
-                        body,
-                    },
-                    span: self.span_since(start),
-                })
+                    }),
+                    body: self.parse_block()?,
+                }
             }
             TokenKind::Do => {
                 let body = self.parse_block()?;
                 let inverted =
                     self.expect([TokenKind::While, TokenKind::Until])?.kind == TokenKind::Until;
                 let condition = Box::new(self.parse_expression()?);
-                Ok(Expr {
-                    kind: ExprKind::CondLoop {
+                StmtKind::Loop {
+                    label,
+                    condition: Some(LoopCondition {
                         post: true,
                         inverted,
                         condition,
-                        body,
-                    },
-                    span: self.span_since(start),
-                })
+                    }),
+                    body,
+                }
             }
-            _ => unreachable!("expect guarantees token is While, Until, or Do"),
-        }
+            TokenKind::For => {
+                let header = self.parse_for_header()?;
+                let body = self.parse_block()?;
+                StmtKind::For {
+                    label,
+                    header,
+                    body,
+                }
+            }
+            TokenKind::Repeat => {
+                let count = Box::new(self.parse_expression()?);
+                let body = self.parse_block()?;
+                StmtKind::Repeat { label, count, body }
+            }
+            _ => {
+                let name = label.map(|label| label.name).unwrap_or_default();
+                return Err(ParseError::new(
+                    format!(
+                        "only loops can be labeled: expected `loop`, `while`, `until`, \
+                         `do`, `for` or `repeat` after `{name}:`"
+                    ),
+                    token.span,
+                ));
+            }
+        };
+        Ok(Stmt {
+            kind,
+            span: self.span_since(start),
+        })
     }
 
     /// Parses the rest of `if c { .. }` with an optional `else` / `else if`
@@ -1440,7 +1476,12 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::Wildcard,
                 span: token.span,
             }),
-            TokenKind::Loop => self.parse_loop(start),
+            TokenKind::Loop
+            | TokenKind::While
+            | TokenKind::Until
+            | TokenKind::Do
+            | TokenKind::For
+            | TokenKind::Repeat => Err(ParseError::new(LOOP_VALUE, token.span)),
             _ => Err(ParseError::new(
                 format!("Expected expression, found {:?}", token.kind),
                 token.span,

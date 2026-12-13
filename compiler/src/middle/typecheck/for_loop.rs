@@ -16,23 +16,28 @@ use crate::middle::thir::{
 use crate::source::Span;
 use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 
+use super::FnCtxt;
 use super::expr::needs_context;
 use super::operator::{binary, widen};
 use super::place::deref_all;
-use super::{Expectation, FnCtxt, LoopFrame};
 
 impl FnCtxt<'_, '_> {
     /// Checks a `for` loop, appending what it desugars to.
     pub(super) fn check_for(
         &mut self,
+        label: Option<&ast::Label>,
         header: &ast::ForHeader,
         body: &[ast::Stmt],
         span: Span,
         out: &mut Vec<Stmt>,
     ) -> SemanticResult<()> {
         match &header.iterable {
-            ast::ForIterable::Range(range) => self.check_for_range(header, range, body, span, out),
-            ast::ForIterable::Value(value) => self.check_for_array(header, value, body, span, out),
+            ast::ForIterable::Range(range) => {
+                self.check_for_range(label, header, range, body, span, out)
+            }
+            ast::ForIterable::Value(value) => {
+                self.check_for_array(label, header, value, body, span, out)
+            }
         }
     }
 
@@ -49,6 +54,7 @@ impl FnCtxt<'_, '_> {
     /// overflow its type.
     fn check_for_range(
         &mut self,
+        label: Option<&ast::Label>,
         header: &ast::ForHeader,
         range: &ast::RangeExpr,
         body: &[ast::Stmt],
@@ -69,7 +75,7 @@ impl FnCtxt<'_, '_> {
         };
         let condition = self.compare(op, counter, end, span);
         let increment = self.range_increment(counter, end, range, &direction, span)?;
-        let stmt = self.counted_loop(condition, increment, body, span, |this, stmts| {
+        let stmt = self.counted_loop(label, condition, increment, body, span, |this, stmts| {
             let value = this.read(counter, header.name_span);
             this.declare_loop_variable(header, ty, value, stmts);
             this.check_clauses(header, out, stmts)
@@ -91,6 +97,7 @@ impl FnCtxt<'_, '_> {
     /// is decided once, before the loop.
     fn check_for_array(
         &mut self,
+        label: Option<&ast::Label>,
         header: &ast::ForHeader,
         value: &ast::Expr,
         body: &[ast::Stmt],
@@ -160,7 +167,7 @@ impl FnCtxt<'_, '_> {
                 ty: Type::Bool,
                 span,
             };
-            self.counted_loop(never, Vec::new(), body, span, |this, _| {
+            self.counted_loop(label, never, Vec::new(), body, span, |this, _| {
                 if header.name.is_some() {
                     let name = header.name.clone();
                     this.declare_named(name, elem, BindingKind::LoopName, header.name_span);
@@ -177,7 +184,7 @@ impl FnCtxt<'_, '_> {
         let len = self.int_literal(BigInt::from(len), index_ty, span)?;
         let condition = binary(BinOp::Lt, Type::Bool, self.read(index, span), len, span);
         let increment = vec![self.advance(index, &BigInt::from(1), false, span)];
-        let stmt = self.counted_loop(condition, increment, body, span, |this, stmts| {
+        let stmt = self.counted_loop(label, condition, increment, body, span, |this, stmts| {
             let element = Expr {
                 kind: ExprKind::Index {
                     base: Box::new(array),
@@ -397,7 +404,7 @@ impl FnCtxt<'_, '_> {
                 }
                 ast::ForClause::Where(condition) => {
                     let condition = self.check_condition(condition)?;
-                    stmts.push(unless(condition, StmtKind::Continue));
+                    stmts.push(unless(condition, StmtKind::Continue(None)));
                 }
                 ast::ForClause::While(condition) => {
                     let condition = self.check_condition(condition)?;
@@ -441,6 +448,7 @@ impl FnCtxt<'_, '_> {
     /// ```
     pub(super) fn check_repeat(
         &mut self,
+        label: Option<&ast::Label>,
         count: &ast::Expr,
         body: &[ast::Stmt],
         span: Span,
@@ -464,7 +472,7 @@ impl FnCtxt<'_, '_> {
 
         let condition = self.compare(BinOp::Lt, counter, limit, span);
         let increment = vec![self.advance(counter, &BigInt::from(1), false, span)];
-        let stmt = self.counted_loop(condition, increment, body, span, |_, _| Ok(()))?;
+        let stmt = self.counted_loop(label, condition, increment, body, span, |_, _| Ok(()))?;
         out.push(stmt);
         Ok(())
     }
@@ -477,16 +485,14 @@ impl FnCtxt<'_, '_> {
     /// to `body` and to nothing after the loop.
     pub(super) fn counted_loop(
         &mut self,
+        label: Option<&ast::Label>,
         condition: Expr,
         increment: Vec<Stmt>,
         body: &[ast::Stmt],
         span: Span,
         prelude: impl FnOnce(&mut Self, &mut Vec<Stmt>) -> SemanticResult<()>,
     ) -> SemanticResult<Stmt> {
-        self.loops.push(LoopFrame {
-            contextual: Expectation::Unknown,
-            break_ty: None,
-        });
+        self.push_loop(label)?;
         self.scopes.push();
         let mut stmts = Vec::with_capacity(body.len());
         let result = prelude(self, &mut stmts).and_then(|()| {
@@ -494,22 +500,16 @@ impl FnCtxt<'_, '_> {
                 .try_for_each(|stmt| self.check_stmt(stmt, &mut stmts))
         });
         self.scopes.pop();
-        let frame = self.loops.pop();
+        self.loops.pop();
         result?;
 
-        // As for `while`: the loop's value is that of its first `break`.
-        let ty = frame
-            .and_then(|frame| frame.break_ty)
-            .unwrap_or(Type::Int(64));
-        if ty.contains_reference(&self.globals.structs.table) {
-            return Err(SemanticError::ReferenceLoop { ty, span });
-        }
         let condition = Box::new(LoopCondition {
             expr: condition,
             placement: ConditionPlacement::Before,
             continue_if: true,
         });
-        let kind = ExprKind::Loop {
+        let kind = StmtKind::Loop {
+            label: label.map(|label| label.name.clone()),
             condition: Some(condition),
             increment: Some(Block {
                 stmts: increment,
@@ -517,10 +517,7 @@ impl FnCtxt<'_, '_> {
             }),
             body: Block { stmts, span },
         };
-        Ok(Stmt {
-            kind: StmtKind::Expr(Expr { kind, ty, span }),
-            span,
-        })
+        Ok(Stmt { kind, span })
     }
 
     /// Declares a hidden temporary initialized with `init`.

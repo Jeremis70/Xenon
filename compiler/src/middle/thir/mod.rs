@@ -161,12 +161,23 @@ pub enum StmtKind {
         then_block: Block,
         else_block: Option<Block>,
     },
-    /// Leaves the innermost loop, giving it `value` as its result.
+    /// A loop, optionally guarded by a condition. Loops produce no value.
     ///
-    /// `value` already has the loop's result type.
-    Break(Option<Expr>),
-    /// Starts the next iteration of the innermost loop.
-    Continue,
+    /// `increment` runs after each iteration and on `continue`, before the
+    /// condition is tested again; a `break` inside it leaves the loop. It
+    /// is only present on a loop whose condition is tested before the body.
+    Loop {
+        /// The loop's label, unique among the loops around it.
+        label: Option<String>,
+        condition: Option<Box<LoopCondition>>,
+        increment: Option<Block>,
+        body: Block,
+    },
+    /// Leaves the innermost loop, or the enclosing loop with this label.
+    Break(Option<String>),
+    /// Starts the next iteration of the innermost loop, or of the enclosing
+    /// loop with this label.
+    Continue(Option<String>),
 }
 
 /// A typed expression.
@@ -261,19 +272,6 @@ pub enum ExprKind {
         condition: Box<Expr>,
         then_expr: Box<Expr>,
         else_expr: Box<Expr>,
-    },
-    /// A loop, optionally guarded by a condition.
-    ///
-    /// The loop's value is the value of the `break` that left it, or zero
-    /// when it exits through its condition or a value-less `break`.
-    ///
-    /// `increment` runs after each iteration and on `continue`, before the
-    /// condition is tested again; a `break` inside it leaves the loop. It
-    /// is only present on a loop whose condition is tested before the body.
-    Loop {
-        condition: Option<Box<LoopCondition>>,
-        increment: Option<Block>,
-        body: Block,
     },
 }
 

@@ -271,9 +271,8 @@ fn literals_take_the_contextual_type() {
 
 #[test]
 fn literal_without_context_defaults_to_i64() {
-    let dump = thir("fn f()->i32 { loop { break 5; } return 0; }");
-    assert!(dump.contains("(loop: i64) loop {"), "{dump}");
-    assert!(dump.contains("break 5_i64;"), "{dump}");
+    let dump = thir("fn f()->bool { return 5 == 6; }");
+    assert!(dump.contains("Eq(5_i64, 6_i64)"), "{dump}");
 }
 
 #[test]
@@ -565,51 +564,76 @@ fn contextual_address_pairs_still_reject_pointer_ordering() {
 // ── Loops ─────────────────────────────────────────────────────────────────────
 
 #[test]
-fn loop_type_comes_from_break_value() {
-    let dump = thir("fn f()->i32 { let i32 x = loop { break 3; }; return x; }");
-    assert!(dump.contains("(loop: i32) loop {"), "{dump}");
-    assert!(dump.contains("break 3_i32;"), "{dump}");
-}
-
-#[test]
-fn reference_loop_type_from_context_is_error() {
-    for expr in ["loop { }", "loop { break; }", "loop { break @value; }"] {
-        let err = error(&format!("fn f(&i32 value)->&i32 {{ return {expr}; }}"));
-        assert!(
-            matches!(err, SemanticError::ReferenceLoop { ref ty, .. }
-                if *ty == Type::Reference(Box::new(Type::Int(32)), Mutability::Not)),
-            "unexpected error: {err}"
-        );
-        assert!(err.span().is_some(), "loop diagnostic must have a span");
-    }
-}
-
-#[test]
-fn reference_loop_type_from_break_value_is_error() {
-    let err = error(
-        "fn reference(&i32 value)->&i32 { return value; } \
-         fn f(i32 value)->i32 { let &i32 r = loop { break reference(@value); }; return 0; }",
+fn loops_are_statements() {
+    let dump = thir("fn f(bool c)->i32 { var i32 n = 0; while c { n++; break; } return n; }");
+    assert!(dump.contains("while c@b0 {"), "{dump}");
+    assert!(dump.contains("break;"), "{dump}");
+    // A loop whose type would have had no zero value is an ordinary loop.
+    assert_checks(
+        "fn f(&i32 p)->&i32 { var &i32 r = p; loop { r = p; break; } return r; } \
+         struct C { &i32 cur; } \
+         fn g(&i32 p)->C { var C c = C(cur = p); while true { c = C(cur = p); break; } return c; }",
     );
-    assert!(matches!(err, SemanticError::ReferenceLoop { .. }), "{err}");
 }
 
 #[test]
-fn non_reference_loop_types_are_preserved() {
-    check(
-        "fn f(*i32 p)->*i32 { return loop { break p; }; } \
-           fn g()->bool { return loop { break true; }; }",
-    )
-    .expect("pointer and boolean loop results should remain supported");
-}
-
-#[test]
-fn conflicting_break_types_are_error() {
-    let err = error(
-        "fn f(bool c)->i32 { let i32 x = 0; loop { if c { break x; } break true; } return 0; }",
+fn breaking_with_a_variable_is_a_loop_value() {
+    // `break x;` parses as a label; with no loop of that name and a
+    // variable `x` in scope, it is reported as the value it looks like.
+    assert_error(
+        "fn f(i32 x)->i32 { loop { break x; } return 0; }",
+        "loops don't produce values; assign a variable or return from a helper function",
     );
-    assert!(
-        matches!(err, SemanticError::BreakTypeConflict { .. }),
-        "unexpected error: {err}"
+    assert_error(
+        "fn f()->i32 { loop { break done; } return 0; }",
+        "no enclosing loop is labeled `done`",
+    );
+    assert_error(
+        "fn f()->i32 { loop { continue done; } return 0; }",
+        "no enclosing loop is labeled `done`",
+    );
+}
+
+#[test]
+fn labels_name_an_enclosing_loop() {
+    let dump = thir(
+        "fn f(bool c) { outer: while c { inner: loop { if c { continue outer; } break outer; } } }",
+    );
+    assert!(dump.contains("outer: while c@b0 {"), "{dump}");
+    assert!(dump.contains("inner: loop {"), "{dump}");
+    assert!(dump.contains("continue outer;"), "{dump}");
+    assert!(dump.contains("break outer;"), "{dump}");
+    // Every loop form takes a label.
+    assert_checks(
+        "fn f(bool c, [2]u8 a) { \
+           a1: loop { break a1; } a2: while c { break a2; } a3: until c { break a3; } \
+           a4: do { break a4; } while c a5: do { continue a5; } until c \
+           a6: for x in a { break a6; } a7: for u8 i in 0 to 3 { continue a7; } \
+           a8: repeat 3 { break a8; } }",
+    );
+    // A label used by sibling loops is fine, and so is an unused one.
+    assert_checks("fn f() { l: loop { break l; } l: loop { break; } }");
+}
+
+#[test]
+fn labels_are_scoped_to_their_loop() {
+    // Only the loops around a `break` are visible to it.
+    assert_error(
+        "fn f() { done: loop { break; } loop { break done; } }",
+        "no enclosing loop is labeled `done`",
+    );
+    // A label names one loop among those around it.
+    assert_error(
+        "fn f() { l: loop { l: loop { break l; } } }",
+        "an enclosing loop is already labeled `l`; give this loop another label",
+    );
+    assert_error(
+        "fn f([2]u8 a) { l: for x in a { l: repeat 2 { } } }",
+        "an enclosing loop is already labeled `l`; give this loop another label",
+    );
+    assert_error(
+        "fn f() { l: loop { } break l; }",
+        "`break` outside of a loop",
     );
 }
 
@@ -639,7 +663,7 @@ fn conditional_loops_record_placement_and_polarity() {
     );
     assert!(dump.contains("while Gt(a@b1, 0_i32) {"), "{dump}");
     assert!(dump.contains("until Eq(a@b1, 5_i32) {"), "{dump}");
-    assert!(dump.contains("} until Lt(a@b1, 0_i32);"), "{dump}");
+    assert!(dump.contains("} until Lt(a@b1, 0_i32)\n"), "{dump}");
 }
 
 // ── Dump format ───────────────────────────────────────────────────────────────
@@ -651,9 +675,9 @@ fn thir_dump_snapshot() {
 // THIR for `main` (fn0)
 #[entry] fn main() -> i32 {
     let x@b0: i32 = 0_i32;
-    (loop: i64) while Lt(x@b0, 10_i32) {
+    while Lt(x@b0, 10_i32) {
         x@b0 Add= 1_i32;
-    };
+    }
     return x@b0;
 }
 ";
@@ -883,10 +907,6 @@ fn tuple_errors() {
         ("fn f()->i32 { let i32 a, bool b = 1, 2; return a; }", |e| {
             matches!(e, SemanticError::TypeMismatch { .. })
         }),
-        (
-            "fn f(&i32 r)->i32 { let (&i32, i32) t = loop { break (@r, 1); }; return 0; }",
-            |e| matches!(e, SemanticError::ReferenceLoop { .. }),
-        ),
     ];
     for (src, check) in cases {
         let found = error(src);
@@ -909,13 +929,12 @@ fn conditional_tuple_literals_take_the_other_operands_type() {
 }
 
 /// `_` leaves its element unconstrained without losing the expected types
-/// of the other elements, through conditionals and loops.
+/// of the other elements, through conditionals.
 #[test]
 fn discarded_elements_keep_the_other_expectations() {
     for src in [
         "fn f(bool c) { let u8 a, _ = (1, true) if c else (2, false); }",
         "fn f(bool c) { var u8 a = 0; a, _ = (1, true) if c else (2, false); }",
-        "fn f() { let u8 a, _ = loop { break (1, true); }; }",
         "fn f(bool c) { let (u8 a, _), _ = ((1, 2), 3) if c else ((4, 5), 6); }",
         "fn f(bool c, (u8, i64) t) { let u8 a, _ = t if c else (1, 2); }",
     ] {
@@ -2016,7 +2035,7 @@ fn for_while_rules() {
     ));
     // The loop it stops is the `for`, whatever surrounds it.
     assert!(
-        check("fn f() -> u8 { loop { for u8 i in 0 to 9 while i < 3 { } break 1; } return 0; }")
+        check("fn f() -> u8 { loop { for u8 i in 0 to 9 while i < 3 { } break; } return 0; }")
             .is_ok()
     );
 }
@@ -2374,18 +2393,6 @@ fn reference_fields_are_set_at_construction() {
 
 #[test]
 fn views_follow_the_reference_rules_through_structs() {
-    // A loop value needs a zero value, which no view has.
-    assert!(matches!(
-        error("struct C { &i32 cur; }\nfn f(&i32 p) { let C c = loop { break C(cur = p); }; }"),
-        SemanticError::ReferenceLoop { .. }
-    ));
-    assert!(matches!(
-        error(
-            "struct C { &i32 cur; }\nstruct D { C c; }\n\
-             fn f(&i32 p) { let D d = loop { break D(c = C(cur = p)); }; }"
-        ),
-        SemanticError::ReferenceLoop { .. }
-    ));
     // Comparing views would be ambiguous between values and identities.
     assert_error(
         "struct C { &i32 cur; }\nfn f(C a, C b) -> bool { return a == b; }",

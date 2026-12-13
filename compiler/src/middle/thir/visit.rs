@@ -43,6 +43,9 @@ pub fn walk_block<'thir, V: Visitor<'thir>>(visitor: &mut V, block: &'thir Block
 }
 
 /// Visits the children of `stmt`, in evaluation order.
+///
+/// For a loop with a post-condition, the body is visited before the
+/// condition.
 pub fn walk_stmt<'thir, V: Visitor<'thir>>(visitor: &mut V, stmt: &'thir Stmt) {
     match &stmt.kind {
         StmtKind::Let { init, .. } => {
@@ -66,19 +69,30 @@ pub fn walk_stmt<'thir, V: Visitor<'thir>>(visitor: &mut V, stmt: &'thir Stmt) {
                 visitor.visit_block(else_block);
             }
         }
-        StmtKind::Break(value) => {
-            if let Some(value) = value {
-                visitor.visit_expr(value);
+        StmtKind::Loop {
+            label: _,
+            condition,
+            increment,
+            body,
+        } => match condition {
+            Some(condition) if condition.placement == super::ConditionPlacement::Before => {
+                visitor.visit_expr(&condition.expr);
+                visitor.visit_block(body);
+                if let Some(increment) = increment {
+                    visitor.visit_block(increment);
+                }
             }
-        }
-        StmtKind::Continue => {}
+            Some(condition) => {
+                visitor.visit_block(body);
+                visitor.visit_expr(&condition.expr);
+            }
+            None => visitor.visit_block(body),
+        },
+        StmtKind::Break(_) | StmtKind::Continue(_) => {}
     }
 }
 
 /// Visits the children of `expr`, in evaluation order.
-///
-/// For a loop with a post-condition, the body is visited before the
-/// condition.
 pub fn walk_expr<'thir, V: Visitor<'thir>>(visitor: &mut V, expr: &'thir Expr) {
     match &expr.kind {
         ExprKind::Literal(_) | ExprKind::Binding(_) => {}
@@ -114,23 +128,5 @@ pub fn walk_expr<'thir, V: Visitor<'thir>>(visitor: &mut V, expr: &'thir Expr) {
             visitor.visit_expr(then_expr);
             visitor.visit_expr(else_expr);
         }
-        ExprKind::Loop {
-            condition,
-            increment,
-            body,
-        } => match condition {
-            Some(condition) if condition.placement == super::ConditionPlacement::Before => {
-                visitor.visit_expr(&condition.expr);
-                visitor.visit_block(body);
-                if let Some(increment) = increment {
-                    visitor.visit_block(increment);
-                }
-            }
-            Some(condition) => {
-                visitor.visit_block(body);
-                visitor.visit_expr(&condition.expr);
-            }
-            None => visitor.visit_block(body),
-        },
     }
 }

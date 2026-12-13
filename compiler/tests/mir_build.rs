@@ -34,16 +34,6 @@ fn array_equality_mir_size_is_independent_of_length() {
     }
 }
 
-#[test]
-fn array_zero_values_remain_compact_at_maximum_length() {
-    let dump = mir("fn f()->[4294967295]u8 { return loop { break; }; }");
-    assert!(
-        dump.len() < 4096,
-        "an array zero value must not expand its elements"
-    );
-    assert!(dump.contains("const zero::<[4294967295]u8>"), "{dump}");
-}
-
 /// Runs the front end and type checking on `src`, then builds and verifies
 /// its MIR.
 fn build(src: &str) -> MirProgram {
@@ -122,8 +112,8 @@ fn every_construct_builds_verified_mir() {
         "fn f(i32 n)->i32 { var i32 a = n; until a == 0 { a--; } return a; }",
         "fn f(i32 n)->i32 { var i32 a = n; do { a--; } while a > 0 return a; }",
         "fn f(i32 n)->i32 { var i32 a = n; do { a--; } until a < 0 return a; }",
-        "fn f(i32 n)->i32 { var i32 a = n; let i32 x = loop { if a > 9 { break a; } a++; }; return x; }",
-        "fn f(i32 a)->i32 { return loop { break loop { break a; }; }; }",
+        "fn f(i32 n)->i32 { var i32 a = n; o: loop { loop { if a > 9 { break o; } a++; continue o; } } return a; }",
+        "fn f(bool c)->i32 { o: for u8 i in 0 to 3 { repeat 2 { continue o if c; break o; } } return 0; }",
         "fn f(i32 n)->i32 { var i32 a = n; loop { if a > 3 { break; } a++; continue; } return a; }",
         "fn f()->i32 r { r = 5; return r; }",
         "fn f(i32 n)->i32 { return 1 if n < 2 else n * f(n - 1); }",
@@ -141,20 +131,18 @@ fn small_program_snapshot() {
 fn main() -> i32 {
     let i32 _0;
     let i32 _1;
-    let i64 _2;
-    let bool _3;
+    let bool _2;
     debug x => _1;
 
     bb0: {
         StorageLive(_1);
         _1 = const 0_i32;
-        _2 = const 0_i64;
         goto -> bb1;
     }
 
     bb1: {
-        _3 = Lt(copy _1, const 10_i32);
-        switchInt(copy _3) -> [0: bb3, otherwise: bb2];
+        _2 = Lt(copy _1, const 10_i32);
+        switchInt(copy _2) -> [0: bb3, otherwise: bb2];
     }
 
     bb2: {
@@ -346,25 +334,23 @@ fn infinite_loop_without_break_diverges() {
 }
 
 #[test]
-fn loop_value_comes_from_break() {
-    let dump =
-        mir("fn f(i32 n)->i32 { var i32 a = n; return loop { if a > 3 { break a; } a++; }; }");
-    assert_in_order(
-        &dump,
-        &[
-            "_0 = const 0_i32;",
-            "goto -> bb1;",
-            "_0 = copy _2;",
-            "goto -> bb4;",
-        ],
+fn labeled_jumps_leave_the_scopes_of_the_inner_loops() {
+    let dump = mir(
+        "fn f(i32 n)->i32 { var i32 a = n; outer: while a > 0 { let i32 t = a; \
+         loop { let i32 u = t; if u == 3 { continue outer; } if u == 5 { break outer; } a--; break; } } \
+         return a; }",
     );
+    // `u` dies on both labeled jumps and on the inner `break`; `t` dies on
+    // both labeled jumps and on the back edge of the outer loop.
+    assert_eq!(dump.matches("StorageDead(_5);").count(), 3, "{dump}");
+    assert_eq!(dump.matches("StorageDead(_4);").count(), 3, "{dump}");
 }
 
 #[test]
 fn until_loop_swaps_the_switch_targets() {
     let dump = mir("fn f(i32 n)->i32 { var i32 a = n; until a == 0 { a--; } return a; }");
     assert!(
-        dump.contains("switchInt(copy _4) -> [0: bb2, otherwise: bb3];"),
+        dump.contains("switchInt(copy _3) -> [0: bb2, otherwise: bb3];"),
         "{dump}"
     );
 }
@@ -398,7 +384,7 @@ fn break_and_continue_end_storage_of_inner_scopes() {
          if t == 5 { break; } a--; } return a; }",
     );
     // `t` dies on the `continue` edge, the `break` edge, and the back edge.
-    assert_eq!(dump.matches("StorageDead(_5);").count(), 3, "{dump}");
+    assert_eq!(dump.matches("StorageDead(_4);").count(), 3, "{dump}");
 }
 
 #[test]

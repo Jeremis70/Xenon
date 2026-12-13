@@ -137,7 +137,7 @@ increment(@n); // n is now 6
 Struct fields may be references. Rebinding a reference field depends on its
 holder, writing through it on the field's type, and every reference field is
 set when the struct is built. A type with a reference anywhere in it (a
-*view*) cannot be the value of a loop, nor be compared with `==`.
+*view*) cannot be compared with `==`.
 
 References are non-owning and are intended to provide borrowed access rather
 than allocation or destruction. They do not replace the ownership of the

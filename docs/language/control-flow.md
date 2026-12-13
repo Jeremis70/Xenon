@@ -118,73 +118,92 @@ repeat 3 { beeps += 1; }
 ```text
 break;
 break label;
-break value;
-break label value;
 
 continue;
 continue label;
 ```
 
+`break` leaves a loop. `continue` starts its next iteration: a `for` loop
+moves on to the next element, and a `do` loop tests its condition first.
+Without a label, both act on the innermost loop.
+
 ## Loop labels
 
-```xe planned
-var u32 n = 0;
-label: while (n < 10) {             // planned: loop labels
-    n++;
-    if (n == 5) { continue label; } // continues the next iteration of the labeled loop
-    break label;                    // breaks out of the labeled loop
+A label names a loop. It is written before the loop, followed by `:`, and
+any loop can have one: `loop`, `while`, `until`, `do`, `for` and `repeat`.
+From anywhere inside that loop, even inside loops nested in it,
+`break label;` and `continue label;` act on the labeled loop.
+
+```xe
+var u32 count = 0;
+rows: for u32 row in 0 until 10 {
+    for u32 col in 0 until 10 {
+        if col > row { continue rows; }    // go on with the next row
+        if row * col == 42 { break rows; } // leave both loops
+        count++;
+    }
 }
 ```
 
-## Loop values
+Only loops can be labeled. A label is visible only inside its loop. It
+cannot reuse the label of a loop around it, but loops side by side may
+share one.
 
-Loops may produce values through `break`.
+## Loops produce no value
+
+Loops are statements. A loop cannot be used as a value, and `break` takes
+no value:
+
+```xe
+let bool done = true;
+loop {
+    if done { break 5; }    // error: loops don't produce values; assign a variable or return from a helper function
+}
+```
+
+To get a result out of a loop, assign a variable declared before it:
+
+```xe
+let [5]i32 readings = [3, -1, 4, 0, 5];
+var bool has_negative = false;
+for x in readings {
+    if x < 0 {
+        has_negative = true;
+        break;
+    }
+}
+```
+
+or put the loop in a helper function and `return` the result from inside
+it:
+
+```xe
+fn first_multiple(u32 factor, u32 above) -> u32 {
+    var u32 n = above + 1;
+    loop {
+        if n % factor == 0 { return n; }
+        n++;
+    }
+}
+```
+
+## Everything at once
 
 ```xe
 let bool condition = true;
-let u8 x = loop {
-    if (condition) { break 5; }
-};
-```
-
-A conditional loop that ends without a `break` value takes the value
-written after it:
-
-```xe planned
-let bool condition = true;
-let u8 x = while (condition) {  // planned: values of conditional loops
-    if (condition) { break 5; }
-} break 0; // If the loop exits without hitting a `break` with a value, this is the result.
-```
-
-## Loop `else`
-
-```xe planned
-let bool condition = false;
-while (condition) {
+var u8 outer_value = 0;
+outer: while condition {
     // body
-} else {                        // planned: loop `else`
-    // runs only if the loop never executed
+    inner: while condition {
+        // body
+        if condition { continue inner; }
+        if condition {
+            outer_value = 5;
+            break outer;
+        }
+    }
 }
 ```
-
-## Loop with everything at once:
-
-```xe planned
-let bool condition = true;
-outer: u8 outer_value = while (condition) {   // planned: labels, loop values, loop `else`
-    // body
-    inner: u8 inner_value = while (condition) {
-        // body
-        if (condition) { continue inner; }
-        if (condition) { break inner 5; }
-    } else {
-        // runs only if the inner loop never executed
-    }
-} else {
-    // runs only if the loop never executed
-} break 0;
-```     
 
 ## Conditional expressions
 

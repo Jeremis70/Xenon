@@ -103,6 +103,9 @@ pub enum LowerErrorKind {
     #[error("`continue` outside of a loop")]
     ContinueOutsideLoop,
 
+    #[error("no enclosing loop is labeled `{0}`")]
+    UnknownLabel(String),
+
     #[error("left more loops than were entered")]
     UnbalancedLoops,
 
@@ -110,9 +113,6 @@ pub enum LowerErrorKind {
     MalformedStruct(Type),
     #[error("array expression has non-array type `{0}`")]
     MalformedArray(Type),
-
-    #[error("type `{0}` has no zero value")]
-    NoZeroValue(Type),
 }
 
 /// Lowers a whole program.
@@ -256,13 +256,6 @@ impl<'thir> Builder<'thir> {
             .flatten()
             .ok_or(LowerErrorKind::UnboundBinding(binding))
     }
-}
-
-/// The rvalue `const 0` of type `ty`.
-fn zero_rvalue(ty: &Type, structs: &StructTable) -> Result<Rvalue, LowerErrorKind> {
-    let zero =
-        Constant::zero(ty, structs).ok_or_else(|| LowerErrorKind::NoZeroValue(ty.clone()))?;
-    Ok(Rvalue::Use(Operand::constant(zero)))
 }
 
 /// The declaration of the MIR local of `binding`.

@@ -1,8 +1,7 @@
 //! Lowering of control flow: `if`, loops, `break`, `continue`, and
 //! `return`.
 //!
-//! Block layout of the three loop forms, after the destination has been
-//! zero-initialized:
+//! Block layout of the three loop forms:
 //!
 //! ```text
 //! loop { B }           while c { B }               do { B } while c
@@ -22,14 +21,14 @@
 
 use crate::middle::thir::{Block, ConditionPlacement, Expr, LoopCondition};
 use crate::source::Span;
-use crate::types::Type;
 
 use super::super::{BasicBlock, Operand, Place, RETURN_PLACE, SwitchTargets, TerminatorKind};
 use super::scope::{LoopJump, LoopScope};
-use super::{Builder, Flow, LowerErrorKind, LowerResult, zero_rvalue};
+use super::{Builder, Flow, LowerErrorKind, LowerResult};
 
 /// The pieces of a THIR loop.
 pub(super) struct LoopParts<'thir> {
+    pub(super) label: Option<&'thir str>,
     pub(super) condition: Option<&'thir LoopCondition>,
     /// Run after each iteration and on `continue`.
     pub(super) increment: Option<&'thir Block>,
@@ -138,32 +137,27 @@ impl Builder<'_> {
         }
     }
 
-    /// Lowers a loop into `destination`, which holds the value of the
-    /// `break` that leaves it, or zero.
+    /// Lowers a loop statement.
     pub(super) fn lower_loop(
         &mut self,
         block: BasicBlock,
-        destination: Place,
-        ty: &Type,
         parts: LoopParts<'_>,
         span: Span,
     ) -> LowerResult<()> {
         let LoopParts {
+            label,
             condition,
             increment,
             body,
         } = parts;
         let source_info = self.source_info(span);
-        let zero = zero_rvalue(ty, self.structs)?;
-        self.cfg
-            .push_assign(block, source_info, destination.clone(), zero);
 
         let start = self.cfg.new_block();
         self.cfg.goto(block, source_info, start);
 
         let frame = match condition {
             None => {
-                self.push_loop(destination, Some(start), None);
+                self.push_loop(label, Some(start), None);
                 self.lower_loop_body(start, start, body)?
             }
             Some(condition) if condition.placement == ConditionPlacement::Before => {
@@ -174,15 +168,15 @@ impl Builder<'_> {
                 self.switch_loop(test_end, discr, condition, body_start, exit, span);
                 match increment {
                     None => {
-                        self.push_loop(destination, Some(start), Some(exit));
+                        self.push_loop(label, Some(start), Some(exit));
                         self.lower_loop_body(body_start, start, body)?
                     }
                     Some(increment) => {
                         // The latch running the increment is the continue
                         // target, created if anything reaches it.
-                        self.push_loop(destination, None, Some(exit));
+                        self.push_loop(label, None, Some(exit));
                         if let Flow::Continue(end, ()) = self.lower_block(body_start, body)? {
-                            let (_, latch) = self.loop_target(LoopJump::Continue)?;
+                            let (_, latch) = self.loop_target(LoopJump::Continue, None)?;
                             self.cfg.goto(end, source_info, latch);
                         }
                         // Lowered inside the loop, so that a `break` in the
@@ -199,10 +193,10 @@ impl Builder<'_> {
             Some(condition) => {
                 // `start` is the body; the latch testing the condition is
                 // the continue target, created if anything reaches it.
-                self.push_loop(destination, None, None);
+                self.push_loop(label, None, None);
                 let body_flow = self.lower_block(start, body)?;
                 if let Flow::Continue(end, ()) = body_flow {
-                    let (_, latch) = self.loop_target(LoopJump::Continue)?;
+                    let (_, latch) = self.loop_target(LoopJump::Continue, None)?;
                     self.cfg.goto(end, source_info, latch);
                 }
                 let mut frame = self.pop_loop()?;
@@ -258,37 +252,17 @@ impl Builder<'_> {
         self.switch_bool(block, discr, if_true, if_false, span);
     }
 
-    /// Lowers `break`, storing `value` as the loop's value.
-    pub(super) fn lower_break(
-        &mut self,
-        block: BasicBlock,
-        value: Option<&Expr>,
-        span: Span,
-    ) -> LowerResult<()> {
-        let block = match value {
-            Some(value) => {
-                let destination = self.innermost_loop()?.destination.clone();
-                unpack!(self.into(block, destination, value)).0
-            }
-            None => block,
-        };
-        self.lower_loop_jump(block, LoopJump::Break, span)
-    }
-
-    /// Lowers `continue`.
-    pub(super) fn lower_continue(&mut self, block: BasicBlock, span: Span) -> LowerResult<()> {
-        self.lower_loop_jump(block, LoopJump::Continue, span)
-    }
-
-    /// Leaves the scopes inside the innermost loop and jumps to the target
-    /// of `jump`.
-    fn lower_loop_jump(
+    /// Lowers `break` or `continue`: leaves the scopes inside the loop
+    /// labeled `label`, or the innermost one, and jumps to the target of
+    /// `jump`.
+    pub(super) fn lower_loop_jump(
         &mut self,
         block: BasicBlock,
         jump: LoopJump,
+        label: Option<&str>,
         span: Span,
     ) -> LowerResult<()> {
-        let (depth, target) = self.loop_target(jump)?;
+        let (depth, target) = self.loop_target(jump, label)?;
         self.exit_scopes(block, depth, span);
         let source_info = self.source_info(span);
         self.cfg.goto(block, source_info, target);
