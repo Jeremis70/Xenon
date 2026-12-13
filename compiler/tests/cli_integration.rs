@@ -1733,6 +1733,23 @@ fn reference_named_results_run() {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
+fn multi_index_targets_are_located_before_the_value() {
+    // The value rebinds `refs[0]` to `c`, but both targets were located
+    // first: `a` and `b` are written, `c` is not.
+    let items = "fn rebind(&mut [2]&mut i32 refs, &mut i32 c) -> i32 { refs[0] = c; return 5; }";
+    let body = "var i32 a = 1; var i32 b = 2; var i32 c = 3; \
+        var [2]&mut i32 refs = [@a, @b]; \
+        refs[0, 1] = rebind(@refs, @c); \
+        if a != 5 { return 1; } if b != 5 { return 2; } if c != 3 { return 3; } \
+        return 42;";
+    for args in [vec![], vec!["-O", "3"]] {
+        let source = format!("{items}\n#[entry] fn main()->u8 {{ {body} }}");
+        assert_eq!(run_status_with(&source, &args).code(), Some(42));
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
 fn labeled_loops_run() {
     // Counts the pairs (i, j) with j < i, skipping the rest of a row at
     // j == 3 and leaving both loops at i == 6: 0+1+2+3+3+3 = 12, then the

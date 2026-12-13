@@ -13,10 +13,13 @@
 //! The analysis is flow-insensitive. For each local it collects the locals
 //! whose storage the local's references may point into (its *targets*) and
 //! the reference parameters whose memory they may point into (its
-//! *params*), then iterates to a fixed point. Raw pointers are the escape
-//! hatch and are not tracked: taking a raw address or reading through a raw
-//! pointer gives an untracked value. A call's result may refer to anything
-//! its arguments refer to.
+//! *params*), then iterates to a fixed point. A place reached through
+//! references lives in the memory its last reference points into, followed
+//! level by level. Raw pointers are the escape hatch and are not tracked:
+//! taking a raw address or reading through a raw pointer gives an untracked
+//! value. A call's result may refer to anything its arguments refer to, and
+//! the callee may store what the other arguments refer to through any
+//! `&mut` argument that leads to a view.
 
 use std::collections::BTreeSet;
 
@@ -108,12 +111,12 @@ impl Facts {
 }
 
 /// Where a place lives.
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, PartialEq)]
 enum Source {
     /// In the storage of the local itself.
     Storage(Local),
-    /// Behind a reference held by the local.
-    Through(Local),
+    /// Behind references: in the memory these facts describe.
+    Through(Facts),
     /// Behind a raw pointer: not tracked.
     Raw,
 }
@@ -184,18 +187,44 @@ impl Escape<'_> {
                 args, destination, ..
             } = &data.terminator.kind
             {
+                let location = data.terminator_location(block);
+                let facts: Vec<Facts> = args.iter().map(|arg| self.operand(arg)).collect();
                 let mut value = Facts::default();
-                for arg in args {
-                    value.join(&self.operand(arg));
+                for arg in &facts {
+                    value.join(arg);
                 }
-                visit(self, data.terminator_location(block), destination, value);
+                visit(self, location, destination, value);
+                // The callee may store what the other arguments refer to
+                // through a `&mut` argument leading to a view.
+                for (index, arg) in args.iter().enumerate() {
+                    let Operand::Copy(place) = arg else {
+                        continue;
+                    };
+                    let target_is_view = matches!(
+                        place_ty(place, body, self.structs),
+                        Ok(Type::Reference(inner, mutability))
+                            if mutability.is_mut() && self.is_view(inner)
+                    );
+                    if !target_is_view {
+                        continue;
+                    }
+                    let mut stored = Facts::default();
+                    for (other, facts) in facts.iter().enumerate() {
+                        if other != index {
+                            stored.join(facts);
+                        }
+                    }
+                    let mut target = place.clone();
+                    target.projection.push(ProjectionElem::Deref);
+                    visit(self, location, &target, stored);
+                }
             }
         }
     }
 
     /// Where `place` lives.
     fn source(&self, place: &Place) -> Source {
-        let mut through = false;
+        let mut memory: Option<Facts> = None;
         for (index, elem) in place.projection.iter().enumerate() {
             if *elem != ProjectionElem::Deref {
                 continue;
@@ -205,21 +234,41 @@ impl Escape<'_> {
                 projection: place.projection[..index].to_vec(),
             };
             match place_ty(&prefix, self.body, self.structs) {
-                Ok(Type::Reference(..)) => through = true,
+                Ok(Type::Reference(..)) => {
+                    memory = Some(match memory {
+                        None => self.facts[place.local].clone(),
+                        Some(memory) => self.load(&memory),
+                    });
+                }
                 _ => return Source::Raw,
             }
         }
-        if through {
-            Source::Through(place.local)
-        } else {
-            Source::Storage(place.local)
+        match memory {
+            Some(memory) => Source::Through(memory),
+            None => Source::Storage(place.local),
         }
+    }
+
+    /// What the references stored in `memory` may point into. Those stored
+    /// in a parameter's memory point into the caller's.
+    fn load(&self, memory: &Facts) -> Facts {
+        let mut facts = Facts {
+            targets: BTreeSet::new(),
+            params: memory.params.clone(),
+        };
+        for &target in &memory.targets {
+            facts.join(&self.facts[target]);
+        }
+        facts
     }
 
     fn operand(&self, operand: &Operand) -> Facts {
         match operand {
+            // A value without references carries no facts.
+            Operand::Copy(place) if !self.holds_view(place) => Facts::default(),
             Operand::Copy(place) => match self.source(place) {
-                Source::Storage(local) | Source::Through(local) => self.facts[local].clone(),
+                Source::Storage(local) => self.facts[local].clone(),
+                Source::Through(memory) => self.load(&memory),
                 Source::Raw => Facts::default(),
             },
             Operand::Constant(_) => Facts::default(),
@@ -234,7 +283,7 @@ impl Escape<'_> {
                     targets: BTreeSet::from([local]),
                     params: BTreeSet::new(),
                 },
-                Source::Through(local) => self.facts[local].clone(),
+                Source::Through(memory) => memory,
                 Source::Raw => Facts::default(),
             },
             Rvalue::Aggregate(_, operands) => {
@@ -262,9 +311,9 @@ impl Escape<'_> {
         match self.source(place) {
             Source::Storage(local) => self.facts[local].join(value),
             // The write lands in whatever the reference points to.
-            Source::Through(local) => {
+            Source::Through(memory) => {
                 let mut changed = false;
-                for target in self.facts[local].targets.clone() {
+                for target in memory.targets {
                     changed |= self.facts[target].join(value);
                 }
                 changed
@@ -283,8 +332,8 @@ impl Escape<'_> {
         let origin = self.origin(target);
         match self.source(place) {
             Source::Storage(RETURN_PLACE) => Some(AnalysisErrorKind::EscapingReference { origin }),
-            Source::Through(local) => {
-                let param = *self.facts[local].params.first()?;
+            Source::Through(memory) => {
+                let param = *memory.params.first()?;
                 Some(AnalysisErrorKind::StoredReference {
                     origin,
                     param: self.name(param),

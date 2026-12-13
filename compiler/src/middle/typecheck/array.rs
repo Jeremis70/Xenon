@@ -2,7 +2,7 @@
 
 use num_bigint::BigInt;
 
-use crate::error::{SemanticError, SemanticResult, WriteAccess};
+use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ops::{CastKind, IndirectionKind};
 use crate::middle::thir::{Expr, ExprKind, Literal, Stmt, StmtKind};
@@ -150,10 +150,27 @@ impl FnCtxt<'_, '_> {
             return Err(SemanticError::NotAPlaceExpression { span });
         };
         let base = deref_all(self.check_place(base)?);
-        self.check_writable(&base, WriteAccess::Assign, false)?;
+        let first = indices
+            .first()
+            .ok_or(SemanticError::NotAPlaceExpression { span })?;
+        // The first element, on the path as written, picks the level every
+        // element is written at and checks that it can be written: the
+        // other elements share its base and its types.
+        let probe = self.check_index(base.clone(), first, span)?;
+        let depth = levels(&probe.ty).len();
+        let (probe, value) = self.check_assignment(probe, value)?;
+        let level = depth - levels(&probe.ty).len();
+
+        // Each target is located before the value is evaluated, down to
+        // the level written, through references the escape check follows.
         let base_ty = base.ty.clone();
+        let mutability = if level == 0 {
+            Mutability::Mut
+        } else {
+            Mutability::Not
+        };
         let pointer = Expr {
-            ty: Type::Reference(Box::new(base_ty.clone()), Mutability::Mut),
+            ty: Type::Reference(Box::new(base_ty.clone()), mutability),
             span,
             kind: ExprKind::AddressOf {
                 kind: IndirectionKind::Reference,
@@ -168,13 +185,13 @@ impl FnCtxt<'_, '_> {
         };
         let mut places = Vec::with_capacity(indices.len());
         for index in indices {
-            let place = self.check_index(base.clone(), index, span)?;
+            let place = deref_n(self.check_index(base.clone(), index, span)?, level);
             let ty = place.ty.clone();
             let pointer = Expr {
-                ty: Type::Pointer(Box::new(ty.clone()), Mutability::Mut),
+                ty: Type::Reference(Box::new(ty.clone()), Mutability::Mut),
                 span,
                 kind: ExprKind::AddressOf {
-                    kind: IndirectionKind::Pointer,
+                    kind: IndirectionKind::Reference,
                     place: Box::new(place),
                 },
             };
@@ -185,18 +202,8 @@ impl FnCtxt<'_, '_> {
                 span,
             });
         }
-        let first = places
-            .first()
-            .cloned()
-            .ok_or(SemanticError::NotAPlaceExpression { span })?;
-        // Every element is written at the level the first one is.
-        let depth = levels(&first.ty).len();
-        let (first, value) = self.check_assignment(first, value)?;
-        let level = depth - levels(&first.ty).len();
         let value = self.array_temp(value, out);
         for place in places {
-            let place = deref_n(place, level);
-            self.check_writable(&place, WriteAccess::Assign, false)?;
             out.push(Stmt {
                 kind: StmtKind::Assign {
                     place,

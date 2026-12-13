@@ -11,7 +11,7 @@ use crate::source::Span;
 use crate::types::Type;
 
 use super::literal::{LiteralClass, literal_class};
-use super::place::{deref_all, deref_to};
+use super::place::{convert, deref_all, deref_to};
 use super::tuple::tuple_expr;
 use super::{Expectation, FnCtxt, SELF_NAME};
 
@@ -43,6 +43,10 @@ impl FnCtxt<'_, '_> {
     /// A reference is read as far as `expected` asks: up to a level of the
     /// expected type, or else down to the value it leads to.
     ///
+    /// A `&mut T` or `*mut T` read where a `&T` or `*T` is expected is
+    /// converted here, so that the branches of a conditional and the
+    /// elements of a tuple are converted before they are combined.
+    ///
     /// The expectation is only a hint: the result may have another type,
     /// which callers that require `expected` reject with [`Self::coerce`].
     pub(super) fn check_expr(
@@ -50,8 +54,11 @@ impl FnCtxt<'_, '_> {
         expr: &ast::Expr,
         expected: Option<&Type>,
     ) -> SemanticResult<Expr> {
-        let checked = self.check_expr_raw(expr, expected)?;
-        Ok(deref_to(checked, expected))
+        let checked = deref_to(self.check_expr_raw(expr, expected)?, expected);
+        Ok(match expected {
+            Some(expected) => convert(checked, expected),
+            None => checked,
+        })
     }
 
     /// Checks `expr` like [`Self::check_expr`], but without following the
@@ -484,7 +491,12 @@ pub(super) fn needs_context(expr: &ast::Expr) -> bool {
 
 /// The conditional expression `then_expr if condition else else_expr`,
 /// whose branches must have one type.
-fn if_else(condition: Expr, then_expr: Expr, else_expr: Expr, span: Span) -> SemanticResult<Expr> {
+pub(super) fn if_else(
+    condition: Expr,
+    then_expr: Expr,
+    else_expr: Expr,
+    span: Span,
+) -> SemanticResult<Expr> {
     if then_expr.ty != else_expr.ty {
         return Err(SemanticError::TypeMismatch {
             expected: then_expr.ty.to_string(),

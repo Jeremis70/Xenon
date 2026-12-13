@@ -21,7 +21,7 @@ use crate::middle::thir::{BindingKind, Expr, ExprKind, Literal};
 use crate::source::Span;
 use crate::types::Type;
 
-use super::expr::needs_context;
+use super::expr::{if_else, needs_context};
 use super::{FnCtxt, SELF_NAME};
 
 /// The types reached from `ty` by following references one at a time: `ty`
@@ -100,6 +100,27 @@ pub(super) fn convert(expr: Expr, expected: &Type) -> Expr {
     }
 }
 
+/// The levels at which `value` is assigned to a place whose references
+/// lead through `chain`: the first type along the references of `value`
+/// that is, or converts to, a type of `chain` picks both, as
+/// `(value level, place level)`.
+fn assignment_level(chain: &[Type], value: &Expr) -> SemanticResult<(usize, usize)> {
+    let values = levels(&value.ty);
+    for (value_level, value_ty) in values.iter().enumerate() {
+        if let Some(level) = chain
+            .iter()
+            .position(|ty| ty == value_ty || value_ty.coerces_to(ty))
+        {
+            return Ok((value_level, level));
+        }
+    }
+    Err(SemanticError::TypeMismatch {
+        expected: chain.last().expect("never empty").to_string(),
+        found: values.last().expect("never empty").to_string(),
+        span: value.span,
+    })
+}
+
 /// What makes a place read-only, as found by [`FnCtxt::blame`].
 enum Blame<'e> {
     /// A binding that cannot be changed.
@@ -146,12 +167,26 @@ impl FnCtxt<'_, '_> {
         place: Expr,
         value: &ast::Expr,
     ) -> SemanticResult<(Expr, Expr)> {
+        if let Ast::IfElse {
+            condition,
+            then_branch,
+            else_branch,
+        } = &value.kind
+            && !needs_context(value)
+        {
+            return self.assign_conditional(place, condition, then_branch, else_branch, value.span);
+        }
         if !needs_context(value) {
             let value = self.check_expr_raw(value, None)?;
             return self.resolve_assignment(place, value);
         }
         let chain = levels(&place.ty);
         let value_level = chain.len() - 1;
+        if let Ast::IfElse { .. } = &value.kind {
+            let level = self.context_level(&chain, value)?;
+            let value = self.check_expr_has_type(value, &chain[level])?;
+            return self.finish_assignment(place, level, value);
+        }
         if let Ast::AddressOf(operand) = &value.kind {
             let target = self.check_place(operand)?;
             let level = chain
@@ -180,20 +215,69 @@ impl FnCtxt<'_, '_> {
         value: Expr,
     ) -> SemanticResult<(Expr, Expr)> {
         let chain = levels(&place.ty);
-        let values = levels(&value.ty);
-        for (value_level, value_ty) in values.iter().enumerate() {
-            if let Some(level) = chain
-                .iter()
-                .position(|ty| ty == value_ty || value_ty.coerces_to(ty))
-            {
-                let value = self.coerce(deref_n(value, value_level), &chain[level])?;
-                return self.finish_assignment(place, level, value);
+        let (value_level, level) = assignment_level(&chain, &value)?;
+        let value = self.coerce(deref_n(value, value_level), &chain[level])?;
+        self.finish_assignment(place, level, value)
+    }
+
+    /// Checks `place = then_branch if condition else else_branch`, where
+    /// at least one branch has a type of its own: that branch picks the
+    /// levels, as a plain value does, and the other is read to match.
+    fn assign_conditional(
+        &mut self,
+        place: Expr,
+        condition: &ast::Expr,
+        then_branch: &ast::Expr,
+        else_branch: &ast::Expr,
+        span: Span,
+    ) -> SemanticResult<(Expr, Expr)> {
+        let condition = self.check_condition(condition)?;
+        let chain = levels(&place.ty);
+        let then_first = !needs_context(then_branch);
+        let (probe, other) = if then_first {
+            (then_branch, else_branch)
+        } else {
+            (else_branch, then_branch)
+        };
+        let probe = self.check_expr_raw(probe, None)?;
+        let (value_level, level) = assignment_level(&chain, &probe)?;
+        let expected = &chain[level];
+        let probe = self.coerce(deref_n(probe, value_level), expected)?;
+        let other = if needs_context(other) {
+            self.check_expr(other, Some(expected))?
+        } else {
+            deref_to(self.check_expr_raw(other, None)?, Some(expected))
+        };
+        let other = self.coerce(other, expected)?;
+        let (then_expr, else_expr) = if then_first {
+            (probe, other)
+        } else {
+            (other, probe)
+        };
+        let value = if_else(condition, then_expr, else_expr, span)?;
+        self.finish_assignment(place, level, value)
+    }
+
+    /// The level of `chain` a value that takes its type from context is
+    /// assigned at: for `@x`, the level whose pointee is the type of `x`;
+    /// for a conditional, the level of its first branch; otherwise the
+    /// value at the end of the references.
+    fn context_level(&mut self, chain: &[Type], value: &ast::Expr) -> SemanticResult<usize> {
+        let value_level = chain.len() - 1;
+        Ok(match &value.kind {
+            Ast::AddressOf(operand) => {
+                let target = self.check_place(operand)?;
+                chain
+                    .iter()
+                    .position(|ty| ty.pointee() == Some(&target.ty))
+                    .unwrap_or(if chain[0].is_indirect() {
+                        0
+                    } else {
+                        value_level
+                    })
             }
-        }
-        Err(SemanticError::TypeMismatch {
-            expected: chain.last().expect("never empty").to_string(),
-            found: values.last().expect("never empty").to_string(),
-            span: value.span,
+            Ast::IfElse { then_branch, .. } => self.context_level(chain, then_branch)?,
+            _ => value_level,
         })
     }
 
