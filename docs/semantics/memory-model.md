@@ -305,22 +305,60 @@ for u32 i in 0 until 3
 
 ### Calls
 
-The check looks at one function at a time; at a call, it only knows the
-callee's signature, and assumes the worst of it:
+The check looks at one function at a time. At a call, it knows what the
+callee does with its arguments from the callee's *summary*:
 
-- a returned reference or view may point into any reference argument
-  (the receiver too), and keeps all of their loans live while it is used;
-- after the call, what a `&mut` argument refers to may hold references
-  from every other argument, and keeps their loans live while it is used.
+- which arguments a returned reference or view may point into: it keeps
+  their loans live while it is used;
+- which arguments' references the callee may store in what each `&mut`
+  argument refers to: they stay borrowed while that is used;
+- which parts of what a `&mut` argument refers to the callee reads or
+  writes: the call conflicts only with loans of those parts.
+
+The summary of a function is worked out from its body, through the calls
+it makes, recursive ones too. A function without a body gets the summary
+that assumes the worst of its signature: the result may point into every
+reference argument, every `&mut` argument may receive every other
+argument's references, and the callee may write all of what its `&mut`
+arguments refer to. When `pub` exists, public functions will get that
+summary too, so that their bodies are not part of their interface.
 
 ```xe
-fn first(&[2]i32 a) -> &i32 { return @a[0]; }
+fn first(&[2]i32 a, &[2]i32 b) -> &i32 { return @a[0]; }
 
 var [2]i32 arr = [1, 2];
-let &i32 r = first(@arr);
-arr[1] = 5;   // error: cannot write `arr[_]` while `arr` is borrowed
+var [2]i32 other = [3, 4];
+let &i32 r = first(@arr, @other);
+other[1] = 5;   // fine: the result does not point into `other`
+arr[1] = 5;     // error: cannot write `arr[_]` while `arr` is borrowed
 let i32 v = r;
 ```
+
+A method that only touches some fields of `self` conflicts with loans of
+those fields only:
+
+```xe
+struct Bag { [2]i32 items; u32 count; }
+
+impl Bag
+{
+    fn bump(&mut self) { self.count += 1; }
+    fn clear(&mut self) { self.items[0] = 0; }
+}
+
+fn walk(&mut Bag b)
+{
+    for i32 item in b.items
+    {
+        b.bump();    // fine: `bump` only writes `b.count`
+        b.clear();   // error: cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed
+    }
+}
+```
+
+Only the `&mut` the call itself takes is narrowed this way: a method's
+receiver, or a `&mut` variable passed on. `f(@b)` borrows all of `b`
+before the call.
 
 A view passed by value carries its loans the same way. A function may not
 store into what a parameter refers to a reference into that same place:
@@ -418,6 +456,5 @@ used.
 Future revisions should define:
 
 - ownership model and move/copy behavior,
-- precise summaries of calls to private functions,
 - aliasing guarantees and undefined behavior boundaries,
 - value vs object identity semantics.

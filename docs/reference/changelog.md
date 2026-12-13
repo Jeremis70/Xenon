@@ -79,8 +79,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   Copying a `&mut` reborrows it, and the `&mut` a method call takes of its
   receiver only takes effect at the call (`list.push(list.length)`).
   Distinct fields are separate places; the elements of an array are one.
-  Calls are understood from the signature: a returned reference keeps every
-  reference argument borrowed. A reference may not outlive what it refers
+  A call is understood from what the callee's body does, recursion
+  included: a returned reference keeps borrowed only the arguments it may
+  point into, and a method conflicts only with loans of the fields of
+  `self` it reads or writes. Functions without a body are understood from
+  their signature. A reference may not outlive what it refers
   to: returning or storing a reference to a local, a by-value parameter or
   a temporary is an error, and so is using a reference to a local after
   its block ends. Raw pointers are not tracked. Errors show where the loan

@@ -32,7 +32,7 @@ mod liveness;
 mod runtime;
 mod zero_sized;
 
-pub use borrowck::{AccessDesc, BorrowConflict, FnSummary, RefOrigin};
+pub use borrowck::{AccessDesc, BorrowConflict, RefOrigin};
 pub use flow::{
     AnalysisError, AnalysisErrorKind, AnalysisErrors, ErrorLabel, analyze_program, reachable_blocks,
 };

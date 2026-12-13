@@ -22,8 +22,10 @@
 //! - `places`: places with folded indices, conflict rules, source names.
 //! - `loans`: the loans of a body.
 //! - `holds`: the forward analysis of what each value may carry.
+//! - `access`: what each statement and terminator does to places.
 //! - `summary`: what a call may do with the references it is given.
 
+mod access;
 mod holds;
 mod loans;
 mod places;
@@ -36,36 +38,20 @@ use crate::index::IndexVec;
 use crate::middle::ids::DefId;
 use crate::middle::mir::body::{BasicBlock, Body, Local, LocalKind, Location, RETURN_PLACE};
 use crate::middle::mir::program::MirProgram;
-use crate::middle::mir::syntax::{
-    IndirectionKind, Operand, Place, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
-};
+use crate::middle::mir::syntax::{Place, Rvalue, StatementKind, TerminatorKind};
 use crate::middle::mir::verify::ErrorSite;
 use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
 use crate::source::Span;
-use crate::types::Type;
 
 use super::dataflow::{BlockStates, iterate_to_fixpoint};
 use super::flow::{AnalysisError, AnalysisErrorKind, ErrorLabel, executable_successors};
 use super::liveness::LocalLiveness;
+use access::{Access, AccessKind, accesses};
 use holds::{Cx, Holds, HoldsAnalysis, LoanSet, Memory, Source};
-use loans::{LoanId, LoanKind, Loans, reborrow_plan, rvalue_operands};
-use places::{Depth, Elem, LoanPlace, Namer, overlaps};
+use loans::{LoanId, LoanKind, Loans};
+use places::{Depth, LoanPlace, Namer, overlaps};
 
-pub use summary::FnSummary;
-
-/// The summary of every function of `program`. For now, each is the
-/// conservative summary of its signature.
-pub(super) fn summaries(program: &MirProgram) -> BTreeMap<DefId, FnSummary> {
-    program
-        .decls()
-        .iter_enumerated()
-        .map(|(def_id, decl)| {
-            let has_body = program.body(def_id).is_some();
-            let summary = FnSummary::conservative(&decl.sig, program.structs(), has_body);
-            (def_id, summary)
-        })
-        .collect()
-}
+pub(super) use summary::{FnSummary, summaries};
 
 /// Reports every borrow error of `body`.
 pub(super) fn check_body(
@@ -232,27 +218,7 @@ impl BorrowConflict {
     }
 }
 
-/// What an access does, for the conflict rules.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum AccessKind {
-    Read,
-    Write,
-    Borrow(LoanKind),
-    /// Takes a two-phase `&mut`: only a read until it is activated.
-    Reserve,
-    /// Activates a two-phase loan: the `&mut` takes effect.
-    Activate(LoanId),
-}
-
 impl AccessKind {
-    /// Whether the access conflicts with shared loans too.
-    fn is_write(self) -> bool {
-        matches!(
-            self,
-            AccessKind::Write | AccessKind::Borrow(LoanKind::Mut) | AccessKind::Activate(_)
-        )
-    }
-
     fn desc(self) -> AccessDesc {
         match self {
             AccessKind::Read => AccessDesc::Read,
@@ -263,40 +229,6 @@ impl AccessKind {
             }
         }
     }
-}
-
-/// One access of a place by a statement or terminator.
-#[derive(Debug, Clone)]
-struct Access {
-    place: LoanPlace,
-    kind: AccessKind,
-    depth: Depth,
-    /// The loan the access creates, live for the rest of the statement or
-    /// terminator: two arguments of one call conflict with each other.
-    creates: Option<LoanId>,
-    /// The operand the access belongs to, if any: the loans an operand
-    /// creates are live for the operands after it, not for itself.
-    operand: Option<u32>,
-}
-
-impl Access {
-    fn new(place: LoanPlace, kind: AccessKind) -> Self {
-        Self {
-            place,
-            kind,
-            depth: Depth::Deep,
-            creates: None,
-            operand: None,
-        }
-    }
-}
-
-/// The accesses of one statement or terminator: those that happen while
-/// its operands are evaluated, and the write of its result.
-#[derive(Default)]
-struct Accesses {
-    before: Vec<Access>,
-    after: Vec<Access>,
 }
 
 /// Where the use that keeps a loan live is.
@@ -356,7 +288,7 @@ impl Checker<'_, '_> {
     ) {
         let body = self.body();
         let data = &body.basic_blocks()[location.block];
-        let accesses = self.accesses(location);
+        let accesses = accesses(self.cx, location);
         let live_loans = self.cx.live_loans(holds, live);
         let mut during = live_loans.clone();
         let mut created = Vec::new();
@@ -397,144 +329,6 @@ impl Checker<'_, '_> {
                 }
             }
         }
-    }
-
-    /// The accesses of the statement or terminator at `location`.
-    fn accesses(&self, location: Location) -> Accesses {
-        let body = self.body();
-        let data = &body.basic_blocks()[location.block];
-        let mut accesses = Accesses::default();
-        match data.statements.get(location.statement_index) {
-            Some(statement) => match &statement.kind {
-                StatementKind::Assign(assign) => {
-                    let (place, rvalue) = &**assign;
-                    self.rvalue_accesses(rvalue, place, location, &mut accesses.before);
-                    index_reads(place, &mut accesses.before);
-                    accesses.after.push(Access {
-                        depth: Depth::Shallow,
-                        ..Access::new(LoanPlace::of(place), AccessKind::Write)
-                    });
-                }
-                StatementKind::StorageDead(_)
-                | StatementKind::StorageLive(_)
-                | StatementKind::Nop => {}
-            },
-            None => match &data.terminator.kind {
-                TerminatorKind::Call {
-                    args, destination, ..
-                } => {
-                    for (index, arg) in args.iter().enumerate() {
-                        let operand = (location, index as u32);
-                        self.operand_accesses(arg, None, operand, &mut accesses.before);
-                    }
-                    for loan in self
-                        .cx
-                        .loans
-                        .activations
-                        .get(&location)
-                        .into_iter()
-                        .flatten()
-                    {
-                        let place = self.cx.loans.loans[*loan].place.clone();
-                        accesses
-                            .before
-                            .push(Access::new(place, AccessKind::Activate(*loan)));
-                    }
-                    index_reads(destination, &mut accesses.before);
-                    accesses.after.push(Access {
-                        depth: Depth::Shallow,
-                        ..Access::new(LoanPlace::of(destination), AccessKind::Write)
-                    });
-                }
-                TerminatorKind::SwitchInt { discr: operand, .. }
-                | TerminatorKind::Assert { cond: operand, .. } => {
-                    self.operand_accesses(operand, None, (location, 0), &mut accesses.before);
-                }
-                TerminatorKind::Return => accesses.before.push(Access::new(
-                    LoanPlace::local(RETURN_PLACE),
-                    AccessKind::Read,
-                )),
-                TerminatorKind::Goto { .. }
-                | TerminatorKind::Unreachable
-                | TerminatorKind::EndOfBody => {}
-            },
-        }
-        accesses
-    }
-
-    fn rvalue_accesses(
-        &self,
-        rvalue: &Rvalue,
-        destination: &Place,
-        location: Location,
-        out: &mut Vec<Access>,
-    ) {
-        match rvalue {
-            Rvalue::AddressOf(kind, mutability, place) => {
-                index_reads(place, out);
-                let two_phase = destination
-                    .as_local()
-                    .is_some_and(|local| self.body().local_decls()[local].two_phase_borrow);
-                let access = match (kind, mutability.is_mut()) {
-                    (IndirectionKind::Reference, true) if two_phase => AccessKind::Reserve,
-                    (IndirectionKind::Reference, true) => AccessKind::Borrow(LoanKind::Mut),
-                    (IndirectionKind::Reference, false) => AccessKind::Borrow(LoanKind::Shared),
-                    // A raw pointer is a use at this moment only.
-                    (IndirectionKind::Pointer, true) => AccessKind::Write,
-                    (IndirectionKind::Pointer, false) => AccessKind::Read,
-                };
-                out.push(Access::new(LoanPlace::of(place), access));
-            }
-            _ => {
-                for (index, (operand, cast)) in rvalue_operands(rvalue).into_iter().enumerate() {
-                    self.operand_accesses(operand, cast, (location, index as u32), out);
-                }
-            }
-        }
-    }
-
-    /// The accesses of reading `operand`, cast to `cast` if given, the
-    /// operand `index` of `location`.
-    fn operand_accesses(
-        &self,
-        operand: &Operand,
-        cast: Option<&Type>,
-        (location, index): (Location, u32),
-        out: &mut Vec<Access>,
-    ) {
-        let Operand::Copy(place) = operand else {
-            return;
-        };
-        let start = out.len();
-        index_reads(place, out);
-        let loan_place = LoanPlace::of(place);
-        // A reference cast to a raw pointer is used through at this moment.
-        if let Some(Type::Pointer(_, mutability)) = cast
-            && let Some(Type::Reference(..)) = self.cx.place_ty(place)
-        {
-            let kind = if mutability.is_mut() {
-                AccessKind::Write
-            } else {
-                AccessKind::Read
-            };
-            out.push(Access::new(loan_place.join(&[Elem::Deref]), kind));
-            mark_operand(&mut out[start..], index);
-            return;
-        }
-        // The reborrows first: a conflict is best reported as one.
-        let plan = reborrow_plan(self.body(), self.cx.structs, operand, cast);
-        for ((path, kind), loan) in plan
-            .into_iter()
-            .zip(self.cx.loans.reborrows(location, index))
-        {
-            let place = loan_place.join(&path).join(&[Elem::Deref]);
-            out.push(Access {
-                creates: Some(loan),
-                ..Access::new(place, AccessKind::Borrow(kind))
-            });
-        }
-        out.push(Access::new(loan_place, AccessKind::Read));
-        mark_operand(&mut out[start..], index);
     }
 
     /// Reports `access` if it conflicts with a loan of `live`; returns
@@ -601,6 +395,18 @@ impl Checker<'_, '_> {
             }
         );
         let span = self.span(location);
+        let mut access_label = conflict.access_label();
+        // A call that uses part of its argument says which.
+        if let Some(narrow) = &access.narrow
+            && let Some((part, write)) = self.conflicting_part(loan_id, access, holds)
+        {
+            access_label = format!(
+                "{access_label}: `{}` {} {}",
+                self.program.fn_name(narrow.callee),
+                if write { "writes" } else { "reads" },
+                self.namer.describe(&part),
+            );
+        }
         let mut labels = vec![
             ErrorLabel {
                 span: loan.span,
@@ -608,7 +414,7 @@ impl Checker<'_, '_> {
             },
             ErrorLabel {
                 span,
-                message: conflict.access_label(),
+                message: access_label,
             },
         ];
         if let Some((span, message, _)) = later.filter(|_| !whole_loop) {
@@ -621,14 +427,25 @@ impl Checker<'_, '_> {
 
     /// Whether `access` conflicts with `loan`.
     fn conflicts(&self, loan_id: LoanId, access: &Access, holds: &Holds) -> bool {
+        self.conflicting_part(loan_id, access, holds).is_some()
+    }
+
+    /// The first part of `access` that conflicts with `loan`, and whether
+    /// it writes it.
+    fn conflicting_part(
+        &self,
+        loan_id: LoanId,
+        access: &Access,
+        holds: &Holds,
+    ) -> Option<(LoanPlace, bool)> {
         let loan = &self.cx.loans.loans[loan_id];
-        if loan.param
-            || access.kind == AccessKind::Activate(loan_id)
-            || !overlaps(&loan.place, &access.place, access.depth)
-        {
-            return false;
+        if loan.param || access.kind == AccessKind::Activate(loan_id) {
+            return None;
         }
-        access.kind.is_write() || (loan.kind == LoanKind::Mut && !self.is_reserved(loan_id, holds))
+        let exclusive = loan.kind == LoanKind::Mut && !self.is_reserved(loan_id, holds);
+        access.parts().into_iter().find(|(place, write)| {
+            overlaps(&loan.place, place, access.depth) && (*write || exclusive)
+        })
     }
 
     /// Whether `loan` is a two-phase loan not activated yet: only its
@@ -884,22 +701,6 @@ impl Checker<'_, '_> {
         )
         .with_labels(labels);
         self.errors.borrow_mut().push(error);
-    }
-}
-
-/// Marks `accesses` as those of operand `index`.
-fn mark_operand(accesses: &mut [Access], index: u32) {
-    for access in accesses {
-        access.operand = Some(index);
-    }
-}
-
-/// The reads of the index locals of `place`.
-fn index_reads(place: &Place, out: &mut Vec<Access>) {
-    for elem in &place.projection {
-        if let ProjectionElem::Index(index) = elem {
-            out.push(Access::new(LoanPlace::local(*index), AccessKind::Read));
-        }
     }
 }
 

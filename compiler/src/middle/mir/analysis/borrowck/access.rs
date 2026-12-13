@@ -1,0 +1,298 @@
+//! What each statement and terminator does to places.
+//!
+//! An [`Access`] reads, writes or borrows a place. At a call, the access
+//! that hands a `&mut` argument to the callee is narrowed to the parts of
+//! its target the callee's summary says it uses.
+
+use crate::middle::ids::DefId;
+use crate::middle::mir::body::{Local, Location, RETURN_PLACE};
+use crate::middle::mir::syntax::{
+    IndirectionKind, Operand, Place, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
+};
+use crate::types::Type;
+
+use super::holds::Cx;
+use super::loans::{LoanId, LoanKind, LoanSite, RVALUE, reborrow_plan, rvalue_operands};
+use super::places::{Depth, Elem, LoanPlace};
+use super::summary::Use;
+
+/// What an access does, for the conflict rules.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum AccessKind {
+    Read,
+    Write,
+    Borrow(LoanKind),
+    /// Takes a two-phase `&mut`: only a read until it is activated.
+    Reserve,
+    /// Activates a two-phase loan: the `&mut` takes effect.
+    Activate(LoanId),
+}
+
+impl AccessKind {
+    /// Whether the access conflicts with shared loans too.
+    pub fn is_write(self) -> bool {
+        matches!(
+            self,
+            AccessKind::Write | AccessKind::Borrow(LoanKind::Mut) | AccessKind::Activate(_)
+        )
+    }
+}
+
+/// The parts of a `&mut` argument's target a callee uses.
+#[derive(Debug, Clone)]
+pub(super) struct Narrow {
+    /// The callee.
+    pub callee: DefId,
+    /// Each part, by its path below the reference, and how it is used.
+    pub parts: Vec<(Vec<Elem>, Use)>,
+}
+
+/// One access of a place by a statement or terminator.
+#[derive(Debug, Clone)]
+pub(super) struct Access {
+    pub place: LoanPlace,
+    pub kind: AccessKind,
+    pub depth: Depth,
+    /// The loan the access creates, live for the rest of the statement or
+    /// terminator: two arguments of one call conflict with each other.
+    pub creates: Option<LoanId>,
+    /// The operand the access belongs to, if any: the loans an operand
+    /// creates are live for the operands after it, not for itself.
+    pub operand: Option<u32>,
+    /// For a `&mut` handed to a callee, the parts of `place` it uses: the
+    /// access touches those only.
+    pub narrow: Option<Narrow>,
+}
+
+impl Access {
+    pub fn new(place: LoanPlace, kind: AccessKind) -> Self {
+        Self {
+            place,
+            kind,
+            depth: Depth::Deep,
+            creates: None,
+            operand: None,
+            narrow: None,
+        }
+    }
+
+    /// The places the access touches, each with whether it writes it.
+    pub fn parts(&self) -> Vec<(LoanPlace, bool)> {
+        let write = self.kind.is_write();
+        match &self.narrow {
+            None => vec![(self.place.clone(), write)],
+            Some(narrow) => narrow
+                .parts
+                .iter()
+                .map(|(path, used)| (self.place.join(path), write && *used == Use::Write))
+                .collect(),
+        }
+    }
+}
+
+/// The accesses of one statement or terminator: those that happen while
+/// its operands are evaluated, and the write of its result.
+#[derive(Default)]
+pub(super) struct Accesses {
+    pub before: Vec<Access>,
+    pub after: Vec<Access>,
+}
+
+/// The accesses of the statement or terminator at `location`.
+pub(super) fn accesses(cx: &Cx, location: Location) -> Accesses {
+    let data = &cx.body.basic_blocks()[location.block];
+    let mut accesses = Accesses::default();
+    match data.statements.get(location.statement_index) {
+        Some(statement) => match &statement.kind {
+            StatementKind::Assign(assign) => {
+                let (place, rvalue) = &**assign;
+                rvalue_accesses(cx, rvalue, place, location, &mut accesses.before);
+                index_reads(place, &mut accesses.before);
+                accesses.after.push(Access {
+                    depth: Depth::Shallow,
+                    ..Access::new(LoanPlace::of(place), AccessKind::Write)
+                });
+            }
+            StatementKind::StorageDead(_) | StatementKind::StorageLive(_) | StatementKind::Nop => {}
+        },
+        None => match &data.terminator.kind {
+            TerminatorKind::Call {
+                func,
+                args,
+                destination,
+                ..
+            } => {
+                for (index, arg) in args.iter().enumerate() {
+                    let narrow = narrow(cx, *func, index);
+                    let operand = (location, index as u32);
+                    operand_accesses(cx, arg, None, operand, narrow, &mut accesses.before);
+                }
+                for id in cx.loans.activations.get(&location).into_iter().flatten() {
+                    let loan = &cx.loans.loans[*id];
+                    accesses.before.push(Access {
+                        narrow: loan
+                            .two_phase
+                            .and_then(|temp| call_narrow(cx, location, temp)),
+                        ..Access::new(loan.place.clone(), AccessKind::Activate(*id))
+                    });
+                }
+                index_reads(destination, &mut accesses.before);
+                accesses.after.push(Access {
+                    depth: Depth::Shallow,
+                    ..Access::new(LoanPlace::of(destination), AccessKind::Write)
+                });
+            }
+            TerminatorKind::SwitchInt { discr: operand, .. }
+            | TerminatorKind::Assert { cond: operand, .. } => {
+                operand_accesses(cx, operand, None, (location, 0), None, &mut accesses.before);
+            }
+            TerminatorKind::Return => accesses.before.push(Access::new(
+                LoanPlace::local(RETURN_PLACE),
+                AccessKind::Read,
+            )),
+            TerminatorKind::Goto { .. }
+            | TerminatorKind::Unreachable
+            | TerminatorKind::EndOfBody => {}
+        },
+    }
+    accesses
+}
+
+/// The parts of the target of argument `index` that `func` uses, unless it
+/// may use all of it.
+fn narrow(cx: &Cx, func: DefId, index: usize) -> Option<Narrow> {
+    let uses = cx.summaries.get(&func)?.uses.get(index)?;
+    if uses.get(&Vec::new()) == Some(&Use::Write) {
+        return None;
+    }
+    Some(Narrow {
+        callee: func,
+        parts: uses
+            .iter()
+            .map(|(path, used)| (path.clone(), *used))
+            .collect(),
+    })
+}
+
+/// The narrowing of the call at `call` for its argument `temp`.
+fn call_narrow(cx: &Cx, call: Location, temp: Local) -> Option<Narrow> {
+    let TerminatorKind::Call { func, args, .. } =
+        &cx.body.basic_blocks()[call.block].terminator.kind
+    else {
+        return None;
+    };
+    let index = args.iter().position(|arg| {
+        matches!(arg, Operand::Copy(place) if place.local == temp && place.projection.is_empty())
+    })?;
+    narrow(cx, *func, index)
+}
+
+fn rvalue_accesses(
+    cx: &Cx,
+    rvalue: &Rvalue,
+    destination: &Place,
+    location: Location,
+    out: &mut Vec<Access>,
+) {
+    match rvalue {
+        Rvalue::AddressOf(kind, mutability, place) => {
+            index_reads(place, out);
+            let two_phase = destination
+                .as_local()
+                .filter(|local| cx.body.local_decls()[*local].two_phase_borrow);
+            let access = match (kind, mutability.is_mut()) {
+                (IndirectionKind::Reference, true) if two_phase.is_some() => AccessKind::Reserve,
+                (IndirectionKind::Reference, true) => AccessKind::Borrow(LoanKind::Mut),
+                (IndirectionKind::Reference, false) => AccessKind::Borrow(LoanKind::Shared),
+                // A raw pointer is a use at this moment only.
+                (IndirectionKind::Pointer, true) => AccessKind::Write,
+                (IndirectionKind::Pointer, false) => AccessKind::Read,
+            };
+            // A reservation reads only what the call will use.
+            let narrow = two_phase.and_then(|temp| {
+                let site = LoanSite {
+                    location,
+                    operand: RVALUE,
+                    path: 0,
+                };
+                let loan = cx.loans.at(site)?;
+                let (call, _) = cx
+                    .loans
+                    .activations
+                    .iter()
+                    .find(|(_, loans)| loans.contains(&loan))?;
+                call_narrow(cx, *call, temp)
+            });
+            out.push(Access {
+                narrow: narrow.filter(|_| access == AccessKind::Reserve),
+                ..Access::new(LoanPlace::of(place), access)
+            });
+        }
+        _ => {
+            for (index, (operand, cast)) in rvalue_operands(rvalue).into_iter().enumerate() {
+                operand_accesses(cx, operand, cast, (location, index as u32), None, out);
+            }
+        }
+    }
+}
+
+/// The accesses of reading `operand`, cast to `cast` if given, the operand
+/// `index` of `location`. A `&mut` handed to a callee whole is narrowed to
+/// `narrow`.
+fn operand_accesses(
+    cx: &Cx,
+    operand: &Operand,
+    cast: Option<&Type>,
+    (location, index): (Location, u32),
+    narrow: Option<Narrow>,
+    out: &mut Vec<Access>,
+) {
+    let Operand::Copy(place) = operand else {
+        return;
+    };
+    let start = out.len();
+    index_reads(place, out);
+    let loan_place = LoanPlace::of(place);
+    // A reference cast to a raw pointer is used through at this moment.
+    if let Some(Type::Pointer(_, mutability)) = cast
+        && let Some(Type::Reference(..)) = cx.place_ty(place)
+    {
+        let kind = if mutability.is_mut() {
+            AccessKind::Write
+        } else {
+            AccessKind::Read
+        };
+        out.push(Access::new(loan_place.join(&[Elem::Deref]), kind));
+        mark_operand(&mut out[start..], index);
+        return;
+    }
+    // The reborrows first: a conflict is best reported as one.
+    let plan = reborrow_plan(cx.body, cx.structs, operand, cast);
+    for ((path, kind), loan) in plan.into_iter().zip(cx.loans.reborrows(location, index)) {
+        let whole = path.is_empty();
+        let place = loan_place.join(&path).join(&[Elem::Deref]);
+        out.push(Access {
+            creates: Some(loan),
+            narrow: narrow.clone().filter(|_| whole),
+            ..Access::new(place, AccessKind::Borrow(kind))
+        });
+    }
+    out.push(Access::new(loan_place, AccessKind::Read));
+    mark_operand(&mut out[start..], index);
+}
+
+/// Marks `accesses` as those of operand `index`.
+fn mark_operand(accesses: &mut [Access], index: u32) {
+    for access in accesses {
+        access.operand = Some(index);
+    }
+}
+
+/// The reads of the index locals of `place`.
+fn index_reads(place: &Place, out: &mut Vec<Access>) {
+    for elem in &place.projection {
+        if let ProjectionElem::Index(index) = elem {
+            out.push(Access::new(LoanPlace::local(*index), AccessKind::Read));
+        }
+    }
+}

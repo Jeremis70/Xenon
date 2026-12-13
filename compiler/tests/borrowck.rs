@@ -219,7 +219,7 @@ fn a_mut_reference_may_be_passed_again_after_the_call() {
         // Both loans are the call's own: no later use to show.
         &[
             "`a` is borrowed exclusively (`&mut`) here",
-            "so it can't be borrowed exclusively here",
+            "so it can't be borrowed exclusively here: `both` reads `a.value`",
         ],
     );
 }
@@ -416,7 +416,7 @@ fn a_loan_returned_on_one_path_does_not_block_the_other() {
         "cannot borrow `m` exclusively (`&mut`) while it is borrowed",
         &[
             "`m` is borrowed here",
-            "so it can't be borrowed exclusively here",
+            "so it can't be borrowed exclusively here: `insert` writes `m.values[_]`",
             USED_AGAIN,
         ],
     );
@@ -505,6 +505,214 @@ fn a_parameter_target_may_not_refer_into_itself() {
         "struct S { &i32 r; i32 v; }\nfn link(&mut S s) { s.r = @s.v; }",
         "cannot store a reference into what parameter `s` refers to in that same place",
         &[],
+    );
+}
+
+// ── Inferred summaries ────────────────────────────────────────────────────────
+
+/// Functions whose summaries the cases rely on: each one's summary is
+/// inferred from its body.
+const SUMMARIES: &str = "struct Item { i32 v; }\n\
+    struct Bag { [2]Item items; u32 count; }\n\
+    struct Cell { &mut i32 r; i32 n; }\n\
+    fn pick(&i32 a, &i32 b) -> &i32 { return a; }\n\
+    fn pick_n(&i32 a, &i32 b, u32 n) -> &i32 { if n == 0 { return a; } return pick_n(a, b, n - 1); }\n\
+    fn ping(&i32 a, &i32 b, u32 n) -> &i32 { if n == 0 { return a; } return pong(a, b, n - 1); }\n\
+    fn pong(&i32 a, &i32 b, u32 n) -> &i32 { return ping(a, b, n); }\n\
+    fn swap_ping(&i32 a, &i32 b, u32 n) -> &i32 { if n == 0 { return a; } return swap_pong(a, b, n - 1); }\n\
+    fn swap_pong(&i32 a, &i32 b, u32 n) -> &i32 { return swap_ping(b, a, n); }\n\
+    fn keep(&mut C c, &i32 a, &i32 b) { c.cur = a; }\n\
+    fn keep_n(&mut C c, &i32 a, &i32 b, u32 n) { if n == 0 { c.cur = a; return; } keep_n(c, a, b, n - 1); }\n\
+    fn keep_swap(&mut C c, &i32 a, &i32 b, u32 n) { if n == 0 { c.cur = a; return; } keep_swap(c, b, a, n - 1); }\n\
+    fn set_count(&mut Bag b) { b.count = 1; }\n\
+    impl Bag {\n\
+        fn bump_count(&mut self) { self.count += 1; }\n\
+        fn add(&mut self) { self.items[0] = Item(v = 1); }\n\
+        fn first(&mut self) -> i32 { return self.items[0].v; }\n\
+        fn read_count(&mut self) -> u32 { return self.count; }\n\
+        fn bump_n(&mut self, u32 n) { if n > 0 { self.bump_n(n - 1); } self.count += 1; }\n\
+        fn even_count(&mut self, u32 n) { if n > 0 { self.odd_count(n - 1); } }\n\
+        fn odd_count(&mut self, u32 n) { if n > 0 { self.even_count(n - 1); } else { self.count = 0; } }\n\
+        fn even(&mut self, u32 n) { if n > 0 { self.odd(n - 1); } }\n\
+        fn odd(&mut self, u32 n) { if n > 0 { self.even(n - 1); } else { self.items[0] = Item(v = 0); } }\n\
+        fn through(&mut self) { var &mut Bag other = self; other.count = 2; }\n\
+    }\n\
+    struct Holder { &mut Bag b; }\n\
+    impl Bag { fn wrap(&mut self) { var Holder h = Holder(b = self); h.b.count = 2; } }\n\
+    impl Cell {\n\
+        fn poke(&mut self) { self.r = 5; }\n\
+        fn bump(&mut self) { self.n += 1; }\n\
+    }\n";
+
+/// `body` as a function walking `b.items` while it calls `call` on `b`.
+fn walk(call: &str) -> String {
+    format!("{SUMMARIES}fn walk(&mut Bag b) {{ for Item it in b.items {{ {call}; }} }}")
+}
+
+/// `body` after `x` and `y`, using the reference `r` it makes last.
+fn with_xy(body: &str) -> String {
+    format!(
+        "{SUMMARIES}fn main() -> i32 {{ var i32 x = 1; var i32 y = 2; var i32 z = 0; \
+         var C c = C(cur = @z); {body} }}"
+    )
+}
+
+/// The labels of writing `x` while a call's result or store keeps it.
+const X_BORROWED: [&str; 3] = [
+    "`x` is borrowed here",
+    "so it can't be written here",
+    USED_AGAIN,
+];
+
+#[test]
+fn a_returned_reference_keeps_only_what_it_comes_from_borrowed() {
+    accepts(&with_xy("let &i32 r = pick(@x, @y); y = 3; return r;"));
+    rejects(
+        &with_xy("let &i32 r = pick(@x, @y); x = 3; return r;"),
+        "cannot write `x` while it is borrowed",
+        &X_BORROWED,
+    );
+}
+
+#[test]
+fn a_recursive_function_returns_from_what_its_recursion_does() {
+    accepts(&with_xy("let &i32 r = pick_n(@x, @y, 3); y = 3; return r;"));
+    rejects(
+        &with_xy("let &i32 r = pick_n(@x, @y, 3); x = 3; return r;"),
+        "cannot write `x` while it is borrowed",
+        &X_BORROWED,
+    );
+    // Mutual recursion: `pong` passes its arguments on in order...
+    accepts(&with_xy("let &i32 r = ping(@x, @y, 3); y = 3; return r;"));
+    // ...while `swap_pong` swaps them, so either may be returned.
+    rejects(
+        &with_xy("let &i32 r = swap_ping(@x, @y, 3); y = 3; return r;"),
+        "cannot write `y` while it is borrowed",
+        &[
+            "`y` is borrowed here",
+            "so it can't be written here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_mut_argument_receives_only_what_is_stored_in_it() {
+    accepts(&with_xy("keep(@c, @x, @y); y = 3; return c.cur;"));
+    rejects(
+        &with_xy("keep(@c, @x, @y); x = 3; return c.cur;"),
+        "cannot write `x` while it is borrowed",
+        &X_BORROWED,
+    );
+    accepts(&with_xy("keep_n(@c, @x, @y, 2); y = 3; return c.cur;"));
+    rejects(
+        &with_xy("keep_swap(@c, @x, @y, 2); y = 3; return c.cur;"),
+        "cannot write `y` while it is borrowed",
+        &[
+            "`y` is borrowed here",
+            "so it can't be written here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_method_conflicts_only_with_the_fields_it_writes() {
+    accepts(&walk("b.bump_count()"));
+    rejects(
+        &walk("b.add()"),
+        "cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed",
+        &[
+            "`b.items` is borrowed here, for the whole loop",
+            "so `b` can't be borrowed exclusively here: `Bag.add` writes `b.items[_]`",
+        ],
+    );
+}
+
+#[test]
+fn a_method_conflicts_only_with_the_fields_it_reads() {
+    let main = |call: &str| {
+        format!(
+            "{SUMMARIES}fn main() -> u32 {{ var Bag b = Bag(items = [Item(v = 1), Item(v = 2)], \
+             count = 0); let &mut u32 n = @b.count; let i32 k = {call}; n = 1; return 0; }}"
+        )
+    };
+    accepts(&main("b.first()"));
+    rejects(
+        &main("b.read_count() as i32"),
+        "cannot borrow `b` exclusively (`&mut`) while `b.count` is already borrowed exclusively",
+        &[
+            "`b.count` is borrowed exclusively (`&mut`) here",
+            "so `b` can't be borrowed exclusively here: `Bag.read_count` reads `b.count`",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn recursive_methods_use_the_fields_their_recursion_does() {
+    accepts(&walk("b.bump_n(3)"));
+    accepts(&walk("b.even_count(3)"));
+    rejects(
+        &walk("b.even(3)"),
+        "cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed",
+        &[
+            "`b.items` is borrowed here, for the whole loop",
+            "so `b` can't be borrowed exclusively here: `Bag.even` writes `b.items[_]`",
+        ],
+    );
+}
+
+#[test]
+fn a_copy_of_self_is_followed_until_it_escapes() {
+    // `other` only ever holds `self`: what it writes, `through` writes.
+    accepts(&walk("b.through()"));
+    // Stored in a struct, the copy may do anything with all of `b`.
+    rejects(
+        &walk("b.wrap()"),
+        "cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed",
+        &[
+            "`b.items` is borrowed here, for the whole loop",
+            "so `b` can't be borrowed exclusively here",
+        ],
+    );
+}
+
+#[test]
+fn a_mut_reference_passed_on_is_narrowed_but_a_new_borrow_is_not() {
+    // `b` is reborrowed by the call itself...
+    accepts(&walk("set_count(b)"));
+    // ...while `@v` borrows all of `v` before the call.
+    rejects(
+        &format!(
+            "{SUMMARIES}fn main() -> u8 {{ var Bag v = Bag(items = [Item(v = 1), Item(v = 2)], \
+             count = 0); for Item it in v.items {{ set_count(@v); }} return 0; }}"
+        ),
+        "cannot borrow `v` exclusively (`&mut`) while `v.items` is borrowed",
+        &[
+            "`v.items` is borrowed here, for the whole loop",
+            "so `v` can't be borrowed exclusively here",
+        ],
+    );
+}
+
+#[test]
+fn a_method_writing_through_a_reference_field_uses_that_field() {
+    let main = |call: &str| {
+        format!(
+            "{SUMMARIES}fn main() -> i32 {{ var i32 x = 1; var Cell w = Cell(r = @x, n = 0); \
+             let &i32 seen = w.r; {call}; return seen; }}"
+        )
+    };
+    accepts(&main("w.bump()"));
+    rejects(
+        &main("w.poke()"),
+        "cannot borrow `w` exclusively (`&mut`) while `w.r` is borrowed",
+        &[
+            "`w.r` is borrowed here",
+            "so `w` can't be borrowed exclusively here: `Cell.poke` writes `w.r`",
+            USED_AGAIN,
+        ],
     );
 }
 
