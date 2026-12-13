@@ -215,14 +215,38 @@ Built MIR, one body at a time:
   depends on how the loan is used next: through `_0`
   (`EscapingReference`), through the caller's memory (`StoredReference`),
   or after the end of a block (`BorrowedStorageEnds`).
-- `summary::FnSummary` says what a call may do with its arguments'
-  references. Every summary is the conservative one for its signature for
-  now: the result carries every reference argument's loans, and each `&mut`
-  argument leading to a view receives the loans of every other argument.
-  A callee is checked not to store a reference into a parameter's target
-  inside that same target (`SelfReference`), so its own argument is left
-  out of what a `&mut` argument receives; a function without a body gets
-  it too.
+- `summary::FnSummary` says what a call does with its arguments: the
+  parameters the result may point into (`returns_from`), the parameters
+  whose references may be stored in each parameter's target
+  (`stores_into`), and the parts of each `&mut` parameter's target the
+  callee reads or writes (`uses`, paths below the reference). A function
+  without a body, or a public one (`is_public`, false until `pub`
+  exists), gets the conservative summary of its signature: the result
+  carries every reference argument's loans, each `&mut` argument leading
+  to a view receives the loans of every other argument, and every target
+  is written whole. A callee with a body is checked not to store a
+  reference into a parameter's target inside that same target
+  (`SelfReference`), so its own argument is left out of what it receives.
+
+  `summaries` infers every other summary. Each starts empty; each round
+  runs `infer` on every body with the summaries found so far and adds the
+  result, until a round changes nothing: the least fixed point, recursion
+  included. `infer` reads `returns_from` and `stores_into` off the holds
+  state at each `return` (the parameter loans in `_0` and in each
+  parameter's caller memory), and `uses` off the accesses of every
+  statement (`access::accesses`, the same the check uses) to places
+  behind a `&mut` parameter, cut at the next deref. A local only ever
+  assigned a copy of such a parameter, or a reference made through one
+  (the base copy indexing makes, a receiver's temporary, `var &mut T o =
+  self;`), is an alias: making it is not a use, and what is done through
+  it is done at its path. Any other copy of the reference reborrows its
+  whole target.
+
+  At a call, the access that hands a `&mut` argument to the callee is
+  narrowed to its `uses` (`access::Narrow`): the reborrow of a `&mut`
+  variable passed on, and the reservation (reads only) and activation of
+  a receiver's two-phase loan. The loan itself still covers the whole
+  target.
 - The two-phase `&mut` of a method receiver is marked on its temporary
   (`LocalDecl::two_phase_borrow`). It is reserved (a read) while only that
   temporary carries it, and activated (a write) by the call that uses it.

@@ -35,7 +35,13 @@ This page tracks long-term goals currently listed in project notes.
   method call takes of its receiver is two-phase today, so
   `add(@list, list.length)` is an error while `list.push(list.length)` is
   fine. Making every `@place` passed to a `&mut` parameter two-phase would
-  treat both the same.
+  treat both the same, and would narrow `f(@b)` to the fields `f` uses, as
+  a receiver is.
+- **Results that point into part of an argument.** A call's result keeps
+  the whole of each argument it may point into borrowed, even when the
+  callee returns a reference to one field (`@self.count`). Summaries could
+  record the path a result points into, as they do for what a callee
+  reads and writes.
 - **Spans for closing braces.** The AST keeps no span for a block's braces,
   so an error about the end of a block cannot point at its `}`: the borrow
   check labels the block's statements instead. Blocks should record where
