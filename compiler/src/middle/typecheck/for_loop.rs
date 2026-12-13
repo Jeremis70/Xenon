@@ -135,10 +135,9 @@ impl FnCtxt<'_, '_> {
         }
 
         let array = match &array.kind {
-            // A variable is read where it is.
-            ExprKind::Binding(_) => array,
-            // Any other place is located once and reached through a
-            // reference, without copying the array.
+            // A place is located once and reached through a reference,
+            // without copying the array. The reference also borrows the
+            // array for the whole loop, so the body cannot write it.
             _ if array.is_place() => {
                 let reference = Expr {
                     ty: Type::Reference(Box::new(array.ty.clone()), Mutability::Not),
@@ -146,6 +145,7 @@ impl FnCtxt<'_, '_> {
                     kind: ExprKind::AddressOf {
                         kind: IndirectionKind::Reference,
                         place: Box::new(array),
+                        two_phase: false,
                     },
                 };
                 let reference = self.let_temp(reference, out);

@@ -8,7 +8,8 @@ use crate::source::Span;
 use crate::types::Type;
 
 use super::super::{
-    AggregateKind, AssertKind, BasicBlock, Constant, Local, Operand, Place, Rvalue, TerminatorKind,
+    AggregateKind, AssertKind, BasicBlock, Constant, Local, LocalDecl, Operand, Place, Rvalue,
+    TerminatorKind,
 };
 use super::{Builder, Flow, LowerErrorKind, LowerResult};
 
@@ -190,7 +191,7 @@ impl Builder<'_> {
                 let (block, operand) = unpack!(self.as_operand(block, operand));
                 (block, Rvalue::Cast(*kind, operand, expr.ty.clone()))
             }
-            ExprKind::AddressOf { kind, place } => {
+            ExprKind::AddressOf { kind, place, .. } => {
                 let mutability = expr
                     .ty
                     .indirect_mutability()
@@ -456,7 +457,15 @@ impl Builder<'_> {
 
     /// Lowers `expr` into a new temporary.
     pub(super) fn as_temp(&mut self, block: BasicBlock, expr: &Expr) -> LowerResult<Local> {
-        let temp = self.cfg.new_temp(expr.ty.clone(), expr.span);
+        let mut decl = LocalDecl::temp(expr.ty.clone(), expr.span);
+        decl.two_phase_borrow = matches!(
+            expr.kind,
+            ExprKind::AddressOf {
+                two_phase: true,
+                ..
+            }
+        );
+        let temp = self.cfg.new_local(decl);
         let (block, ()) = unpack!(self.into(block, temp.into(), expr));
         Ok(Flow::Continue(block, temp))
     }

@@ -71,10 +71,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - References can be rebound: an assignment of a value of the reference's
   own type rebinds a `var` reference, while a value of the referent's type
   writes through. Reads follow references to the type expected.
-- Struct fields may be references. Until the borrow check, a conservative
-  escape check rejects returning a reference to a local, a by-value
-  parameter or a temporary, and storing one through a parameter's
-  reference.
+- Struct fields may be references.
+- The borrow check: a place has any number of live `&T` loans or one live
+  `&mut T` loan, never both. A `&mut` is exclusive: while it is live, the
+  place is not read or written any other way; while a `&T` is live, the
+  place is not written. Borrows end at their last use, path by path.
+  Copying a `&mut` reborrows it, and the `&mut` a method call takes of its
+  receiver only takes effect at the call (`list.push(list.length)`).
+  Distinct fields are separate places; the elements of an array are one.
+  Calls are understood from the signature: a returned reference keeps every
+  reference argument borrowed. A reference may not outlive what it refers
+  to: returning or storing a reference to a local, a by-value parameter or
+  a temporary is an error, and so is using a reference to a local after
+  its block ends. Raw pointers are not tracked. Errors show where the loan
+  was taken, the conflicting access, and the use that keeps the loan alive.
 - `var` and `mut` are now keywords.
 - The names of a `let` list can share one type, written on the first:
   `let i32 a, b = 0, 1;`. Either every name has its own type or only the
@@ -82,6 +92,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- A `for` loop over an array that is a variable borrows it for the whole
+  loop, like any other place: the body cannot write it. Loop over a range
+  of indexes to write it.
 - `@x` takes its kind (`*T`, `*mut T`, `&T`, `&mut T`) from the type it is
   given; with none, it is an error instead of making a `*T`. `@r` on a
   reference variable is the address of the variable, a `&&T`.

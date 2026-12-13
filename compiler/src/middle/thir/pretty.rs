@@ -229,7 +229,7 @@ impl Printer<'_> {
                     ")"
                 })
             }
-            ExprKind::AddressOf { kind, place } => {
+            ExprKind::AddressOf { kind, place, .. } => {
                 self.out.write_str(match kind {
                     IndirectionKind::Pointer => "&raw ",
                     IndirectionKind::Reference => "&",

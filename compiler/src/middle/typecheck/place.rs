@@ -151,6 +151,7 @@ impl FnCtxt<'_, '_> {
             kind: ExprKind::AddressOf {
                 kind,
                 place: Box::new(place),
+                two_phase: false,
             },
             span,
         })

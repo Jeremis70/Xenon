@@ -161,8 +161,10 @@ impl FnCtxt<'_, '_> {
         let (probe, value) = self.check_assignment(probe, value)?;
         let level = depth - levels(&probe.ty).len();
 
-        // Each target is located before the value is evaluated, down to
-        // the level written, through references the escape check follows.
+        // Each target is located and bounds-checked before the value is
+        // evaluated: the base once, through a reference, and each index
+        // into a temporary. The writes then go through that one reference,
+        // so no two element references are live at once.
         let base_ty = base.ty.clone();
         let mutability = if level == 0 {
             Mutability::Mut
@@ -175,6 +177,7 @@ impl FnCtxt<'_, '_> {
             kind: ExprKind::AddressOf {
                 kind: IndirectionKind::Reference,
                 place: Box::new(base),
+                two_phase: false,
             },
         };
         let base = self.array_temp(pointer, out);
@@ -185,22 +188,31 @@ impl FnCtxt<'_, '_> {
         };
         let mut places = Vec::with_capacity(indices.len());
         for index in indices {
-            let place = deref_n(self.check_index(base.clone(), index, span)?, level);
-            let ty = place.ty.clone();
-            let pointer = Expr {
-                ty: Type::Reference(Box::new(ty.clone()), Mutability::Mut),
+            let element = self.check_index(base.clone(), index, span)?;
+            let ExprKind::Index { base, index } = element.kind else {
+                return Err(SemanticError::NotAPlaceExpression { span });
+            };
+            let index = self.array_temp(*index, out);
+            let element = Expr {
+                kind: ExprKind::Index {
+                    base,
+                    index: Box::new(index),
+                },
+                ..element
+            };
+            // Only the bounds check of this reference matters: it is never
+            // used, so it borrows nothing past this point.
+            let check = Expr {
+                ty: Type::Reference(Box::new(element.ty.clone()), Mutability::Not),
                 span,
                 kind: ExprKind::AddressOf {
                     kind: IndirectionKind::Reference,
-                    place: Box::new(place),
+                    place: Box::new(element.clone()),
+                    two_phase: false,
                 },
             };
-            let pointer = self.array_temp(pointer, out);
-            places.push(Expr {
-                kind: ExprKind::Deref(Box::new(pointer)),
-                ty,
-                span,
-            });
+            self.array_temp(check, out);
+            places.push(deref_n(element, level));
         }
         let value = self.array_temp(value, out);
         for place in places {

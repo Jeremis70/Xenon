@@ -33,11 +33,12 @@ the array, or the type of whichever range bound has one. When both bounds
 are bare literals nothing gives the range a type, so it must be written. A
 written type is checked against the elements.
 
-An array is walked in place, exactly like the index loop one would write by
-hand: each element is copied into the loop variable when its iteration
-starts, so a write to the array is seen by the iterations after it. Which
-array is walked, and the bounds of a range, are evaluated once, before the
-loop.
+An array is walked in place, without copying it: each element is copied
+into the loop variable when its iteration starts. The loop borrows the
+array (`&T`) until it ends, so the body cannot write it (see the
+[borrow check](../semantics/memory-model.md#borrow-check)); a loop over a
+range of indexes can. Which array is walked, and the bounds of a range, are
+evaluated once, before the loop.
 
 `break` and `continue` work as in `while`; `continue` moves on to the next
 element. The loop variable cannot be assigned.

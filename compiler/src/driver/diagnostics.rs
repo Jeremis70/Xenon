@@ -16,6 +16,9 @@ struct Diagnostic {
     message: String,
     /// The source range to underline, if the error has one.
     span: Option<Span>,
+    /// Other source ranges that explain the error, each with what happens
+    /// there. When there are any, they replace the label at `span`.
+    labels: Vec<(Span, String)>,
     /// Label color in rendered reports.
     color: Color,
 }
@@ -50,6 +53,7 @@ impl<'a> Emitter<'a> {
             kind: "lexing error",
             message: "invalid token".to_owned(),
             span: Some(err.span),
+            labels: Vec::new(),
             color: Color::Red,
         });
     }
@@ -60,6 +64,7 @@ impl<'a> Emitter<'a> {
             kind: "parse error",
             message: err.message.clone(),
             span: Some(err.span),
+            labels: Vec::new(),
             color: Color::Red,
         });
     }
@@ -70,6 +75,7 @@ impl<'a> Emitter<'a> {
             kind: "semantic error",
             message: err.to_string(),
             span: err.span(),
+            labels: Vec::new(),
             color: Color::Yellow,
         });
     }
@@ -82,6 +88,11 @@ impl<'a> Emitter<'a> {
                 kind: "flow error",
                 message: format!("in `{}`: {}", error.function, error.kind),
                 span: Some(error.span),
+                labels: error
+                    .labels
+                    .iter()
+                    .map(|label| (label.span, label.message.clone()))
+                    .collect(),
                 color: Color::Red,
             });
         }
@@ -96,6 +107,7 @@ impl<'a> Emitter<'a> {
                 kind: "known panic",
                 message: format!("in `{}`: {panic}", panic.function),
                 span: Some(panic.span),
+                labels: Vec::new(),
                 color: Color::Red,
             });
         }
@@ -109,6 +121,7 @@ impl<'a> Emitter<'a> {
             kind: "compiler error",
             message: message.to_owned(),
             span: None,
+            labels: Vec::new(),
             color: Color::Red,
         });
     }
@@ -125,6 +138,7 @@ impl<'a> Emitter<'a> {
             kind,
             message,
             span: Some(span),
+            labels,
             color,
             ..
         } = diagnostic
@@ -134,15 +148,25 @@ impl<'a> Emitter<'a> {
         };
         let file = self.filename.to_owned();
         let range = span.start..span.end;
-        let report = Report::build(ReportKind::Error, (file.clone(), range.clone()))
+        let builder = Report::build(ReportKind::Error, (file.clone(), range.clone()))
             .with_config(self.config())
-            .with_message(format!("{kind}: {message}"))
-            .with_label(
+            .with_message(format!("{kind}: {message}"));
+        let report = if labels.is_empty() {
+            builder.with_label(
                 Label::new((file.clone(), range))
                     .with_message(message)
                     .with_color(color),
             )
-            .finish();
+        } else {
+            builder.with_labels(labels.into_iter().enumerate().map(|(order, (span, text))| {
+                let primary = (span.start..span.end) == range;
+                Label::new((file.clone(), span.start..span.end))
+                    .with_message(text)
+                    .with_order(order as i32)
+                    .with_color(if primary { color } else { Color::Blue })
+            }))
+        }
+        .finish();
         if report.eprint((file, Source::from(self.source))).is_err() {
             eprintln!("error: (failed to render rich diagnostic)");
         }
@@ -166,7 +190,15 @@ struct JsonDiagnostic {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     span: Option<JsonSpan>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    labels: Vec<JsonLabel>,
     code: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct JsonLabel {
+    span: JsonSpan,
+    message: String,
 }
 
 #[derive(serde::Serialize)]
@@ -184,6 +216,17 @@ fn emit_json(diagnostic: Diagnostic) {
             start: span.start,
             end: span.end,
         }),
+        labels: diagnostic
+            .labels
+            .into_iter()
+            .map(|(span, message)| JsonLabel {
+                span: JsonSpan {
+                    start: span.start,
+                    end: span.end,
+                },
+                message,
+            })
+            .collect(),
         code: diagnostic.code,
     };
     match serde_json::to_string(&json) {

@@ -1,0 +1,286 @@
+//! Places as the borrow check compares them, and their source names.
+//!
+//! A [`LoanPlace`] is a MIR place with every array index folded into
+//! [`Elem::AnyIndex`]: the elements of an array count as one place, so a
+//! borrow of `a[i]` conflicts with any use of `a[j]`. Distinct fields of a
+//! tuple or struct are disjoint, at every depth.
+
+use std::fmt;
+
+use crate::index::IndexVec;
+use crate::middle::mir::body::{Body, Local, LocalKind};
+use crate::middle::mir::syntax::{Operand, Place, ProjectionElem, Rvalue, StatementKind};
+use crate::types::{StructTable, Type};
+
+/// One step of a [`LoanPlace`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) enum Elem {
+    /// Follows a reference or pointer.
+    Deref,
+    /// A field of a tuple or struct.
+    Field(u32),
+    /// Some element of an array, whichever it is.
+    AnyIndex,
+}
+
+/// A place with array indices folded together.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub(super) struct LoanPlace {
+    /// The base local.
+    pub local: Local,
+    /// The projections, applied left to right.
+    pub elems: Vec<Elem>,
+}
+
+impl LoanPlace {
+    /// The place `place` refers to, with its indices folded.
+    pub fn of(place: &Place) -> Self {
+        Self {
+            local: place.local,
+            elems: place
+                .projection
+                .iter()
+                .map(|elem| match elem {
+                    ProjectionElem::Deref => Elem::Deref,
+                    ProjectionElem::Field(index) => Elem::Field(*index),
+                    ProjectionElem::Index(_) | ProjectionElem::ConstantIndex(_) => Elem::AnyIndex,
+                })
+                .collect(),
+        }
+    }
+
+    /// The local itself.
+    pub fn local(local: Local) -> Self {
+        Self {
+            local,
+            elems: Vec::new(),
+        }
+    }
+
+    /// This place followed by `path`.
+    pub fn join(&self, path: &[Elem]) -> Self {
+        let mut place = self.clone();
+        place.elems.extend_from_slice(path);
+        place
+    }
+
+    /// Whether the place lies in the storage of its local, without
+    /// following a reference or pointer.
+    pub fn is_direct(&self) -> bool {
+        !self.elems.contains(&Elem::Deref)
+    }
+}
+
+/// How far an access reaches below the place it names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Depth {
+    /// The place and everything reachable from it, through references too:
+    /// a read, or a borrow.
+    Deep,
+    /// The place's own storage only: an assignment, or the end of a
+    /// local's storage. What references stored there point to is not
+    /// touched.
+    Shallow,
+}
+
+/// Whether an access of `access` at `depth` touches memory that `loan`
+/// borrows.
+pub(super) fn overlaps(loan: &LoanPlace, access: &LoanPlace, depth: Depth) -> bool {
+    if loan.local != access.local {
+        return false;
+    }
+    for (loan_elem, access_elem) in loan.elems.iter().zip(&access.elems) {
+        match (loan_elem, access_elem) {
+            (Elem::Field(a), Elem::Field(b)) if a != b => return false,
+            _ => {}
+        }
+    }
+    if access.elems.len() >= loan.elems.len() {
+        // The access is inside the borrowed place.
+        return true;
+    }
+    // The access is to a place around the borrowed one.
+    match depth {
+        Depth::Deep => true,
+        Depth::Shallow => !loan.elems[access.elems.len()..].contains(&Elem::Deref),
+    }
+}
+
+/// The paths, through fields and array elements but not through
+/// references, from a value of type `ty` to each `&mut` it holds.
+pub(super) fn mut_reference_paths(ty: &Type, structs: &StructTable) -> Vec<Vec<Elem>> {
+    // Types without references are not walked: a struct without data can
+    // still be an enormous tree of fields.
+    if !ty.contains_reference(structs) {
+        return Vec::new();
+    }
+    let prefixed = |elem: Elem, inner: &Type| {
+        mut_reference_paths(inner, structs)
+            .into_iter()
+            .map(move |mut path| {
+                path.insert(0, elem);
+                path
+            })
+    };
+    match ty {
+        Type::Reference(_, mutability) if mutability.is_mut() => vec![Vec::new()],
+        Type::Array(elem, len) if *len > 0 => prefixed(Elem::AnyIndex, elem).collect(),
+        Type::Tuple(_) | Type::Struct(_) => structs
+            .field_tys(ty)
+            .unwrap_or_default()
+            .iter()
+            .enumerate()
+            .flat_map(|(index, field)| {
+                prefixed(Elem::Field(index as u32), field).collect::<Vec<_>>()
+            })
+            .collect(),
+        // A struct cannot contain itself by value, so this terminates.
+        _ => Vec::new(),
+    }
+}
+
+/// Whether a value of type `ty` holds a `&mut` to something that can hold
+/// a reference: a callee given it may store references there. Only `&mut`
+/// can be written through, and a `&mut` to a view covers every level below.
+pub(super) fn may_receive_references(ty: &Type, structs: &StructTable) -> bool {
+    if !ty.contains_reference(structs) {
+        return false;
+    }
+    match ty {
+        Type::Reference(inner, mutability) => {
+            mutability.is_mut() && inner.contains_reference(structs)
+        }
+        Type::Array(elem, _) => may_receive_references(elem, structs),
+        Type::Tuple(_) | Type::Struct(_) => structs
+            .field_tys(ty)
+            .unwrap_or_default()
+            .iter()
+            .any(|field| may_receive_references(field, structs)),
+        _ => false,
+    }
+}
+
+/// Names places as the source spells them.
+pub(super) struct Namer<'a> {
+    body: &'a Body,
+    structs: &'a StructTable,
+    /// The value of each temporary assigned exactly once, to see through
+    /// the temporaries MIR construction introduces.
+    temp_values: IndexVec<Local, Option<&'a Rvalue>>,
+}
+
+impl<'a> Namer<'a> {
+    pub fn new(body: &'a Body, structs: &'a StructTable) -> Self {
+        let mut temp_values: IndexVec<Local, Option<&Rvalue>> =
+            IndexVec::from_elem_n(None, body.local_decls().len());
+        let mut assignments: IndexVec<Local, u32> =
+            IndexVec::from_elem_n(0, body.local_decls().len());
+        for data in body.basic_blocks().iter() {
+            for statement in &data.statements {
+                if let StatementKind::Assign(assign) = &statement.kind
+                    && let Some(local) = assign.0.as_local()
+                {
+                    assignments[local] += 1;
+                    temp_values[local] = Some(&assign.1);
+                }
+            }
+        }
+        for (local, count) in assignments.iter_enumerated() {
+            if *count != 1 || body.local_kind(local) != LocalKind::Temporary {
+                temp_values[local] = None;
+            }
+        }
+        Self {
+            body,
+            structs,
+            temp_values,
+        }
+    }
+
+    /// The source name of `place`, or `None` for a temporary value.
+    pub fn name(&self, place: &LoanPlace) -> Option<String> {
+        self.name_at_depth(place, 0)
+    }
+
+    /// The source name of `place`, or "a temporary value".
+    pub fn describe(&self, place: &LoanPlace) -> String {
+        self.name(place).map_or_else(
+            || "a temporary value".to_owned(),
+            |name| format!("`{name}`"),
+        )
+    }
+
+    /// The source name of a local, or its MIR name.
+    pub fn local_name(&self, local: Local) -> String {
+        self.body.local_decls()[local]
+            .debug_name
+            .clone()
+            .unwrap_or_else(|| local.to_string())
+    }
+
+    fn name_at_depth(&self, place: &LoanPlace, depth: u32) -> Option<String> {
+        let decl = &self.body.local_decls()[place.local];
+        if decl.debug_name.is_none() && depth < 16 {
+            // A temporary standing for a place: name that place instead.
+            let rest = &place.elems;
+            match self.temp_values[place.local]? {
+                Rvalue::AddressOf(_, _, target) if rest.first() == Some(&Elem::Deref) => {
+                    return self.name_at_depth(&LoanPlace::of(target).join(&rest[1..]), depth + 1);
+                }
+                Rvalue::Use(Operand::Copy(source)) | Rvalue::Cast(_, Operand::Copy(source), _) => {
+                    return self.name_at_depth(&LoanPlace::of(source).join(rest), depth + 1);
+                }
+                _ => return None,
+            }
+        }
+        let mut text = decl.debug_name.clone()?;
+        let mut ty = &decl.ty;
+        for elem in &place.elems {
+            match elem {
+                Elem::Deref => match ty {
+                    // References are transparent in the source.
+                    Type::Reference(inner, _) => ty = inner,
+                    Type::Pointer(inner, _) => {
+                        text = format!("(*{text})");
+                        ty = inner;
+                    }
+                    _ => return Some(text),
+                },
+                Elem::Field(index) => {
+                    let name = match ty {
+                        Type::Struct(struct_ty) => self
+                            .structs
+                            .get(struct_ty.id)
+                            .and_then(|def| def.fields.get(*index as usize))
+                            .map(|field| field.name.clone()),
+                        _ => None,
+                    };
+                    text = format!("{text}.{}", name.unwrap_or_else(|| index.to_string()));
+                    ty = self.structs.field_ty(ty, *index)?;
+                }
+                Elem::AnyIndex => {
+                    text = format!("{text}[_]");
+                    match ty {
+                        Type::Array(elem, _) => ty = elem,
+                        _ => return Some(text),
+                    }
+                }
+            }
+        }
+        Some(text)
+    }
+}
+
+impl fmt::Display for LoanPlace {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut text = self.local.to_string();
+        for elem in &self.elems {
+            text = match elem {
+                Elem::Deref => format!("(*{text})"),
+                Elem::Field(index) => format!("{text}.{index}"),
+                Elem::AnyIndex => format!("{text}[_]"),
+            };
+        }
+        f.write_str(&text)
+    }
+}

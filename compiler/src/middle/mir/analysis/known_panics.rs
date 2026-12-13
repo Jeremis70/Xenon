@@ -26,7 +26,7 @@ use crate::middle::mir::program::MirProgram;
 use crate::middle::mir::syntax::{AssertKind, ConstValue, Constant, StatementKind, TerminatorKind};
 use crate::middle::mir::traversal::reverse_postorder;
 use crate::middle::mir::typing::TypingError;
-use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
+use crate::middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
 use crate::middle::target::TargetSpec;
 use crate::source::Span;
 use crate::types::StructTable;
@@ -202,9 +202,12 @@ struct DefCounter {
 impl Visitor for DefCounter {
     fn visit_local(&mut self, local: &Local, context: PlaceContext, _location: Location) {
         match context {
+            // A shared borrow can still reach a write: through a cast of the
+            // reference to a raw pointer, then to a `*mut`.
             PlaceContext::MutatingUse(
-                MutatingUseContext::AddressOf(_) | MutatingUseContext::Borrow(_),
-            ) => {
+                MutatingUseContext::AddressOf(_) | MutatingUseContext::MutBorrow,
+            )
+            | PlaceContext::NonMutatingUse(NonMutatingUseContext::SharedBorrow) => {
                 self.address_taken[*local] = true;
             }
             PlaceContext::MutatingUse(

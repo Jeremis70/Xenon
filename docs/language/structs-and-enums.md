@@ -65,7 +65,7 @@ line.from.x = 5;        // also when nested
   the holder; writing through it (`c.cur = 5`) follows the field's type,
   which must be `&mut`. Every reference field is set when the struct is
   built. A struct with a reference anywhere in it is a view: see the
-  [escape check](../semantics/memory-model.md#escape-check).
+  [borrow check](../semantics/memory-model.md#borrow-check).
 - A struct cannot contain itself, directly or through other structs and
   tuples. It can point to itself:
 

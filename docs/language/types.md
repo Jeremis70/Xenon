@@ -137,10 +137,9 @@ var u32 n = 5;
 increment(@n); // n is now 6
 ```
 
-References are non-owning. A reference may not be returned or stored where
-it could outlive what it refers to (see the
-[escape check](../semantics/memory-model.md#escape-check)); the compiler
-does **not** yet check aliasing or the exclusivity of `&mut`.
+References are non-owning. A `&mut` is exclusive and a `&T` read-only for
+as long as it is used, and a reference may not outlive what it refers to:
+see the [borrow check](../semantics/memory-model.md#borrow-check).
 
 ## Tuples
 
