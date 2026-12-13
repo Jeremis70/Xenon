@@ -119,7 +119,7 @@ A verification error is a compiler bug, never a user error.
 | File | Role |
 | --- | --- |
 | `body.rs` | `Body`, `Local`, `BasicBlock`, scopes, `MirPhase`, cached predecessors. |
-| `analysis/` | Reachability, flow checks, local liveness, known-panic detection, and runtime-check normalization. |
+| `analysis/` | The dataflow engine, reachability, flow checks, the borrow check, local liveness, known-panic detection, and runtime-check normalization. |
 | `build/` | Construction of built MIR from THIR (`build_mir`); see below. |
 | `syntax.rs` | Statements, terminators, places, operands, rvalues, and their `Display`. |
 | `program.rs` | `MirProgram`: function declarations (`FnDecl`) and bodies, in `DefId` order. |
@@ -174,23 +174,68 @@ they point to. Tuples, structs, and arrays are initialized as a whole (by an
 whole value to be initialized already, so partial initialization is never
 tracked. Taking a reference (`@ref _1`) reads the local, which must be
 initialized; taking a pointer (`@raw _1`) neither reads nor writes it. Both
-carry their mutability (`@ref mut _1`, `@raw mut _1`), which the visitor
-passes on as `MutatingUseContext::Borrow(Mutability)` and
-`AddressOf(Mutability)`; analyses still treat a shared borrow as a possible
-write.
+carry their mutability (`@ref mut _1`, `@raw mut _1`). The visitor reports
+a shared borrow as a read (`NonMutatingUseContext::SharedBorrow`), a `&mut`
+as `MutatingUseContext::MutBorrow`, and a pointer as
+`AddressOf(Mutability)`. Known-panic detection still treats any borrow as a
+possible write: a reference can be cast to a raw pointer.
 
 A second, may-initialized analysis (the union at joins) checks
 single-assignment locals (`LocalDecl::single_assignment`, a `let` declared
 without a value): a store to one that may already hold a value is
 `AssignedTwice`.
 
-`analysis::escape` is a flow-insensitive stopgap for the borrow check. For
-each local it collects the locals whose storage its references may point
-into and the reference parameters whose memory they may point into, to a
-fixed point (a call's result may point into whatever its arguments do;
-raw pointers are not tracked). A write of a value pointing into a local to
-`_0` is `EscapingReference`, and one through a reference that reaches a
-parameter is `StoredReference`.
+`analysis::borrowck` is the borrow check (the rules are in
+[the memory model](../semantics/memory-model.md#borrow-check)). It runs on
+Built MIR, one body at a time:
+
+- `loans` collects every loan: each `@ref` and `@ref mut`, each copy of a
+  value holding a `&mut` (a reborrow of `*p`, one per `&mut` the value
+  holds), each `&mut T` cast to a `&T` (a shared reborrow), and one
+  *parameter loan* per parameter carrying references, which stands for
+  whatever the caller lent and never conflicts. A loan's place folds array
+  indices into one element (`places::LoanPlace`).
+- `holds` is a forward analysis of which loans each local's value may
+  carry, and which are stored in the caller's memory through each
+  parameter. Assigning a whole local replaces its set, writing a part adds
+  to it, and writing through a reference adds to whatever the reference's
+  loans point into. A reference made through other references carries
+  their loans too.
+- Local liveness (`liveness::LocalLiveness`, per statement) gives the
+  locals used later. The loans live at a point are those the live locals
+  carry, those stored in the caller's memory, and, to a fixed point, those
+  stored in a local a live loan borrows. A loan is therefore live only
+  along paths that reach a use of it.
+- The check walks every statement and terminator, classifies each access
+  (read, write, shallow or deep, borrow, reservation and activation of a
+  two-phase loan), and compares it with the live loans. A shallow write
+  (an assignment, a call destination) ignores loans of places behind a
+  reference it does not touch. At `StorageDead` and at `return`, where every
+  local ends, a live loan of the ending storage is an error; which one
+  depends on how the loan is used next: through `_0`
+  (`EscapingReference`), through the caller's memory (`StoredReference`),
+  or after the end of a block (`BorrowedStorageEnds`).
+- `summary::FnSummary` says what a call may do with its arguments'
+  references. Every summary is the conservative one for its signature for
+  now: the result carries every reference argument's loans, and each `&mut`
+  argument leading to a view receives the loans of every other argument.
+  A callee is checked not to store a reference into a parameter's target
+  inside that same target (`SelfReference`), so its own argument is left
+  out of what a `&mut` argument receives; a function without a body gets
+  it too.
+- The two-phase `&mut` of a method receiver is marked on its temporary
+  (`LocalDecl::two_phase_borrow`). It is reserved (a read) while only that
+  temporary carries it, and activated (a write) by the call that uses it.
+
+Errors carry labels (`ErrorLabel`): where the loan was taken, the access,
+and the later use that keeps the loan live, found by a forward search for
+a use of a value carrying it.
+
+`analysis::dataflow` is the generic engine these analyses use: an
+`Analysis` gives a domain, a direction, a join, and transfer functions for
+statements, terminators and edges; `iterate_to_fixpoint` solves it, and
+`Results::states_in_block` replays a block to give the state before every
+statement.
 
 Array indexing is lowered with explicit `Assert(BoundsCheck)` terminators
 already in Built MIR. The base location and index are evaluated once;
@@ -202,8 +247,9 @@ Checked indices are converted to the target pointer width before GEP
 construction; explicit zero extension prevents LLVM from interpreting a
 valid unsigned index as a negative offset.
 
-`analysis::analyze_liveness` is a reusable backward local analysis. Results
-are owned by the caller rather than cached on `Body`, so a MIR mutation cannot
+`analysis::analyze_liveness` is a reusable backward local analysis, built on
+the dataflow engine (`LocalLiveness` gives it per statement). Results are
+owned by the caller rather than cached on `Body`, so a MIR mutation cannot
 leave stale analysis state.
 
 The language-level contracts are explicit: arithmetic uses the resolved

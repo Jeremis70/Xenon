@@ -107,6 +107,10 @@ pub struct LocalDecl {
     /// Whether the local is a `let` declared without a value: it must be
     /// assigned exactly once, which flow analysis checks.
     pub single_assignment: bool,
+    /// Whether the local is the temporary holding the `&mut` a method call
+    /// takes of its receiver. The borrow check treats that borrow as
+    /// reserved, allowing reads of the receiver, until the call uses it.
+    pub two_phase_borrow: bool,
 }
 
 impl LocalDecl {
@@ -118,6 +122,7 @@ impl LocalDecl {
             debug_name: None,
             is_named_result: false,
             single_assignment: false,
+            two_phase_borrow: false,
         }
     }
 
@@ -129,6 +134,7 @@ impl LocalDecl {
             debug_name: Some(name.into()),
             is_named_result: false,
             single_assignment: false,
+            two_phase_borrow: false,
         }
     }
 }

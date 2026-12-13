@@ -33,15 +33,15 @@ fn backend_runs_arrays_with_copy_equality_and_nested_places() {
             c.bump();
             let &mut [2]u8 row = @a[1];
             row[0] = 7;
-            let *mut [2][2]u8 pointer = @a;
-            (*pointer)[1][1] = 8;
             let [0]u8 empty = [];
             if empty != [] { return 3; }
             var [2]u0 zeros = [0, 0];
             zeros[1] = 0;
             if zeros != [0, 0] { return 4; }
-            let [2]&mut u8 refs = [@row[0], @row[1]];
+            let [2]&mut u8 refs = [@row[0], @c.values[0]];
             refs[0] = 9;
+            let *mut [2][2]u8 pointer = @a;
+            (*pointer)[1][1] = 8;
             return get(c.values, 1) + a[1][0] + a[1][1];
         }";
     for args in [vec![], vec!["-O", "3"]] {
@@ -1354,12 +1354,6 @@ fn for_array_runs() {
             "var u8 log = 0; var u8 s = 0; for x in make(@log) { s += x; } return s * 10 + log;",
             61,
         ),
-        // Walked in place: a write is seen by the iterations after it.
-        (
-            "var [3]u8 a = [1,1,1]; var u8 s = 0; var usize k = 0;
-             for x in a { a[k + 1] = 5 if k < 2; s += x; k += 1; } return s;",
-            11,
-        ),
         (
             "let [2][2]u8 g = [[1,2],[3,4]]; var u8 s = 0;
              for row in g { for x in row { s += x; } } return s;",
@@ -1424,10 +1418,6 @@ fn for_clauses_run() {
         (
             "var usize s = 0; for u8 v in 10 to 0 by -5 with n { s = s * 10 + n; } return s as u8;",
             12,
-        ),
-        (
-            "var u8 s = 0; for x in a with i { a[i] = 0; } for x in a { s += x; } return s;",
-            0,
         ),
         (
             "var u8 s = 0; for x in a with u8 i with i8 j { s += i + j as u8; } return s;",
@@ -1729,23 +1719,6 @@ fn reference_named_results_run() {
         ),
         42
     );
-}
-
-#[cfg(feature = "llvm-backend")]
-#[test]
-fn multi_index_targets_are_located_before_the_value() {
-    // The value rebinds `refs[0]` to `c`, but both targets were located
-    // first: `a` and `b` are written, `c` is not.
-    let items = "fn rebind(&mut [2]&mut i32 refs, &mut i32 c) -> i32 { refs[0] = c; return 5; }";
-    let body = "var i32 a = 1; var i32 b = 2; var i32 c = 3; \
-        var [2]&mut i32 refs = [@a, @b]; \
-        refs[0, 1] = rebind(@refs, @c); \
-        if a != 5 { return 1; } if b != 5 { return 2; } if c != 3 { return 3; } \
-        return 42;";
-    for args in [vec![], vec!["-O", "3"]] {
-        let source = format!("{items}\n#[entry] fn main()->u8 {{ {body} }}");
-        assert_eq!(run_status_with(&source, &args).code(), Some(42));
-    }
 }
 
 #[cfg(feature = "llvm-backend")]

@@ -5,7 +5,8 @@
 //! - nothing: the block compiles. Each line holding `// error: <message>`
 //!   is an error case: without any of those lines the block compiles, and
 //!   with exactly one of them added back it fails with `<message>` as its
-//!   first error, pointing at that line. Lines after an error line must not
+//!   first error, pointing at that line. The ``in `function`: `` a flow
+//!   error starts with is not part of `<message>`. Lines after an error line must not
 //!   depend on it unless they are error lines themselves.
 //! - `fails`: the whole block is the error case. It holds one
 //!   `// error: <message>` line, and fails with that message there.
@@ -283,7 +284,13 @@ fn check(program: &Program, dir: &Path, name: &str) -> Result<(), Failure> {
             doc_line: None,
         });
     };
-    let message = first["message"].as_str().unwrap_or_default().to_owned();
+    let message = first["message"].as_str().unwrap_or_default();
+    // Flow errors name the function first; pages leave it out.
+    let message = message
+        .strip_prefix("in `")
+        .and_then(|rest| rest.split_once("`: "))
+        .map_or(message, |(_, message)| message)
+        .to_owned();
     let doc_line = first["span"]["start"].as_u64().and_then(|start| {
         let start = usize::try_from(start).ok()?;
         let line = program.source.get(..start)?.matches('\n').count();

@@ -6,9 +6,10 @@ This page describes the current documented state of Xenon memory semantics.
 
 - Every write is checked against the mutability of what it writes: see
   [Mutability](#mutability).
-- A reference may not outlive the function that made it, under a
-  conservative check: see [Escape check](#escape-check).
-- No ownership model, lifetime system or aliasing rules are specified yet.
+- A `&mut` is exclusive and a `&T` is read-only while it is used, and a
+  reference may not outlive what it refers to: see
+  [Borrow check](#borrow-check).
+- No ownership model is specified yet.
 - No stable object/value representation guarantees are documented yet.
 
 ## Mutability
@@ -143,25 +144,240 @@ References are non-owning and are intended to provide borrowed access rather
 than allocation or destruction. They do not replace the ownership of the
 referred-to value.
 
-## Escape check
+## Borrow check
 
-Xenon has no lifetime syntax. Until the planned borrow check exists, a
-conservative check rejects any reference that could outlive the function:
+Xenon has no lifetime syntax. The borrow check works out how long each
+reference is used from the program itself.
 
-- returning a value that may refer to a local variable, a parameter passed
-  by value, or a temporary;
-- storing such a reference into memory reached through a parameter's
-  reference, where the caller would see it.
+### The rule
 
-A reference into memory reached through a reference parameter may be
-returned or stored (`return @p.items[i];` with `p` a `&T`), and so may a
-reference carried in by a view parameter. A `&self` method may return
-references into `self`; a by-value `self` method may not. Views may always
-be passed down to callees. Raw pointers are not checked.
+At any point, a place has either any number of live `&T` loans, or exactly
+one live `&mut T` loan, never both. A `&mut` is **exclusive**: while it is
+live, the place is reached through it only, neither read nor written any
+other way. While a `&T` is live, the place is not written.
 
-The intended model is similar to Rust: references should not outlive the
-values they refer to, and mutable access should be exclusive. The escape
-check is a first step; exclusivity of `&mut` is not checked yet.
+```xe
+var i32 x = 1;
+let &mut i32 m = @x;
+let i32 y = x;   // error: cannot read `x` while it is borrowed exclusively (`&mut`)
+m = 2;
+```
+
+Errors show where the loan was taken, the conflicting access, and the later
+use that keeps the loan alive.
+
+### Borrows end at their last use
+
+A loan lasts from where it is taken to the last use of a reference that
+carries it, not to the end of the block:
+
+```xe
+var i32 x = 1;
+let &mut i32 m = @x;
+m = 2;   // the last use of `m`
+x = 3;   // fine: the loan has ended
+```
+
+This holds path by path: a loan is live at a point only if some path from
+that point reaches a use of it. Here the loan taken by `find` is returned
+on one path, and `m` is changed on the other:
+
+```xe
+struct Map { [4]i32 values; u32 count; }
+
+fn find(&Map m, u32 k) -> &i32 { return @m.values[k]; }
+
+fn insert(&mut Map m, u32 k)
+{
+    m.values[k] = 1;
+    m.count += 1;
+}
+
+fn get_or_insert(&mut Map m, u32 k) -> &i32
+{
+    let &i32 v = find(m, k);
+    if v > 0 { return v; }   // the loan escapes on this path only
+    insert(m, k);            // fine: on this path, `v` is not used again
+    return @m.values[k];
+}
+```
+
+### Reborrows
+
+Copying a `&mut` is a reborrow, never a move: the copy takes a new loan
+through the original. Loans form a stack: while the copy is live, the
+original cannot be used; after the copy's last use, it can again.
+
+```xe
+struct Node { i32 value; }
+
+fn update(&mut Node a)
+{
+    var &mut Node b = a;
+    b.value = 5;   // the last use of `b`
+    a.value = 6;   // fine: `a` can be used again
+}
+```
+
+```xe fails
+struct Node { i32 value; }
+
+fn update(&mut Node a)
+{
+    var &mut Node b = a;
+    a.value = 6;   // error: cannot write `a.value` while `a` is borrowed exclusively (`&mut`)
+    b.value = 5;
+}
+```
+
+Passing `a` to a `&mut` parameter is a reborrow too, for as long as the
+call's result uses it. Copying a `&T` copies its loan: shared loans may
+overlap.
+
+### Method receivers
+
+The `&mut` a method call takes of its receiver is only reserved while the
+other arguments are evaluated, and takes effect at the call. Until then
+the receiver may be read, not written:
+
+```xe
+struct List { [4]u32 items; u32 length; }
+
+impl List
+{
+    fn push(&mut self, u32 v)
+    {
+        self.items[0] = v;
+        self.length += 1;
+    }
+}
+
+fn reset(&mut List list) -> u32
+{
+    list.length = 0;
+    return 0;
+}
+
+var List list = List(items = [0, 0, 0, 0], length = 0);
+list.push(list.length);    // fine: `list` is only read before the call
+list.push(reset(@list));   // error: cannot borrow `list` exclusively (`&mut`) while it is borrowed
+```
+
+### Places
+
+Distinct fields of a struct or tuple are separate places, at any depth, so
+`&mut` loans of `r.width` and `r.height` may be live together. The elements
+of an array count as one place: a loan of `a[i]` conflicts with any use of
+`a[j]`. A parallel assignment reads values and takes no loans.
+
+```xe
+struct Rect { i32 width; i32 height; }
+
+var Rect r = Rect(width = 1, height = 2);
+let &mut i32 w = @r.width;
+let &mut i32 h = @r.height;   // fine: another field
+w = 3;
+h = 4;
+
+var [2]i32 a = [1, 2];
+let &mut i32 first = @a[0];
+let &mut i32 second = @a[1];  // error: cannot borrow `a[_]` exclusively (`&mut`) while it is already borrowed exclusively
+first = 3;
+a[0], a[1] = a[1], a[0];      // fine: no loans
+```
+
+A `for` loop over an array that is a place borrows it (`&T`) for the whole
+loop, so the body cannot write it. A loop over a range of indexes does not:
+
+```xe
+var [3]u8 a = [1, 2, 3];
+var u8 sum = 0;
+for x in a
+{
+    sum += x;
+    a[0] = 0;   // error: cannot write `a[_]` while `a` is borrowed
+}
+for u32 i in 0 until 3
+{
+    a[i] = 0;   // fine
+}
+```
+
+### Calls
+
+The check looks at one function at a time; at a call, it only knows the
+callee's signature, and assumes the worst of it:
+
+- a returned reference or view may point into any reference argument
+  (the receiver too), and keeps all of their loans live while it is used;
+- after the call, what a `&mut` argument refers to may hold references
+  from every other argument, and keeps their loans live while it is used.
+
+```xe
+fn first(&[2]i32 a) -> &i32 { return @a[0]; }
+
+var [2]i32 arr = [1, 2];
+let &i32 r = first(@arr);
+arr[1] = 5;   // error: cannot write `arr[_]` while `arr` is borrowed
+let i32 v = r;
+```
+
+A view passed by value carries its loans the same way. A function may not
+store into what a parameter refers to a reference into that same place:
+
+```xe fails
+struct S { &i32 r; i32 v; }
+
+fn link(&mut S s)
+{
+    s.r = @s.v;   // error: cannot store a reference into what parameter `s` refers to in that same place
+}
+```
+
+### Storage
+
+A reference must not outlive what it refers to. Locals and temporaries end
+with their block or with the function, and so do parameters passed by
+value:
+
+```xe fails
+fn f() -> &i32
+{
+    let i32 x = 1;
+    return @x;   // error: cannot return a reference to `x`: it is a local variable and ends with the function; return its value instead
+}
+```
+
+```xe
+var i32 x = 1;
+var &i32 r = @x;
+if x > 0
+{
+    let i32 inner = 3;
+    r = @inner;   // error: a reference to `inner` is used after its block ends; declare `inner` outside the block to keep it
+}
+let i32 y = r;
+```
+
+The same goes for storing such a reference where the caller can see it,
+through a parameter's reference. A reference into memory reached through a
+reference parameter may be returned or stored (`return @p.items[i];` with
+`p` a `&T`), and so may one carried in by a view parameter. For a by-value
+parameter the fix is to take the parameter by reference.
+
+### Raw pointers
+
+Raw pointers are not tracked. Taking one (`@x` into a `*T` or `*mut T`, or
+`r as *mut T`) is a use of the place at that moment, a write for a `*mut`,
+and nothing is checked after that:
+
+```xe
+var i32 x = 1;
+let *mut i32 p = @x;
+let *mut i32 q = @x;   // fine: raw pointers may alias
+*p = 2;
+*q = 3;
+```
 
 ## Current compiler behavior
 
@@ -175,7 +391,7 @@ default address space. What is implemented today:
 - `*p` dereference of pointers, both as a value and as an assignment target,
 - reference auto-deref on read, and type-directed assignment through or to
   a reference,
-- writability checks, exactly-once `let`, and the escape check above,
+- writability checks, exactly-once `let`, and the borrow check above,
 - `==` / `!=` between two pointers of the same type,
 - `as` casts between pointers (`*T as *U`, including changes of `mut`),
   from references to pointers to their target (`&T as *T`,
@@ -184,8 +400,7 @@ default address space. What is implemented today:
 
 What is **not** implemented and must not be relied upon:
 
-- lifetime, aliasing, exclusivity, or validity checking beyond the escape
-  check,
+- validity checking of raw pointers,
 - pointer arithmetic, indexing, or `null`.
 
 Nothing in the list above makes a raw pointer safe: `@` produces an address,
@@ -203,7 +418,6 @@ used.
 Future revisions should define:
 
 - ownership model and move/copy behavior,
-- the borrow check that replaces the escape check,
-- lifetime semantics,
+- precise summaries of calls to private functions,
 - aliasing guarantees and undefined behavior boundaries,
 - value vs object identity semantics.

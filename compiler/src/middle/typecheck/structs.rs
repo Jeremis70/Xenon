@@ -220,7 +220,8 @@ impl FnCtxt<'_, '_> {
     }
 }
 
-/// A `&T` to `value`, for a `&self` method or a getter.
+/// A `&T` or `&mut T` to `value`, for a `&self` or `&mut self` method or a
+/// getter. A `&mut` is two-phase: see [`ExprKind::AddressOf`].
 ///
 /// `value` need not be a place: MIR construction gives a value a temporary
 /// to refer to.
@@ -231,6 +232,7 @@ fn reference_to(value: Expr, mutability: Mutability) -> Expr {
         kind: ExprKind::AddressOf {
             kind: IndirectionKind::Reference,
             place: Box::new(value),
+            two_phase: mutability.is_mut(),
         },
     }
 }

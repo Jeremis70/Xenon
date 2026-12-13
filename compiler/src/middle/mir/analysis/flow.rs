@@ -28,8 +28,8 @@ use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
 use crate::middle::target::TargetSpec;
 use crate::source::Span;
 
+use super::borrowck::{self, BorrowConflict, RefOrigin};
 use super::edge_definition;
-use super::escape::{self, RefOrigin};
 
 /// A source-level flow error or an invalid-MIR precondition.
 #[derive(Debug, Clone, PartialEq, Error)]
@@ -45,6 +45,19 @@ pub struct AnalysisError {
     pub span: Span,
     /// The diagnosed condition.
     pub kind: AnalysisErrorKind,
+    /// Other source locations that explain the error, such as where a
+    /// conflicting loan was taken.
+    pub labels: Vec<ErrorLabel>,
+}
+
+/// A secondary source location of an [`AnalysisError`], with what happens
+/// there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ErrorLabel {
+    /// The source range.
+    pub span: Span,
+    /// What happens there.
+    pub message: String,
 }
 
 /// The kinds of [`AnalysisError`].
@@ -102,6 +115,31 @@ pub enum AnalysisErrorKind {
         param: String,
     },
 
+    /// An access to a place conflicts with a live loan of it.
+    #[error("{}", conflict.message())]
+    BorrowConflict {
+        /// The access and the loan.
+        conflict: BorrowConflict,
+    },
+
+    /// A local's storage ends at the end of its block while a reference
+    /// to it is still used.
+    #[error(
+        "a reference to `{name}` is used after its block ends; declare `{name}` outside the block to keep it"
+    )]
+    BorrowedStorageEnds {
+        /// The source name of the local.
+        name: String,
+    },
+
+    /// A reference into what a parameter refers to is stored there too:
+    /// the caller could not change or move that value safely.
+    #[error("cannot store a reference into what parameter `{param}` refers to in that same place")]
+    SelfReference {
+        /// The parameter.
+        param: String,
+    },
+
     /// A return reads `_0` before assigning the return value.
     #[error("return value may be uninitialized")]
     UninitializedReturn,
@@ -131,7 +169,14 @@ impl AnalysisError {
             site,
             span,
             kind,
+            labels: Vec::new(),
         }
+    }
+
+    /// The error with `labels` as its secondary locations.
+    pub(super) fn with_labels(mut self, labels: Vec<ErrorLabel>) -> Self {
+        self.labels = labels;
+        self
     }
 }
 
@@ -164,10 +209,11 @@ pub fn analyze_program(
     verify_program(program, target).map_err(|errors| invalid_mir(program, errors))?;
 
     let mut errors = Vec::new();
+    let summaries = borrowck::summaries(program);
     for body in program.bodies() {
         if body.phase() == MirPhase::Built {
             errors.extend(check_body(program, body));
-            errors.extend(escape::check_body(program, body));
+            errors.extend(borrowck::check_body(program, body, &summaries));
         } else {
             let kind = AnalysisErrorKind::InvalidPhase(body.phase());
             errors.push(AnalysisError::new(
@@ -220,7 +266,7 @@ pub fn reachable_blocks(body: &Body) -> BTreeSet<BasicBlock> {
 }
 
 /// The successors control can actually reach from a terminator.
-fn executable_successors(terminator: &TerminatorKind) -> Vec<BasicBlock> {
+pub(super) fn executable_successors(terminator: &TerminatorKind) -> Vec<BasicBlock> {
     executable_successors_with(terminator, |operand| match operand {
         Operand::Constant(constant) => Some(constant.value.clone()),
         Operand::Copy(_) => None,
@@ -437,7 +483,7 @@ impl Visitor for InitWalker<'_> {
             // so must whatever a reference refers to.
             PlaceContext::NonMutatingUse(_)
             | PlaceContext::MutatingUse(
-                MutatingUseContext::Projection | MutatingUseContext::Borrow(_),
+                MutatingUseContext::Projection | MutatingUseContext::MutBorrow,
             ) => {
                 if !self.state[*local]
                     && let Some(reads) = &mut self.uninitialized_reads

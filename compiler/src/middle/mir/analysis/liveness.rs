@@ -2,14 +2,18 @@
 //!
 //! Liveness is intentionally a query result, not cached on `Body`: any MIR
 //! mutation invalidates it, and analysis clients can scope its lifetime to a
-//! pass invocation.
+//! pass invocation. [`LocalLiveness`] is the [`Analysis`] itself, for
+//! clients that need the live locals at every statement; [`Liveness`]
+//! keeps the block boundaries only.
 
 use std::collections::BTreeSet;
 
 use crate::index::IndexVec;
 use crate::middle::mir::body::{BasicBlock, Body, Local, Location};
+use crate::middle::mir::syntax::{Statement, Terminator, TerminatorKind};
 use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
 
+use super::dataflow::{Analysis, Direction, iterate_to_fixpoint};
 use super::edge_definition;
 
 /// The locals live on entry to and exit from each basic block.
@@ -44,53 +48,86 @@ impl Liveness {
 /// pointee. Taking the address of a direct local counts as a use of its
 /// storage.
 pub fn analyze_liveness(body: &Body) -> Liveness {
-    let blocks = body.basic_blocks();
-    let transfer: IndexVec<BasicBlock, UseDef> = blocks
-        .iter_enumerated()
-        .map(|(block, data)| {
-            let mut use_def = UseDef::default();
-            use_def.visit_basic_block_data(block, data);
-            use_def
-        })
-        .collect();
-
-    let mut live_in = IndexVec::from_elem_n(BTreeSet::new(), blocks.len());
-    let mut live_out = IndexVec::from_elem_n(BTreeSet::new(), blocks.len());
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for (block, data) in blocks.iter_enumerated().rev() {
-            let terminator = &data.terminator.kind;
-            let mut new_out = BTreeSet::new();
-            for successor in terminator.successors() {
-                let defined = edge_definition(terminator, successor);
-                // Edges to nonexistent blocks are left to the verifier.
-                new_out.extend(
-                    live_in
-                        .get(successor)
-                        .into_iter()
-                        .flatten()
-                        .filter(|local| Some(**local) != defined),
-                );
-            }
-            let UseDef { uses, defs } = &transfer[block];
-            let mut new_in = uses.clone();
-            new_in.extend(new_out.difference(defs));
-
-            changed |= live_out[block] != new_out || live_in[block] != new_in;
-            live_out[block] = new_out;
-            live_in[block] = new_in;
-        }
+    let results = iterate_to_fixpoint(body, LocalLiveness);
+    let mut live_in = IndexVec::with_capacity(body.basic_blocks().len());
+    let mut live_out = IndexVec::with_capacity(body.basic_blocks().len());
+    for block in body.basic_blocks().indices() {
+        let states = results
+            .states_in_block(body, block)
+            .expect("a backward analysis has a state for every block");
+        live_in.push(states.before[0].clone());
+        live_out.push(states.after_terminator);
     }
-
     Liveness { live_in, live_out }
 }
 
-/// The upward-exposed uses and the definitions of one block.
+/// Liveness of locals as a backward [`Analysis`]: the state at a point is
+/// the set of locals whose current value may still be read.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LocalLiveness;
+
+impl Analysis for LocalLiveness {
+    type Domain = BTreeSet<Local>;
+
+    const DIRECTION: Direction = Direction::Backward;
+
+    fn bottom(&self, _body: &Body) -> Self::Domain {
+        BTreeSet::new()
+    }
+
+    fn initialize(&self, _body: &Body, _state: &mut Self::Domain) {}
+
+    fn join(&self, into: &mut Self::Domain, from: &Self::Domain) -> bool {
+        let before = into.len();
+        into.extend(from.iter().copied());
+        into.len() != before
+    }
+
+    fn apply_statement(&self, state: &mut Self::Domain, statement: &Statement, location: Location) {
+        let mut use_def = UseDef::default();
+        use_def.visit_statement(statement, location);
+        use_def.apply(state);
+    }
+
+    fn apply_terminator(
+        &self,
+        state: &mut Self::Domain,
+        terminator: &Terminator,
+        location: Location,
+    ) {
+        let mut use_def = UseDef::default();
+        use_def.visit_terminator(terminator, location);
+        use_def.apply(state);
+    }
+
+    fn apply_edge(
+        &self,
+        state: &mut Self::Domain,
+        terminator: &TerminatorKind,
+        successor: BasicBlock,
+    ) {
+        if let Some(local) = edge_definition(terminator, successor) {
+            state.remove(&local);
+        }
+    }
+}
+
+/// The uses and the definitions of one statement or terminator.
 #[derive(Debug, Default)]
 struct UseDef {
     uses: BTreeSet<Local>,
     defs: BTreeSet<Local>,
+}
+
+impl UseDef {
+    /// Applies the statement backward: what it defines is dead before it,
+    /// unless it also reads it.
+    fn apply(self, state: &mut BTreeSet<Local>) {
+        for local in &self.defs {
+            state.remove(local);
+        }
+        state.extend(self.uses);
+    }
 }
 
 impl Visitor for UseDef {
@@ -103,12 +140,10 @@ impl Visitor for UseDef {
             PlaceContext::NonMutatingUse(_)
             | PlaceContext::MutatingUse(
                 MutatingUseContext::AddressOf(_)
-                | MutatingUseContext::Borrow(_)
+                | MutatingUseContext::MutBorrow
                 | MutatingUseContext::Projection,
             ) => {
-                if !self.defs.contains(local) {
-                    self.uses.insert(*local);
-                }
+                self.uses.insert(*local);
             }
             // Call destinations are defined on the return edge, see
             // `edge_definition`; storage markers neither use nor define.

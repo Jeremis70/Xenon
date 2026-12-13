@@ -13,8 +13,9 @@
 //!
 //! # Module map
 //!
-//! - `escape`: references that may outlive their target (until the borrow
-//!   check replaces it).
+//! - `dataflow`: the generic per-statement dataflow engine.
+//! - `borrowck`: the borrow check: exclusive `&mut`, shared `&T`, and
+//!   references that outlive what they refer to.
 //! - `flow`: reachability, definite and possible initialization.
 //! - `known_panics`: operations that trap whenever they execute.
 //! - `liveness`: backward local liveness.
@@ -23,19 +24,20 @@
 //!
 //! [`Visitor::visit_local`]: super::Visitor::visit_local
 
-mod escape;
+mod borrowck;
+pub mod dataflow;
 mod flow;
 mod known_panics;
 mod liveness;
 mod runtime;
 mod zero_sized;
 
-pub use escape::RefOrigin;
+pub use borrowck::{AccessDesc, BorrowConflict, FnSummary, RefOrigin};
 pub use flow::{
-    AnalysisError, AnalysisErrorKind, AnalysisErrors, analyze_program, reachable_blocks,
+    AnalysisError, AnalysisErrorKind, AnalysisErrors, ErrorLabel, analyze_program, reachable_blocks,
 };
 pub use known_panics::{KnownPanic, KnownPanicsError, check_known_panics};
-pub use liveness::{Liveness, analyze_liveness};
+pub use liveness::{Liveness, LocalLiveness, analyze_liveness};
 pub use runtime::{OverflowMode, RuntimeCheckError, RuntimeCheckPolicy, normalize_runtime_checks};
 
 use super::body::{BasicBlock, Local};

@@ -42,6 +42,10 @@ pub enum NonMutatingUseContext {
     Projection,
     /// `_0` is read by a `return` terminator.
     Return,
+    /// A `&T` to it is taken: a read that lasts as long as the reference
+    /// is used. A reference always refers to a value, so the local must
+    /// already hold one.
+    SharedBorrow,
 }
 
 /// Kinds of [`PlaceContext::MutatingUse`].
@@ -55,11 +59,9 @@ pub enum MutatingUseContext {
     /// through the pointer. Even a `*T` counts as a possible write: a cast
     /// can make it a `*mut T`.
     AddressOf(Mutability),
-    /// A `&T` or `&mut T` to it is taken. Unlike a pointer, a reference
-    /// always refers to a value, so the local must already hold one.
-    /// Analyses treat a shared borrow as a possible write too, for now;
-    /// the borrow check tells the two apart.
-    Borrow(Mutability),
+    /// A `&mut T` to it is taken. Unlike a pointer, a reference always
+    /// refers to a value, so the local must already hold one.
+    MutBorrow,
     /// Part of it is written, as in `_1.0 = ..`: the rest keeps its value,
     /// so the local must already hold one.
     Projection,
@@ -235,6 +237,7 @@ macro_rules! make_mir_visitor {
                     debug_name: _,
                     is_named_result: _,
                     single_assignment: _,
+                    two_phase_borrow: _,
                 } = decl;
                 self.visit_source_info(source_info);
             }
@@ -342,14 +345,17 @@ macro_rules! make_mir_visitor {
                         self.visit_operand(rhs, location);
                     }
                     Rvalue::AddressOf(kind, mutability, place) => {
-                        let context = PlaceContext::MutatingUse(match kind {
-                            crate::middle::ops::IndirectionKind::Pointer => {
-                                MutatingUseContext::AddressOf(*mutability)
+                        let context = match (&*kind, *mutability) {
+                            (crate::middle::ops::IndirectionKind::Pointer, _) => {
+                                PlaceContext::MutatingUse(MutatingUseContext::AddressOf(*mutability))
                             }
-                            crate::middle::ops::IndirectionKind::Reference => {
-                                MutatingUseContext::Borrow(*mutability)
+                            (crate::middle::ops::IndirectionKind::Reference, Mutability::Mut) => {
+                                PlaceContext::MutatingUse(MutatingUseContext::MutBorrow)
                             }
-                        });
+                            (crate::middle::ops::IndirectionKind::Reference, Mutability::Not) => {
+                                PlaceContext::NonMutatingUse(NonMutatingUseContext::SharedBorrow)
+                            }
+                        };
                         self.visit_place(place, context, location);
                     }
                     Rvalue::Aggregate(_, operands) => {
