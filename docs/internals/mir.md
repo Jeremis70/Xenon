@@ -234,8 +234,9 @@ Built MIR, one body at a time:
 - `summary::FnSummary` says what a call does with its arguments: the
   parameters the result may point into (`returns_from`), the parameters
   whose references may be stored in each parameter's target
-  (`stores_into`), and the parts of each `&mut` parameter's target the
-  callee reads or writes (`uses`, paths below the reference). A function
+  (`stores_into`), and the parts of each reference parameter's target
+  the callee reads or writes (`uses`, paths below the reference; only
+  reads for a `&T`). A function
   without a body, or a public one (`is_public`, false until `pub`
   exists), gets the conservative summary of its signature: the result
   carries every reference argument's loans, each `&mut` argument leading
@@ -251,7 +252,9 @@ Built MIR, one body at a time:
   state at each `return` (the parameter loans in `_0` and in each
   parameter's caller memory), and `uses` off the accesses of every
   statement (`access::accesses`, the same the check uses) to places
-  behind a `&mut` parameter, cut at the next deref. A local only ever
+  behind a reference parameter, cut at the next deref. Reading such a
+  parameter, or an alias of one, whole (a deep read of the local) uses
+  its target whole. A local only ever
   assigned a copy of such a parameter, or a reference made through one
   (the base copy indexing makes, a receiver's temporary, `var &mut T o =
   self;`), is an alias: making it is not a use, and what is done through
@@ -260,10 +263,13 @@ Built MIR, one body at a time:
   whole target, so a function returning or storing a `&mut` parameter
   uses its target whole.
 
-  At a call, the access that hands a `&mut` argument to the callee is
+  At a call, the access that hands a reference argument to the callee is
   narrowed to its `uses` (`access::Narrow`): the reservation (reads only)
-  and activation of a two-phase argument. The loan itself still covers
-  the whole target.
+  and activation of a two-phase argument, the read through a `&T`
+  passed on, and any access that makes a compiler temporary only passed
+  to the call (`Loans::arg_temps`): the borrow of `@place`, or the
+  conversion of a `&mut` to a `&T`. The loan itself still covers the
+  whole target.
 - A two-phase `&mut` (`loans::TwoPhase`) is reserved (a read) until it is
   activated (a write). The `&mut` of a method receiver, of an `@place`
   passed to a `&mut` parameter, or of the array a multi-index assignment

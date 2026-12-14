@@ -853,6 +853,94 @@ fn a_method_conflicts_only_with_the_fields_it_reads() {
     );
 }
 
+/// A bag whose items are a `List`, with callees reading only `count` and
+/// callees reading `items` too.
+const BAG: &str = "struct Bag { List items; u32 count; }\n\
+    impl Bag {\n\
+        fn count_value(&self) -> u32 { return self.count; }\n\
+        fn total(&self) -> u32 { return self.count + self.items.length; }\n\
+    }\n\
+    fn read_count(&Bag b) -> u32 { return b.count; }\n\
+    fn read_all(&Bag b) -> u32 { return b.count + b.items.length; }\n\
+    fn pass_on(&Bag b) -> u32 { let &Bag c = b; return read_count(c); }\n";
+
+/// `call` made while `@b.items` is held, with `b` a local and with `b` a
+/// `&mut Bag` parameter.
+fn with_items(call: &str) -> [String; 2] {
+    let body =
+        format!("var &mut List items = @b.items; let u32 n = {call}; items.push(n); return n;");
+    [
+        format!(
+            "{BAG}fn f() -> u32 {{ var Bag b = Bag(items = List(items = [1, 2, 3, 4], \
+             length = 0), count = 0); {body} }}"
+        ),
+        format!("{BAG}fn f(&mut Bag b) -> u32 {{ {body} }}"),
+    ]
+}
+
+#[test]
+fn a_shared_argument_conflicts_only_with_the_fields_the_callee_reads() {
+    let [local, param] = with_items("b.count_value()");
+    accepts(&local);
+    accepts(&param);
+    accepts(&with_items("read_count(@b)")[0]);
+    // A `&mut` passed to a `&T` parameter, and a `&T` passed on.
+    accepts(&with_items("read_count(b)")[1]);
+    accepts(&with_items("pass_on(b)")[1]);
+    let reads_items = |src: &str, callee: &str| {
+        rejects(
+            src,
+            "cannot borrow `b` while `b.items` is borrowed exclusively (`&mut`)",
+            &[
+                "`b.items` is borrowed exclusively (`&mut`) here",
+                &format!("so `b` can't be borrowed here: `{callee}` reads `b.items.length`"),
+                USED_AGAIN,
+            ],
+        );
+    };
+    let [local, param] = with_items("b.total()");
+    reads_items(&local, "Bag.total");
+    reads_items(&param, "Bag.total");
+    reads_items(&with_items("read_all(@b)")[0], "read_all");
+    reads_items(&with_items("read_all(b)")[1], "read_all");
+}
+
+#[test]
+fn a_callee_without_a_body_reads_all_of_its_shared_arguments() {
+    // `read_count` without its body: only its signature is known.
+    let [src, _] = with_items("read_count(@b)");
+    let full = built(&src);
+    let mut program = MirProgram::new();
+    program.set_structs(full.structs().clone());
+    for decl in full.decls().iter() {
+        program.declare(decl.clone());
+    }
+    for body in full.bodies() {
+        if full.fn_name(body.def_id()) != "read_count" {
+            program.set_body(body.clone()).expect("declared");
+        }
+    }
+    let errors = analyze_program(&mut program, &TARGET).expect_err("expected an error");
+    let error = &errors.0[0];
+    assert_eq!(
+        error.kind.to_string(),
+        "cannot borrow `b` while `b.items` is borrowed exclusively (`&mut`)"
+    );
+    let labels: Vec<&str> = error
+        .labels
+        .iter()
+        .map(|label| label.message.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "`b.items` is borrowed exclusively (`&mut`) here",
+            "so `b` can't be borrowed here",
+            USED_AGAIN,
+        ]
+    );
+}
+
 #[test]
 fn recursive_methods_use_the_fields_their_recursion_does() {
     accepts(&walk("b.bump_n(3)"));

@@ -1,8 +1,10 @@
 //! What each statement and terminator does to places.
 //!
 //! An [`Access`] reads, writes or borrows a place. At a call, the access
-//! that hands a `&mut` argument to the callee is narrowed to the parts of
-//! its target the callee's summary says it uses.
+//! that hands a reference argument to the callee is narrowed to the parts
+//! of its target the callee's summary says it uses: the reservation and
+//! activation of a two-phase argument, the borrow of an `@place` made to
+//! be an argument, or the read of a `&T` passed on.
 
 use crate::middle::ids::DefId;
 use crate::middle::mir::body::{Local, Location, RETURN_PLACE};
@@ -12,7 +14,7 @@ use crate::middle::mir::syntax::{
 use crate::types::Type;
 
 use super::holds::Cx;
-use super::loans::{LoanId, LoanKind, LoanSite, RVALUE, TwoPhase, reborrow_plan, rvalue_operands};
+use super::loans::{LoanId, LoanKind, TwoPhase, reborrow_plan, rvalue_operands};
 use super::places::{Depth, Elem, LoanPlace};
 use super::summary::Use;
 
@@ -38,7 +40,7 @@ impl AccessKind {
     }
 }
 
-/// The parts of a `&mut` argument's target a callee uses.
+/// The parts of a reference argument's target a callee uses.
 #[derive(Debug, Clone)]
 pub(super) struct Narrow {
     /// The callee.
@@ -209,6 +211,17 @@ fn call_narrow(cx: &Cx, call: Location, temp: Local) -> Option<Narrow> {
     narrow(cx, *func, index)
 }
 
+/// The narrowing of the call `destination` is then passed to, if it is a
+/// temporary only made to be an argument.
+fn arg_narrow(cx: &Cx, destination: &Place) -> Option<Narrow> {
+    let (call, index) = cx.loans.arg_temps.get(&destination.as_local()?)?;
+    let data = &cx.body.basic_blocks()[call.block];
+    let TerminatorKind::Call { func, .. } = &data.terminator.kind else {
+        return None;
+    };
+    narrow(cx, *func, *index)
+}
+
 fn rvalue_accesses(
     cx: &Cx,
     rvalue: &Rvalue,
@@ -230,37 +243,30 @@ fn rvalue_accesses(
                 (IndirectionKind::Pointer, true) => AccessKind::Write,
                 (IndirectionKind::Pointer, false) => AccessKind::Read,
             };
-            // A reservation reads only what the call will use.
-            let narrow = two_phase.and_then(|temp| {
-                let site = LoanSite {
-                    location,
-                    operand: RVALUE,
-                    path: 0,
-                };
-                let loan = cx.loans.at(site)?;
-                let (call, _) = cx
-                    .loans
-                    .activations
-                    .iter()
-                    .find(|(_, loans)| loans.contains(&loan))?;
-                call_narrow(cx, *call, temp)
-            });
+            // An `@place` given as an argument uses only what the call
+            // will use.
+            let narrow = match kind {
+                IndirectionKind::Reference => arg_narrow(cx, destination),
+                IndirectionKind::Pointer => None,
+            };
             out.push(Access {
-                narrow: narrow.filter(|_| access == AccessKind::Reserve),
+                narrow,
                 ..Access::new(LoanPlace::of(place), access)
             });
         }
         _ => {
+            let narrow = arg_narrow(cx, destination);
             for (index, (operand, cast)) in rvalue_operands(rvalue).into_iter().enumerate() {
-                operand_accesses(cx, operand, cast, (location, index as u32), None, out);
+                let at = (location, index as u32);
+                operand_accesses(cx, operand, cast, at, narrow.clone(), out);
             }
         }
     }
 }
 
 /// The accesses of reading `operand`, cast to `cast` if given, the operand
-/// `index` of `location`. A `&mut` handed to a callee whole is narrowed to
-/// `narrow`.
+/// `index` of `location`. A reference handed to a callee whole, reborrowed
+/// or a `&T`, is narrowed to `narrow`.
 fn operand_accesses(
     cx: &Cx,
     operand: &Operand,
@@ -305,9 +311,20 @@ fn operand_accesses(
             ..Access::new(loan_data.place.clone(), kind)
         });
     }
+    // A `&T` handed to a callee whole is read through as far as the
+    // callee reads.
+    let shared_whole = cast.is_none()
+        && narrow.is_some()
+        && matches!(cx.place_ty(place), Some(Type::Reference(_, mutability)) if !mutability.is_mut());
+    if shared_whole {
+        out.push(Access {
+            narrow: narrow.clone(),
+            ..Access::new(loan_place.join(&[Elem::Deref]), AccessKind::Read)
+        });
+    }
     // A reference reborrowed whole is itself only read: its target is
     // accessed by the reborrow, narrowed or not.
-    let depth = if reborrowed_whole {
+    let depth = if reborrowed_whole || shared_whole {
         Depth::Shallow
     } else {
         Depth::Deep
