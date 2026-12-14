@@ -11,8 +11,9 @@
 //! are used later), so borrows end at their last use, path by path.
 //! Copying a `&mut` is a reborrow through the original: while the copy is
 //! live the original cannot be used, and after its last use it can again.
-//! The `&mut` a method call takes of its receiver is two-phase: reserved,
-//! allowing reads, until the call activates it.
+//! The `&mut` a call takes of its receiver or of an argument, written
+//! `@place` or a `&mut` local passed on, is two-phase: reserved, allowing
+//! reads, until the call activates it.
 //!
 //! A call is understood through its callee's [`FnSummary`]. Raw pointers
 //! are not tracked: creating one is an access at that moment, nothing more.
@@ -49,8 +50,9 @@ use super::flow::{AnalysisError, AnalysisErrorKind, ErrorLabel, executable_succe
 use super::liveness::LocalLiveness;
 use access::{Access, AccessKind, accesses};
 use holds::{Cx, Holds, HoldsAnalysis, LoanSet, Memory, Source};
-use loans::{LoanId, LoanKind, Loans};
+use loans::{LoanId, LoanKind, Loans, TwoPhase};
 use places::{Depth, Elem, LoanPlace, Namer, overlaps};
+use summary::Use;
 
 pub(super) use summary::{FnSummary, summaries};
 
@@ -376,7 +378,10 @@ impl Checker<'_, '_> {
         }
         let loan = &self.cx.loans.loans[loan_id];
         let reserved = self.is_reserved(loan_id, at);
-        let exclusive = loan.kind == LoanKind::Mut && !reserved;
+        // Two arguments of one call are activated together.
+        let passed = matches!(access.kind, AccessKind::Activate(_))
+            && self.passed_to(location, loan_id, at.0);
+        let exclusive = loan.kind == LoanKind::Mut && (!reserved || passed);
         let conflict = BorrowConflict {
             access: access.kind.desc(),
             place: self.namer.describe(&access.place),
@@ -406,45 +411,87 @@ impl Checker<'_, '_> {
         let whole_loop = later
             .as_ref()
             .is_some_and(|(span, _, looped)| *looped && *span == loan.span);
-        let loan_label = format!(
-            "{} is borrowed{} here{}",
-            conflict.borrowed,
-            if exclusive {
-                " exclusively (`&mut`)"
-            } else {
-                ""
-            },
-            if whole_loop {
-                ", for the whole loop"
-            } else {
-                ""
-            }
-        );
+        let loan_label = if passed {
+            // An argument of the call activating another.
+            format!(
+                "{} is also passed{} here",
+                conflict.borrowed,
+                if loan.kind == LoanKind::Mut {
+                    " exclusively (`&mut`)"
+                } else {
+                    ""
+                }
+            )
+        } else if reserved {
+            format!(
+                "{} is reserved here for {}",
+                conflict.borrowed,
+                self.activated_by(loan_id)
+            )
+        } else {
+            format!(
+                "{} is borrowed{} here{}",
+                conflict.borrowed,
+                if exclusive {
+                    " exclusively (`&mut`)"
+                } else {
+                    ""
+                },
+                if whole_loop {
+                    ", for the whole loop"
+                } else {
+                    ""
+                }
+            )
+        };
         let span = self.span(location);
         let mut access_label = conflict.access_label();
         // A call that uses part of its argument says which.
         if let Some(narrow) = &access.narrow
-            && let Some((part, write)) = self.conflicting_part(loan_id, access, at)
+            && let Some((part, _, Some(used))) = self.conflicting_part(loan_id, access, at)
         {
             access_label = format!(
                 "{access_label}: `{}` {} {}",
                 self.program.fn_name(narrow.callee),
-                if write { "writes" } else { "reads" },
+                match used {
+                    Use::Write => "writes",
+                    Use::Read => "reads",
+                },
                 self.namer.describe(&part),
             );
         }
-        let mut labels = vec![
-            ErrorLabel {
-                span: loan.span,
-                message: loan_label,
-            },
-            ErrorLabel {
-                span,
-                message: access_label,
-            },
-        ];
-        if let Some((span, message, _)) = later.filter(|_| !whole_loop) {
-            labels.push(ErrorLabel { span, message });
+        let mut labels = vec![ErrorLabel {
+            span: loan.span,
+            message: loan_label,
+        }];
+        // Of two arguments, the one activated is named too.
+        if let AccessKind::Activate(activated) = access.kind
+            && passed
+            && self.cx.loans.loans[activated].span != loan.span
+        {
+            let activated = &self.cx.loans.loans[activated];
+            labels.insert(
+                0,
+                ErrorLabel {
+                    span: activated.span,
+                    message: format!(
+                        "{} is passed exclusively (`&mut`) here",
+                        self.namer.describe(&activated.place)
+                    ),
+                },
+            );
+        }
+        labels.push(ErrorLabel {
+            span,
+            message: access_label,
+        });
+        if let Some((later, message, _)) =
+            later.filter(|(later, _, _)| !whole_loop && *later != span)
+        {
+            labels.push(ErrorLabel {
+                span: later,
+                message,
+            });
         }
         let kind = AnalysisErrorKind::BorrowConflict { conflict };
         self.push(location, kind, labels);
@@ -456,34 +503,82 @@ impl Checker<'_, '_> {
         self.conflicting_part(loan_id, access, at).is_some()
     }
 
-    /// The first part of `access` that conflicts with `loan`, and whether
-    /// it writes it.
+    /// The first part of `access` that conflicts with `loan`, see
+    /// [`Access::parts`].
     fn conflicting_part(
         &self,
         loan_id: LoanId,
         access: &Access,
         at: At<'_>,
-    ) -> Option<(LoanPlace, bool)> {
+    ) -> Option<(LoanPlace, bool, Option<Use>)> {
         let loan = &self.cx.loans.loans[loan_id];
         if loan.param || access.kind == AccessKind::Activate(loan_id) {
             return None;
         }
         let exclusive = loan.kind == LoanKind::Mut && !self.is_reserved(loan_id, at);
-        access.parts().into_iter().find(|(place, write)| {
+        access.parts().into_iter().find(|(place, write, _)| {
             overlaps(&loan.place, place, access.depth) && (*write || exclusive)
         })
     }
 
+    /// Whether `loan_id` is passed to the call at `location`, by one of
+    /// its arguments.
+    fn passed_to(&self, location: Location, loan_id: LoanId, holds: &Holds) -> bool {
+        let data = &self.body().basic_blocks()[location.block];
+        if location.statement_index != data.statements.len() {
+            return false;
+        }
+        let TerminatorKind::Call { args, .. } = &data.terminator.kind else {
+            return false;
+        };
+        self.cx
+            .call_args(holds, args, location)
+            .iter()
+            .any(|value| value.contains(&loan_id))
+    }
+
+    /// What activates the two-phase loan `loan_id`: a call, by its callee,
+    /// or an assignment.
+    fn activated_by(&self, loan_id: LoanId) -> String {
+        let at = self
+            .cx
+            .loans
+            .activations
+            .iter()
+            .find(|(_, loans)| loans.contains(&loan_id))
+            .map(|(location, _)| *location);
+        let call = at.and_then(|location| {
+            let data = &self.body().basic_blocks()[location.block];
+            match &data.terminator.kind {
+                TerminatorKind::Call { func, .. }
+                    if location.statement_index == data.statements.len() =>
+                {
+                    Some(*func)
+                }
+                _ => None,
+            }
+        });
+        match call {
+            Some(func) => format!(
+                "`{}`, which borrows it exclusively (`&mut`)",
+                self.program.fn_name(func)
+            ),
+            None => "an assignment through it".to_owned(),
+        }
+    }
+
     /// Whether `loan` is a two-phase loan not activated yet: of the live
-    /// locals, only its temporary carries it.
+    /// locals, only its temporary carries it, if it has one.
     fn is_reserved(&self, loan_id: LoanId, (holds, live): At<'_>) -> bool {
         let loan = &self.cx.loans.loans[loan_id];
-        let Some(temp) = loan.two_phase else {
-            return false;
+        let temp = match loan.two_phase {
+            None => return false,
+            Some(TwoPhase::Temp(temp)) => Some(temp),
+            Some(TwoPhase::Arg(_)) => None,
         };
         let elsewhere = live
             .iter()
-            .any(|local| *local != temp && holds.locals[*local].contains(&loan_id))
+            .any(|local| Some(*local) != temp && holds.locals[*local].contains(&loan_id))
             || holds.callers.values().any(|set| set.contains(&loan_id));
         !elsewhere
     }

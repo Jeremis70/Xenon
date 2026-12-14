@@ -31,12 +31,6 @@ This page tracks long-term goals currently listed in project notes.
   both `x` and `y` borrowed while any part of it is used. Tracking them per
   field (and per field of the memory a reference points into) would accept
   more correct programs.
-- **Two-phase borrows for every `@` call argument.** Only the `&mut` a
-  method call takes of its receiver is two-phase today, so
-  `add(@list, list.length)` is an error while `list.push(list.length)` is
-  fine. Making every `@place` passed to a `&mut` parameter two-phase would
-  treat both the same, and would narrow `f(@b)` to the fields `f` uses, as
-  a receiver is.
 - **Results that point into part of an argument.** A call's result keeps
   the whole of each argument it may point into borrowed, even when the
   callee returns a reference to one field (`@self.count`). Summaries could

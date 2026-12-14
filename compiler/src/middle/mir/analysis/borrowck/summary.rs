@@ -226,7 +226,7 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
                 &accesses.before[..]
             };
             for access in before.iter().chain(&accesses.after) {
-                for (place, write) in access.parts() {
+                for (place, write, _) in access.parts() {
                     let (index, base) = match (mut_param(place.local), aliases.get(&place.local)) {
                         (Some(index), _) => (index, &[][..]),
                         (None, Some((index, base))) => (*index, &base[..]),

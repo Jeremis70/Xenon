@@ -242,9 +242,9 @@ pub enum ExprKind {
     AddressOf {
         kind: IndirectionKind,
         place: Box<Expr>,
-        /// Whether this is the `&mut` a method call takes of its receiver:
-        /// the borrow check only reserves it until the other arguments are
-        /// evaluated, then activates it at the call.
+        /// Whether this is a `&mut` a call takes of its receiver or of an
+        /// argument: the borrow check only reserves it until the other
+        /// arguments are evaluated, then activates it at the call.
         two_phase: bool,
     },
     /// A unary operation; the result has the operand's type.

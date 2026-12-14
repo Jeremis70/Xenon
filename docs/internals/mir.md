@@ -256,16 +256,20 @@ Built MIR, one body at a time:
   uses its target whole.
 
   At a call, the access that hands a `&mut` argument to the callee is
-  narrowed to its `uses` (`access::Narrow`): the reborrow of a `&mut`
-  variable passed on, and the reservation (reads only) and activation of
-  a receiver's two-phase loan. The loan itself still covers the whole
-  target.
-- The two-phase `&mut` of a method receiver, or of the array a
-  multi-index assignment writes, is marked on its temporary
-  (`LocalDecl::two_phase_borrow`). It is reserved (a read) while, of the
-  live locals, only that temporary carries it, and activated (a write) by
-  the call that uses it, or after the value of the first assignment
-  through it is read.
+  narrowed to its `uses` (`access::Narrow`): the reservation (reads only)
+  and activation of a two-phase argument. The loan itself still covers
+  the whole target.
+- A two-phase `&mut` (`loans::TwoPhase`) is reserved (a read) until it is
+  activated (a write). The `&mut` of a method receiver, of an `@place`
+  passed to a `&mut` parameter, or of the array a multi-index assignment
+  writes is marked on its temporary (`LocalDecl::two_phase_borrow`, set
+  by type checking on `AddressOf`). It is reserved while, of the live
+  locals, only that temporary carries it, and activated by the call that
+  uses it, or after the value of the first assignment through it is read.
+  The reborrow a call makes of a `&mut` local passed on as an argument has
+  no temporary: it is reserved while no live local carries it, and
+  activated by that call. A call activates all its arguments together,
+  after evaluating them, so two of them conflict.
 - Local liveness, like the holds analysis, ignores branches a constant
   condition rules out.
 

@@ -1,5 +1,5 @@
 //! Tests for the borrow check: exclusive `&mut`, shared `&T`, reborrows,
-//! two-phase receivers, places, control flow, calls, and references that
+//! two-phase arguments, places, control flow, calls, and references that
 //! outlive what they refer to.
 //!
 //! Each case comes as a pair: a program the check accepts, and a close
@@ -218,8 +218,8 @@ fn a_mut_reference_may_be_passed_again_after_the_call() {
         "cannot borrow `a` exclusively (`&mut`) while it is already borrowed exclusively",
         // Both loans are the call's own: no later use to show.
         &[
-            "`a` is borrowed exclusively (`&mut`) here",
-            "so it can't be borrowed exclusively here: `both` reads `a.value`",
+            "`a` is also passed exclusively (`&mut`) here",
+            "so it can't be borrowed exclusively here: `both` writes `a.value`",
         ],
     );
 }
@@ -291,7 +291,7 @@ fn copying_a_shared_reference_copies_its_loan() {
     accepts("fn f(&i32 r) -> i32 { let &i32 s = r; let &i32 t = r; return s + t + r; }");
 }
 
-// ── Two-phase receivers ─────────────────────────────────────────────────────
+// ── Two-phase arguments ─────────────────────────────────────────────────────
 
 #[test]
 fn a_mut_receiver_is_reserved_while_the_arguments_are_read() {
@@ -304,23 +304,51 @@ fn a_mut_receiver_is_reserved_while_the_arguments_are_read() {
          list.push(grow(@list)); }",
         "cannot borrow `list` exclusively (`&mut`) while it is borrowed",
         &[
-            "`list` is borrowed here",
-            "so it can't be borrowed exclusively here",
+            "`list` is reserved here for `List.push`, which borrows it exclusively (`&mut`)",
+            "so it can't be borrowed exclusively here: `grow` writes `list.length`",
             USED_AGAIN,
         ],
     );
 }
 
 #[test]
-fn only_receivers_are_two_phase() {
+fn a_mut_argument_is_reserved_while_the_later_ones_are_read() {
+    let add = "fn add(&mut List l, u32 v) { l.length += v; }\n";
+    accepts(&format!(
+        "{add}fn f(&mut List a) {{ var List list = List(items = [1, 2, 3, 4], length = 0); \
+         add(@list, list.length); add(a, a.length); }}"
+    ));
+    let calls = "fn read(&mut Node a, &Node b) { a.value = b.value; }\n\
+        fn put(&mut Node a, i32 v) { a.value = v; }\n\
+        fn set(&mut Node a) -> i32 { a.value = 5; return 1; }\n";
+    let main = |call: &str| format!("{calls}{}", main_with(call));
+    // Two `&mut` arguments are both active at the call.
     rejects(
-        "fn add(&mut List l, u32 v) { l.length += v; }\n\
-         fn f() { var List list = List(items = [1, 2, 3, 4], length = 0); \
-         add(@list, list.length); }",
-        "cannot read `list.length` while `list` is borrowed exclusively (`&mut`)",
+        &main("both(@n, @n);"),
+        "cannot borrow `n` exclusively (`&mut`) while it is already borrowed exclusively",
         &[
-            "`list` is borrowed exclusively (`&mut`) here",
-            "so `list.length` can't be read here",
+            "`n` is passed exclusively (`&mut`) here",
+            "`n` is also passed exclusively (`&mut`) here",
+            "so it can't be borrowed exclusively here: `both` writes `n.value`",
+        ],
+    );
+    // A shared argument is still live when the `&mut` one activates.
+    rejects(
+        &main("read(@n, @n);"),
+        "cannot borrow `n` exclusively (`&mut`) while it is borrowed",
+        &[
+            "`n` is passed exclusively (`&mut`) here",
+            "`n` is also passed here",
+            "so it can't be borrowed exclusively here: `read` writes `n.value`",
+        ],
+    );
+    // A later argument may not write the place while it is reserved.
+    rejects(
+        &main("put(@n, set(@n));"),
+        "cannot borrow `n` exclusively (`&mut`) while it is borrowed",
+        &[
+            "`n` is reserved here for `put`, which borrows it exclusively (`&mut`)",
+            "so it can't be borrowed exclusively here: `set` writes `n.value`",
             USED_AGAIN,
         ],
     );
@@ -539,7 +567,7 @@ fn a_multi_index_assignment_holds_its_array_until_it_writes() {
         "cannot borrow `refs` exclusively (`&mut`) while it is borrowed",
         &[
             "`refs` is borrowed here",
-            "so it can't be borrowed exclusively here",
+            "so it can't be borrowed exclusively here: `rebind` writes `refs[_]`",
             USED_AGAIN,
         ],
     );
@@ -797,19 +825,23 @@ fn a_copy_of_self_is_followed_until_it_escapes() {
 }
 
 #[test]
-fn a_mut_reference_passed_on_is_narrowed_but_a_new_borrow_is_not() {
-    // `b` is reborrowed by the call itself...
+fn a_mut_argument_is_narrowed_whether_passed_on_or_borrowed() {
+    // `b` is reborrowed by the call itself, `@v` reserved until it.
     accepts(&walk("set_count(b)"));
-    // ...while `@v` borrows all of `v` before the call.
+    let main = |call: &str| {
+        format!(
+            "{SUMMARIES}fn clear(&mut Bag b) {{ b.items[0] = Item(v = 0); }}\n\
+             fn main() -> u8 {{ var Bag v = Bag(items = [Item(v = 1), Item(v = 2)], \
+             count = 0); for Item it in v.items {{ {call}; }} return 0; }}"
+        )
+    };
+    accepts(&main("set_count(@v)"));
     rejects(
-        &format!(
-            "{SUMMARIES}fn main() -> u8 {{ var Bag v = Bag(items = [Item(v = 1), Item(v = 2)], \
-             count = 0); for Item it in v.items {{ set_count(@v); }} return 0; }}"
-        ),
+        &main("clear(@v)"),
         "cannot borrow `v` exclusively (`&mut`) while `v.items` is borrowed",
         &[
             "`v.items` is borrowed here, for the whole loop",
-            "so `v` can't be borrowed exclusively here",
+            "so `v` can't be borrowed exclusively here: `clear` writes `v.items[_]`",
         ],
     );
 }
