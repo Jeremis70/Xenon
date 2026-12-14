@@ -78,7 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   place is not written. Borrows end at their last use, path by path.
   Copying a `&mut` reborrows it, and the `&mut` a call takes of its
   receiver or of an argument only takes effect at the call
-  (`list.push(list.length)`, `add(@list, list.length)`); so does the
+  (`list.push(list.length)`, `add(@list, list.length)`, `add(a, size(a))`); so does the
   target of an assignment, which its value may read (`a[0] = a[2]`). Assigning a new reference to a variable ends the
   reborrows taken through its old one. A `&mut` cannot be copied out
   through a `&`, so an array of `&mut` cannot be walked by a `for` loop

@@ -173,19 +173,41 @@ impl Loans {
                     Rvalue::Use(_) => temp_use(body, structs, destination),
                     _ => None,
                 };
+                // The copy of a `&mut` argument made before a later
+                // argument is evaluated is reserved until the call, like
+                // the argument itself.
+                let snapshot = match rvalue {
+                    Rvalue::Use(_) => destination.as_local().filter(|local| {
+                        loans.arg_temps.contains_key(local)
+                            && matches!(
+                                body.local_decls()[*local].ty,
+                                Type::Reference(_, Mutability::Mut)
+                            )
+                    }),
+                    _ => None,
+                };
                 for (index, (operand, cast)) in rvalue_operands(rvalue).into_iter().enumerate() {
                     let at = (location, index as u32, span);
-                    let whole = temp.as_ref().map(|(below, through)| Whole {
-                        below: below.clone(),
-                        kind: match through {
-                            Through::Read => LoanKind::Shared,
-                            Through::Written => LoanKind::Mut,
-                        },
-                        two_phase: destination
-                            .as_local()
-                            .filter(|_| *through == Through::Written)
-                            .map(TwoPhase::Temp),
-                    });
+                    let whole = temp
+                        .as_ref()
+                        .map(|(below, through)| Whole {
+                            below: below.clone(),
+                            kind: match through {
+                                Through::Read => LoanKind::Shared,
+                                Through::Written => LoanKind::Mut,
+                            },
+                            two_phase: destination
+                                .as_local()
+                                .filter(|_| *through == Through::Written)
+                                .map(TwoPhase::Temp),
+                        })
+                        .or_else(|| {
+                            snapshot.map(|temp| Whole {
+                                below: Vec::new(),
+                                kind: LoanKind::Mut,
+                                two_phase: Some(TwoPhase::Temp(temp)),
+                            })
+                        });
                     for (id, two_phase) in
                         loans.add_reborrows(body, structs, at, operand, cast, whole)
                     {
