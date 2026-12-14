@@ -194,7 +194,12 @@ Built MIR, one body at a time:
   holds), each `&mut T` cast to a `&T` (a shared reborrow), and one
   *parameter loan* per parameter carrying references, which stands for
   whatever the caller lent and never conflicts. A loan's place folds array
-  indices into one element (`places::LoanPlace`). The copy of a `&mut`
+  indices into one element (`places::LoanPlace`), except constant ones
+  (`Elem::Index`): before the check, `places::constant_indices` rewrites
+  each index whose local `known_panics::constant_locals` gives a value
+  (defined once, from constants, address never taken) into a
+  `ConstantIndex`, in a copy of the body. Summaries are inferred from the
+  bodies as built, so they keep `[_]`. The copy of a `&mut`
   into a compiler temporary assigned once and only used through, like the
   copy of a base reference indexing makes, borrows only the path its uses
   share: shared if it is only read through, two-phase if it is written

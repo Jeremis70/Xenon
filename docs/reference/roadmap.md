@@ -31,6 +31,13 @@ This page tracks long-term goals currently listed in project notes.
   both `x` and `y` borrowed while any part of it is used. Tracking them per
   field (and per field of the memory a reference points into) would accept
   more correct programs.
+- **Disjoint constant slices.** Once slices exist, two slices of one array
+  whose bounds are constants and do not overlap (`a[0 until 4]` and
+  `a[4 until 8]`) should be disjoint places, as `a[0]` and `a[1]` are.
+- **Constant elements behind a reference.** `@a[1]` through a
+  `&mut [3]i32 a` reborrows all of `*a`, so `a[0]` cannot be read while
+  it is live. A summary keeps `[_]` too: a call writing `a[1]` conflicts
+  with a loan of `a[0]`.
 - **Results that point into part of an argument.** A call's result keeps
   the whole of each argument it may point into borrowed, even when the
   callee returns a reference to one field (`@self.count`). Summaries could

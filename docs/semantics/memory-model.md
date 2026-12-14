@@ -335,9 +335,13 @@ fn rotate(&mut [3]i32 a)
 ### Places
 
 Distinct fields of a struct or tuple are separate places, at any depth, so
-`&mut` loans of `r.width` and `r.height` may be live together. The elements
-of an array count as one place: a loan of `a[i]` conflicts with any use of
-`a[j]`. A parallel assignment reads values and takes no loans.
+`&mut` loans of `r.width` and `r.height` may be live together. Elements of
+an array are separate places when both indices are known at compile time
+and differ: `a[0]` and `a[1]`, `m[0][1]` and `m[0][2]`. An index is known
+when it is a literal, an expression of known values, or a `let` given one.
+Otherwise the elements of an array count as one place: a loan of `a[i]`
+conflicts with any use of `a[j]`, or of `a[0]`. A parallel assignment
+reads values and takes no loans.
 
 ```xe
 struct Rect { i32 width; i32 height; }
@@ -350,10 +354,26 @@ h = 4;
 
 var [2]i32 a = [1, 2];
 let &mut i32 first = @a[0];
-let &mut i32 second = @a[1];  // error: cannot borrow `a[_]` exclusively (`&mut`) while it is already borrowed exclusively
+let &mut i32 second = @a[1];  // fine: another element
 first = 3;
+second = 4;
 a[0], a[1] = a[1], a[0];      // fine: no loans
 ```
+
+```xe fails
+fn pick(u32 i) -> i32
+{
+    var [2]i32 a = [1, 2];
+    let &mut i32 some = @a[i];
+    let &mut i32 first = @a[0];   // error: cannot borrow `a[0]` exclusively (`&mut`) while `a[_]` is already borrowed exclusively
+    first = 3;
+    return some;
+}
+```
+
+What a function does to an element is not told apart this way: a call
+that writes `a[1]` through a `&mut` to `a` conflicts with a loan of
+`a[0]`.
 
 A `for` loop over an array that is a place borrows it (`&T`), and reads an
 element through that borrow at the start of every iteration, so the body
@@ -366,7 +386,7 @@ var u8 sum = 0;
 for x in a
 {
     sum += x;
-    a[0] = 0;   // error: cannot write `a[_]` while `a` is borrowed
+    a[0] = 0;   // error: cannot write `a[0]` while `a` is borrowed
 }
 for u32 i in 0 until 3
 {
@@ -405,7 +425,7 @@ var [2]i32 arr = [1, 2];
 var [2]i32 other = [3, 4];
 let &i32 r = first(@arr, @other);
 other[1] = 5;   // fine: the result does not point into `other`
-arr[1] = 5;     // error: cannot write `arr[_]` while `arr` is borrowed
+arr[1] = 5;     // error: cannot write `arr[1]` while `arr` is borrowed
 let i32 v = r;
 ```
 

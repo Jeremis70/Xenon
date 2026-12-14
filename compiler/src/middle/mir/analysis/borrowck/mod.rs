@@ -42,6 +42,7 @@ use crate::middle::mir::program::MirProgram;
 use crate::middle::mir::syntax::{Operand, Place, Rvalue, StatementKind, TerminatorKind};
 use crate::middle::mir::verify::ErrorSite;
 use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
+use crate::middle::target::TargetSpec;
 use crate::source::Span;
 use crate::types::Type;
 
@@ -51,7 +52,7 @@ use super::liveness::LocalLiveness;
 use access::{Access, AccessKind, accesses};
 use holds::{Cx, Holds, HoldsAnalysis, LoanSet, Memory, Source};
 use loans::{LoanId, LoanKind, Loans, TwoPhase};
-use places::{Depth, Elem, LoanPlace, Namer, overlaps};
+use places::{Depth, Elem, LoanPlace, Namer, constant_indices, overlaps};
 use summary::Use;
 
 pub(super) use summary::{FnSummary, summaries};
@@ -61,8 +62,13 @@ pub(super) fn check_body(
     program: &MirProgram,
     body: &Body,
     summaries: &BTreeMap<DefId, FnSummary>,
+    target: &TargetSpec,
 ) -> Vec<AnalysisError> {
     let structs = program.structs();
+    // Constant indices are told apart here, not in summaries: a summary
+    // keeps `[_]`.
+    let precise = constant_indices(body, structs, target);
+    let body = precise.as_ref().unwrap_or(body);
     let loans = Loans::collect(body, structs);
     let cx = Cx {
         body,
@@ -784,7 +790,7 @@ impl Checker<'_, '_> {
                 }
                 (Elem::Deref, Type::Reference(inner, _)) => *inner,
                 (Elem::Field(field), ty) => structs.field_tys(&ty)?.get(*field as usize)?.clone(),
-                (Elem::AnyIndex, Type::Array(inner, _)) => *inner,
+                (Elem::AnyIndex | Elem::Index(_), Type::Array(inner, _)) => *inner,
                 _ => return None,
             };
         }

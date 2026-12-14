@@ -223,7 +223,7 @@ pub fn analyze_program(
     for body in program.bodies() {
         if body.phase() == MirPhase::Built {
             errors.extend(check_body(program, body));
-            errors.extend(borrowck::check_body(program, body, &summaries));
+            errors.extend(borrowck::check_body(program, body, &summaries, target));
         } else {
             let kind = AnalysisErrorKind::InvalidPhase(body.phase());
             errors.push(AnalysisError::new(

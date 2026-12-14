@@ -82,8 +82,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   target of an assignment, which its value may read (`a[0] = a[2]`). Assigning a new reference to a variable ends the
   reborrows taken through its old one. A `&mut` cannot be copied out
   through a `&`, so an array of `&mut` cannot be walked by a `for` loop
-  with a variable. Distinct fields are separate places; the elements of an
-  array are one.
+  with a variable. Distinct fields are separate places, and so are the
+  elements of an array at distinct indices known at compile time
+  (`@a[0]` and `@a[1]`); other elements of an array count as one.
   A call is understood from what the callee's body does, recursion
   included: a returned reference keeps borrowed only the arguments it may
   point into, and a method conflicts only with loans of the fields of
