@@ -5,10 +5,10 @@ use num_bigint::BigInt;
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ids::DefId;
-use crate::middle::ops::UnOp;
+use crate::middle::ops::{IndirectionKind, UnOp};
 use crate::middle::thir::{Expr, ExprKind, Literal};
 use crate::source::Span;
-use crate::types::Type;
+use crate::types::{Mutability, Type};
 
 use super::literal::{LiteralClass, literal_class};
 use super::place::{convert, deref_all, deref_to};
@@ -458,7 +458,19 @@ impl FnCtxt<'_, '_> {
         let mut checked = Vec::with_capacity(signature.params.len());
         checked.extend(receiver);
         for (arg, param_ty) in args.iter().zip(params) {
-            checked.push(self.check_expr_has_type(arg, param_ty)?);
+            let mut arg = self.check_expr_has_type(arg, param_ty)?;
+            // An `@place` passed to a `&mut` parameter is two-phase, like a
+            // receiver: the arguments after it may still read the place.
+            if let ExprKind::AddressOf {
+                kind: IndirectionKind::Reference,
+                two_phase,
+                ..
+            } = &mut arg.kind
+                && matches!(param_ty, Type::Reference(_, Mutability::Mut))
+            {
+                *two_phase = true;
+            }
+            checked.push(arg);
         }
         Ok(Expr {
             kind: ExprKind::Call {

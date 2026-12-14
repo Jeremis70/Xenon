@@ -262,11 +262,13 @@ fn read(&Cell c) -> i32
 }
 ```
 
-### Method receivers
+### Two-phase borrows
 
-The `&mut` a method call takes of its receiver is only reserved while the
-other arguments are evaluated, and takes effect at the call. Until then
-the receiver may be read, not written:
+The `&mut` a call takes of an argument is only reserved while the other
+arguments are evaluated, and takes effect when the call starts. This holds
+for a method's receiver, for `@place` passed to a `&mut` parameter, and for
+a `&mut` variable passed on. Until the call the place may be read, and
+borrowed `&T`, but not written:
 
 ```xe
 struct List { [4]u32 items; u32 length; }
@@ -289,6 +291,34 @@ fn reset(&mut List list) -> u32
 var List list = List(items = [0, 0, 0, 0], length = 0);
 list.push(list.length);    // fine: `list` is only read before the call
 list.push(reset(@list));   // error: cannot borrow `list` exclusively (`&mut`) while it is borrowed
+```
+
+```xe
+struct List { [4]u32 items; u32 length; }
+
+fn add(&mut List l, u32 v) { l.length += v; }
+
+fn twice(&mut List a)
+{
+    var List list = List(items = [0, 0, 0, 0], length = 0);
+    add(@list, list.length);   // fine
+    add(a, a.length);          // fine: `a` is passed on, reserved too
+}
+```
+
+When the call starts, all its `&mut` arguments take effect together, so
+two of them may not overlap, and neither may a `&T` argument and a `&mut`
+one:
+
+```xe fails
+struct Node { i32 value; }
+
+fn copy(&mut Node dst, &Node src) { dst.value = src.value; }
+
+fn same(&mut Node n)
+{
+    copy(n, n);   // error: cannot borrow `n` exclusively (`&mut`) while it is borrowed
+}
 ```
 
 An assignment is alike: its target is located first, and only reserved
@@ -402,8 +432,7 @@ fn walk(&mut Bag b)
 ```
 
 Only the `&mut` the call itself takes is narrowed this way: a method's
-receiver, or a `&mut` variable passed on. `f(@b)` borrows all of `b`
-before the call.
+receiver, an `@place` argument, or a `&mut` variable passed on.
 
 A view passed by value carries its loans the same way. A function may not
 store into what a parameter refers to a reference into that same place:

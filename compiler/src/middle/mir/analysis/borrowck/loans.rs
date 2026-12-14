@@ -51,12 +51,24 @@ pub(super) struct Loan {
     pub location: Location,
     /// The source of the expression that creates it.
     pub span: Span,
-    /// For the `&mut` a method call takes of its receiver: the temporary
-    /// holding it. The loan is only reserved, and allows reads of the
-    /// place, until the call using that temporary activates it.
-    pub two_phase: Option<Local>,
+    /// For a two-phase `&mut`, like the one a call takes of an argument:
+    /// what holds it until the call. The loan is only reserved, and allows
+    /// reads of the place, until it is activated.
+    pub two_phase: Option<TwoPhase>,
     /// Whether this is a parameter loan, see the module documentation.
     pub param: bool,
+}
+
+/// What holds a two-phase loan while it is reserved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TwoPhase {
+    /// A temporary, like the one holding the `@place` given as an
+    /// argument, or as a method receiver. The call it is passed to, or the
+    /// first assignment through it, activates the loan.
+    Temp(Local),
+    /// Nothing: the reborrow a call makes of a `&mut` local passed on as
+    /// its argument at this position. The call activates it.
+    Arg(u32),
 }
 
 /// Where in a statement or terminator a loan is created.
@@ -123,7 +135,7 @@ impl Loans {
                 let (destination, rvalue) = &**assign;
                 let span = statement.source_info.span;
                 if let Rvalue::AddressOf(IndirectionKind::Reference, mutability, place) = rvalue {
-                    let two_phase = destination
+                    let temp = destination
                         .as_local()
                         .filter(|local| body.local_decls()[*local].two_phase_borrow);
                     let kind = if mutability.is_mut() {
@@ -136,7 +148,7 @@ impl Loans {
                         kind,
                         location,
                         span,
-                        two_phase,
+                        two_phase: temp.map(TwoPhase::Temp),
                         param: false,
                     });
                     let site = LoanSite {
@@ -145,7 +157,7 @@ impl Loans {
                         path: 0,
                     };
                     loans.sites.insert(site, id);
-                    if let Some(temp) = two_phase {
+                    if let Some(temp) = temp {
                         two_phase_temps.insert(temp, id);
                     }
                 }
@@ -166,12 +178,13 @@ impl Loans {
                         },
                         two_phase: destination
                             .as_local()
-                            .filter(|_| *through == Through::Written),
+                            .filter(|_| *through == Through::Written)
+                            .map(TwoPhase::Temp),
                     });
                     for (id, two_phase) in
                         loans.add_reborrows(body, structs, at, operand, cast, whole)
                     {
-                        if let Some(temp) = two_phase {
+                        if let Some(TwoPhase::Temp(temp)) = two_phase {
                             two_phase_temps.insert(temp, id);
                         }
                     }
@@ -182,7 +195,24 @@ impl Loans {
                 let span = data.terminator.source_info.span;
                 for (index, arg) in args.iter().enumerate() {
                     let at = (location, index as u32, span);
-                    loans.add_reborrows(body, structs, at, arg, None, None);
+                    // A `&mut` local passed on is reborrowed two-phase.
+                    let passed_on = arg.place().and_then(Place::as_local).filter(|local| {
+                        matches!(
+                            body.local_decls()[*local].ty,
+                            Type::Reference(_, Mutability::Mut)
+                        )
+                    });
+                    let whole = passed_on.map(|_| Whole {
+                        below: Vec::new(),
+                        kind: LoanKind::Mut,
+                        two_phase: Some(TwoPhase::Arg(index as u32)),
+                    });
+                    for (id, two_phase) in loans.add_reborrows(body, structs, at, arg, None, whole)
+                    {
+                        if two_phase.is_some() {
+                            loans.activations.entry(location).or_default().push(id);
+                        }
+                    }
                 }
             }
         }
@@ -254,7 +284,7 @@ impl Loans {
         operand: &Operand,
         cast: Option<&Type>,
         whole: Option<Whole>,
-    ) -> Vec<(LoanId, Option<Local>)> {
+    ) -> Vec<(LoanId, Option<TwoPhase>)> {
         let Operand::Copy(place) = operand else {
             return Vec::new();
         };
@@ -297,7 +327,7 @@ struct Whole {
     /// The path below the reference the temporary is used under.
     below: Vec<Elem>,
     kind: LoanKind,
-    two_phase: Option<Local>,
+    two_phase: Option<TwoPhase>,
 }
 
 /// How a compiler temporary holding a `&mut` is used.

@@ -12,7 +12,7 @@ use crate::middle::mir::syntax::{
 use crate::types::Type;
 
 use super::holds::Cx;
-use super::loans::{LoanId, LoanKind, LoanSite, RVALUE, reborrow_plan, rvalue_operands};
+use super::loans::{LoanId, LoanKind, LoanSite, RVALUE, TwoPhase, reborrow_plan, rvalue_operands};
 use super::places::{Depth, Elem, LoanPlace};
 use super::summary::Use;
 
@@ -76,15 +76,19 @@ impl Access {
         }
     }
 
-    /// The places the access touches, each with whether it writes it.
-    pub fn parts(&self) -> Vec<(LoanPlace, bool)> {
+    /// The places the access touches, each with whether it writes it now
+    /// and, for a call, how the callee uses it.
+    pub fn parts(&self) -> Vec<(LoanPlace, bool, Option<Use>)> {
         let write = self.kind.is_write();
         match &self.narrow {
-            None => vec![(self.place.clone(), write)],
+            None => vec![(self.place.clone(), write, None)],
             Some(narrow) => narrow
                 .parts
                 .iter()
-                .map(|(path, used)| (self.place.join(path), write && *used == Use::Write))
+                .map(|(path, used)| {
+                    let place = self.place.join(path);
+                    (place, write && *used == Use::Write, Some(*used))
+                })
                 .collect(),
         }
     }
@@ -157,10 +161,18 @@ pub(super) fn accesses(cx: &Cx, location: Location) -> Accesses {
 fn activations(cx: &Cx, location: Location, out: &mut Vec<Access>) {
     for id in cx.loans.activations.get(&location).into_iter().flatten() {
         let loan = &cx.loans.loans[*id];
+        let narrow = match loan.two_phase {
+            Some(TwoPhase::Temp(temp)) => call_narrow(cx, location, temp),
+            Some(TwoPhase::Arg(index)) => {
+                match &cx.body.basic_blocks()[location.block].terminator.kind {
+                    TerminatorKind::Call { func, .. } => narrow(cx, *func, index as usize),
+                    _ => None,
+                }
+            }
+            None => None,
+        };
         out.push(Access {
-            narrow: loan
-                .two_phase
-                .and_then(|temp| call_narrow(cx, location, temp)),
+            narrow,
             ..Access::new(loan.place.clone(), AccessKind::Activate(*id))
         });
     }
