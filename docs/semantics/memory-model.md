@@ -407,7 +407,7 @@ callee does with its arguments from the callee's *summary*:
   their loans live while it is used;
 - which arguments' references the callee may store in what each `&mut`
   argument refers to: they stay borrowed while that is used;
-- which parts of what a `&mut` argument refers to the callee reads or
+- which parts of what a reference argument refers to the callee reads or
   writes: the call conflicts only with loans of those parts.
 
 The summary of a function is worked out from its body, through the calls
@@ -429,8 +429,8 @@ arr[1] = 5;     // error: cannot write `arr[1]` while `arr` is borrowed
 let i32 v = r;
 ```
 
-A method that only touches some fields of `self` conflicts with loans of
-those fields only:
+A method that only touches some fields of `self`, through `&mut self` or
+`&self`, conflicts with loans of those fields only:
 
 ```xe
 struct Bag { [2]i32 items; u32 count; }
@@ -451,8 +451,27 @@ fn walk(&mut Bag b)
 }
 ```
 
-Only the `&mut` the call itself takes is narrowed this way: a method's
-receiver, an `@place` argument, or a `&mut` variable passed on.
+A function's reference parameters are narrowed the same way:
+
+```xe
+struct List { [4]u32 items; u32 length; }
+struct Bag { List items; u32 count; }
+
+fn count_of(&Bag b) -> u32 { return b.count; }
+fn size_of(&Bag b) -> u32 { return b.items.length; }
+
+fn fill(&mut Bag b)
+{
+    var &mut List items = @b.items;
+    var u32 n = count_of(b);   // fine: `count_of` only reads `b.count`
+    n += size_of(b);           // error: cannot borrow `b` while `b.items` is borrowed exclusively (`&mut`)
+    items.length = n;
+}
+```
+
+Only the reference the call itself takes is narrowed this way: a method's
+receiver, an `@place` argument, or a reference variable passed on. Its
+loan, if the result keeps it, still covers all of the argument.
 
 A view passed by value carries its loans the same way. A function may not
 store into what a parameter refers to a reference into that same place:

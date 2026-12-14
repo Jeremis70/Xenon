@@ -34,6 +34,10 @@ This page tracks long-term goals currently listed in project notes.
 - **Disjoint constant slices.** Once slices exist, two slices of one array
   whose bounds are constants and do not overlap (`a[0 until 4]` and
   `a[4 until 8]`) should be disjoint places, as `a[0]` and `a[1]` are.
+- **`@r` on a reference variable as an argument.** `@b` where `b` is a
+  `&mut Bag` is the address of the variable, coerced to `&Bag`: it
+  borrows all of what `b` refers to before the call, while `f(b)` is
+  narrowed to what `f` uses.
 - **Constant elements behind a reference.** `@a[1]` through a
   `&mut [3]i32 a` reborrows all of `*a`, so `a[0]` cannot be read while
   it is live. A summary keeps `[_]` too: a call writing `a[1]` conflicts

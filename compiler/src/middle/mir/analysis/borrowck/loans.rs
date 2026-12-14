@@ -94,6 +94,10 @@ pub(super) struct Loans {
     pub params: BTreeMap<Local, LoanId>,
     /// Two-phase loans, by the location of the call that activates them.
     pub activations: BTreeMap<Location, Vec<LoanId>>,
+    /// The compiler temporaries assigned once and then only passed to a
+    /// call, like the `@place` given as an argument: the call, and the
+    /// argument's position.
+    pub arg_temps: BTreeMap<Local, (Location, usize)>,
 }
 
 impl Loans {
@@ -104,6 +108,7 @@ impl Loans {
             sites: BTreeMap::new(),
             params: BTreeMap::new(),
             activations: BTreeMap::new(),
+            arg_temps: arg_temps(body),
         };
         for arg in body.args_iter() {
             if body.local_decls()[arg].ty.contains_reference(structs) {
@@ -423,6 +428,48 @@ fn temp_use(
         Through::Read
     };
     Some((uses.below?, through))
+}
+
+/// The compiler temporaries assigned once, whole, and otherwise only
+/// passed whole as an argument of one call: the call and the position.
+fn arg_temps(body: &Body) -> BTreeMap<Local, (Location, usize)> {
+    #[derive(Default)]
+    struct Mentions {
+        stores: BTreeMap<Local, usize>,
+        others: BTreeMap<Local, usize>,
+    }
+    impl Visitor for Mentions {
+        fn visit_local(&mut self, local: &Local, context: PlaceContext, _location: Location) {
+            // A store to part of a local is a projection of it.
+            let count = match context {
+                PlaceContext::NonUse(_) => return,
+                PlaceContext::MutatingUse(MutatingUseContext::Store) => &mut self.stores,
+                _ => &mut self.others,
+            };
+            *count.entry(*local).or_default() += 1;
+        }
+    }
+    let mut mentions = Mentions::default();
+    mentions.visit_body(body);
+    let mut temps = BTreeMap::new();
+    for (block, data) in body.basic_blocks().iter_enumerated() {
+        let TerminatorKind::Call { args, .. } = &data.terminator.kind else {
+            continue;
+        };
+        for (index, arg) in args.iter().enumerate() {
+            let Some(temp) = arg.place().and_then(Place::as_local) else {
+                continue;
+            };
+            let once = |counts: &BTreeMap<Local, usize>| counts.get(&temp) == Some(&1);
+            if body.local_decls()[temp].debug_name.is_none()
+                && once(&mentions.stores)
+                && once(&mentions.others)
+            {
+                temps.insert(temp, (data.terminator_location(block), index));
+            }
+        }
+    }
+    temps
 }
 
 /// The operands of an rvalue, each with the type it is cast to, if any.

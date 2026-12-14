@@ -88,7 +88,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   A call is understood from what the callee's body does, recursion
   included: a returned reference keeps borrowed only the arguments it may
   point into, and a method conflicts only with loans of the fields of
-  `self` it reads or writes. Functions without a body are understood from
+  `self` it reads or writes; so does a function with those of the
+  reference arguments it is given. Functions without a body are understood from
   their signature. A reference may not outlive what it refers
   to: returning or storing a reference to a local, a by-value parameter or
   a temporary is an error, and so is using a reference to a local after
