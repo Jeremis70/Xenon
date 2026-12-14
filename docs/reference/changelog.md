@@ -77,8 +77,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   place is not read or written any other way; while a `&T` is live, the
   place is not written. Borrows end at their last use, path by path.
   Copying a `&mut` reborrows it, and the `&mut` a method call takes of its
-  receiver only takes effect at the call (`list.push(list.length)`).
-  Distinct fields are separate places; the elements of an array are one.
+  receiver only takes effect at the call (`list.push(list.length)`); so
+  does the target of an assignment, which its value may read
+  (`a[0] = a[2]`). Assigning a new reference to a variable ends the
+  reborrows taken through its old one. A `&mut` cannot be copied out
+  through a `&`, so an array of `&mut` cannot be walked by a `for` loop
+  with a variable. Distinct fields are separate places; the elements of an
+  array are one.
   A call is understood from what the callee's body does, recursion
   included: a returned reference keeps borrowed only the arguments it may
   point into, and a method conflicts only with loans of the fields of
@@ -95,9 +100,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
-- A `for` loop over an array that is a variable borrows it for the whole
-  loop, like any other place: the body cannot write it. Loop over a range
-  of indexes to write it.
+- A `for` loop over an array that is a variable borrows it, like any
+  other place: the body cannot write it while another element may be read.
+  Loop over a range of indexes to write it.
 - `@x` takes its kind (`*T`, `*mut T`, `&T`, `&mut T`) from the type it is
   given; with none, it is an error instead of making a `*T`. `@r` on a
   reference variable is the address of the variable, a `&&T`.

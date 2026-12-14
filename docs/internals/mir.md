@@ -194,13 +194,20 @@ Built MIR, one body at a time:
   holds), each `&mut T` cast to a `&T` (a shared reborrow), and one
   *parameter loan* per parameter carrying references, which stands for
   whatever the caller lent and never conflicts. A loan's place folds array
-  indices into one element (`places::LoanPlace`).
+  indices into one element (`places::LoanPlace`). The copy of a `&mut`
+  into a compiler temporary assigned once and only used through, like the
+  copy of a base reference indexing makes, borrows only the path its uses
+  share: shared if it is only read through, two-phase if it is written
+  through (`temp_use`). A compiler temporary is not copied again to index
+  through it (`as_stable_place`): nothing can change it.
 - `holds` is a forward analysis of which loans each local's value may
   carry, and which are stored in the caller's memory through each
   parameter. Assigning a whole local replaces its set, writing a part adds
   to it, and writing through a reference adds to whatever the reference's
   loans point into. A reference made through other references carries
-  their loans too.
+  their loans too. Assigning a whole local also drops the loans taken
+  through the references it held (`kill_through`): they can no longer be
+  reached through it, and what they depend on is carried with them.
 - Local liveness (`liveness::LocalLiveness`, per statement) gives the
   locals used later. The loans live at a point are those the live locals
   carry, those stored in the caller's memory, and, to a fixed point, those
@@ -214,7 +221,11 @@ Built MIR, one body at a time:
   local ends, a live loan of the ending storage is an error; which one
   depends on how the loan is used next: through `_0`
   (`EscapingReference`), through the caller's memory (`StoredReference`),
-  or after the end of a block (`BorrowedStorageEnds`).
+  or after the end of a block (`BorrowedStorageEnds`). A `&mut` loan whose
+  place goes through a `&` is an error (`MutBehindShared`): two copies of
+  the `&` would give two ways to write. A call whose summary stores into
+  a parameter's target a reference into that same target is checked like
+  the assignment would be (`SelfReference`).
 - `summary::FnSummary` says what a call does with its arguments: the
   parameters the result may point into (`returns_from`), the parameters
   whose references may be stored in each parameter's target
@@ -239,17 +250,24 @@ Built MIR, one body at a time:
   assigned a copy of such a parameter, or a reference made through one
   (the base copy indexing makes, a receiver's temporary, `var &mut T o =
   self;`), is an alias: making it is not a use, and what is done through
-  it is done at its path. Any other copy of the reference reborrows its
-  whole target.
+  it is done at its path. The return place and a local whose address is
+  taken are never aliases. Any other copy of the reference reborrows its
+  whole target, so a function returning or storing a `&mut` parameter
+  uses its target whole.
 
   At a call, the access that hands a `&mut` argument to the callee is
   narrowed to its `uses` (`access::Narrow`): the reborrow of a `&mut`
   variable passed on, and the reservation (reads only) and activation of
   a receiver's two-phase loan. The loan itself still covers the whole
   target.
-- The two-phase `&mut` of a method receiver is marked on its temporary
-  (`LocalDecl::two_phase_borrow`). It is reserved (a read) while only that
-  temporary carries it, and activated (a write) by the call that uses it.
+- The two-phase `&mut` of a method receiver, or of the array a
+  multi-index assignment writes, is marked on its temporary
+  (`LocalDecl::two_phase_borrow`). It is reserved (a read) while, of the
+  live locals, only that temporary carries it, and activated (a write) by
+  the call that uses it, or after the value of the first assignment
+  through it is read.
+- Local liveness, like the holds analysis, ignores branches a constant
+  condition rules out.
 
 Errors carry labels (`ErrorLabel`): where the loan was taken, the access,
 and the later use that keeps the loan live, found by a forward search for

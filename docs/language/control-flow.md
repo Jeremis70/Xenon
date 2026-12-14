@@ -35,10 +35,14 @@ written type is checked against the elements.
 
 An array is walked in place, without copying it: each element is copied
 into the loop variable when its iteration starts. The loop borrows the
-array (`&T`) until it ends, so the body cannot write it (see the
-[borrow check](../semantics/memory-model.md#borrow-check)); a loop over a
-range of indexes can. Which array is walked, and the bounds of a range, are
-evaluated once, before the loop.
+array (`&T`) while it may still read an element, so the body cannot write
+it (see the [borrow check](../semantics/memory-model.md#borrow-check)); a
+loop over a range of indexes can. Like any borrow, it ends at its last
+use: after an unconditional `break`, or in a loop without a variable,
+which reads no element, the array can be written. An array of `&mut`
+cannot be walked by a loop with a variable: the loop reads it through a
+`&`, and a `&mut` copied out through a `&` is refused. Which array is
+walked, and the bounds of a range, are evaluated once, before the loop.
 
 `break` and `continue` work as in `while`; `continue` moves on to the next
 element. The loop variable cannot be assigned.

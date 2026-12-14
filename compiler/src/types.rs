@@ -302,22 +302,30 @@ impl Type {
     /// struct with a reference anywhere in it. A struct `structs` does not
     /// define yet contains none.
     pub fn contains_reference(&self, structs: &StructTable) -> bool {
-        self.contains_reference_memo(structs, &mut HashMap::new())
+        self.contains_reference_memo(structs, false, &mut HashMap::new())
     }
 
-    /// [`Self::contains_reference`], remembering the answer for each struct
-    /// so that structs sharing field types are looked at once.
+    /// Returns `true` for a type with a `&mut` in it, not behind another
+    /// reference.
+    pub fn contains_mut_reference(&self, structs: &StructTable) -> bool {
+        self.contains_reference_memo(structs, true, &mut HashMap::new())
+    }
+
+    /// [`Self::contains_reference`], or [`Self::contains_mut_reference`]
+    /// with `mut_only`, remembering the answer for each struct so that
+    /// structs sharing field types are looked at once.
     fn contains_reference_memo(
         &self,
         structs: &StructTable,
+        mut_only: bool,
         memo: &mut HashMap<StructId, bool>,
     ) -> bool {
         match self {
-            Type::Reference(..) => true,
-            Type::Array(elem, _) => elem.contains_reference_memo(structs, memo),
+            Type::Reference(_, mutability) => !mut_only || mutability.is_mut(),
+            Type::Array(elem, _) => elem.contains_reference_memo(structs, mut_only, memo),
             Type::Tuple(elems) => elems
                 .iter()
-                .any(|elem| elem.contains_reference_memo(structs, memo)),
+                .any(|elem| elem.contains_reference_memo(structs, mut_only, memo)),
             Type::Struct(struct_ty) => {
                 if let Some(&known) = memo.get(&struct_ty.id) {
                     return known;
@@ -326,7 +334,7 @@ impl Type {
                 let found = structs.get(struct_ty.id).is_some_and(|def| {
                     def.fields
                         .iter()
-                        .any(|field| field.ty.contains_reference_memo(structs, memo))
+                        .any(|field| field.ty.contains_reference_memo(structs, mut_only, memo))
                 });
                 memo.insert(struct_ty.id, found);
                 found

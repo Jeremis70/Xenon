@@ -48,9 +48,16 @@ impl Builder<'_> {
     /// pointer of a dereference is copied into a temporary first.
     ///
     /// Used for assignment targets whose value has side effects, so that
-    /// `*p = f()` stores through the `p` from before the call.
+    /// `*p = f()` stores through the `p` from before the call. A compiler
+    /// temporary cannot be changed by the program: it is used as it is.
     pub(super) fn as_stable_place(&mut self, block: BasicBlock, expr: &Expr) -> LowerResult<Place> {
         match &expr.kind {
+            ExprKind::Deref(pointer)
+                if matches!(pointer.kind, ExprKind::Binding(binding)
+                    if self.function.bindings[binding].name.is_none()) =>
+            {
+                self.as_place(block, expr)
+            }
             ExprKind::Deref(pointer) => {
                 let (block, temp) = unpack!(self.as_temp(block, pointer));
                 Ok(Flow::Continue(block, Place::from(temp).deref()))

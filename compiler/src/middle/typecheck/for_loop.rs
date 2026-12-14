@@ -184,6 +184,9 @@ impl FnCtxt<'_, '_> {
         let len = self.int_literal(BigInt::from(len), index_ty, span)?;
         let condition = binary(BinOp::Lt, Type::Bool, self.read(index, span), len, span);
         let increment = vec![self.advance(index, &BigInt::from(1), false, span)];
+        // The element is read where the array is named: the loop's use of
+        // its reference to the array.
+        let array_span = value.span;
         let stmt = self.counted_loop(label, condition, increment, body, span, |this, stmts| {
             let element = Expr {
                 kind: ExprKind::Index {
@@ -191,7 +194,7 @@ impl FnCtxt<'_, '_> {
                     index: Box::new(this.read(index, header.name_span)),
                 },
                 ty: elem.clone(),
-                span: header.name_span,
+                span: array_span,
             };
             this.declare_loop_variable(header, elem, element, stmts);
             this.check_clauses(header, out, stmts)

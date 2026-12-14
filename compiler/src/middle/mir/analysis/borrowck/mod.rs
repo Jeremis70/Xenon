@@ -38,10 +38,11 @@ use crate::index::IndexVec;
 use crate::middle::ids::DefId;
 use crate::middle::mir::body::{BasicBlock, Body, Local, LocalKind, Location, RETURN_PLACE};
 use crate::middle::mir::program::MirProgram;
-use crate::middle::mir::syntax::{Place, Rvalue, StatementKind, TerminatorKind};
+use crate::middle::mir::syntax::{Operand, Place, Rvalue, StatementKind, TerminatorKind};
 use crate::middle::mir::verify::ErrorSite;
 use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
 use crate::source::Span;
+use crate::types::Type;
 
 use super::dataflow::{BlockStates, iterate_to_fixpoint};
 use super::flow::{AnalysisError, AnalysisErrorKind, ErrorLabel, executable_successors};
@@ -49,7 +50,7 @@ use super::liveness::LocalLiveness;
 use access::{Access, AccessKind, accesses};
 use holds::{Cx, Holds, HoldsAnalysis, LoanSet, Memory, Source};
 use loans::{LoanId, LoanKind, Loans};
-use places::{Depth, LoanPlace, Namer, overlaps};
+use places::{Depth, Elem, LoanPlace, Namer, overlaps};
 
 pub(super) use summary::{FnSummary, summaries};
 
@@ -85,6 +86,7 @@ pub(super) fn check_body(
             .collect(),
         errors: RefCell::new(Vec::new()),
         reported: RefCell::new(BTreeSet::new()),
+        reserve_conflicts: RefCell::new(BTreeSet::new()),
     };
     checker.check();
     let mut errors = checker.errors.into_inner();
@@ -231,6 +233,9 @@ impl AccessKind {
     }
 }
 
+/// The state at a point: what each value carries, and the live locals.
+type At<'s> = (&'s Holds, &'s BTreeSet<Local>);
+
 /// Where the use that keeps a loan live is.
 enum LaterUse {
     /// A statement or terminator that uses a value carrying it, and
@@ -249,6 +254,8 @@ struct Checker<'a, 'cx> {
     errors: RefCell<Vec<AnalysisError>>,
     /// Loans whose storage error is reported already.
     reported: RefCell<BTreeSet<LoanId>>,
+    /// Loans a reservation was reported to conflict with.
+    reserve_conflicts: RefCell<BTreeSet<LoanId>>,
 }
 
 impl Checker<'_, '_> {
@@ -258,6 +265,7 @@ impl Checker<'_, '_> {
 
     fn check(&self) {
         let body = self.body();
+        self.check_mut_behind_shared();
         for (block, data) in body.basic_blocks().iter_enumerated() {
             let (Some(holds), Some(live)) = (&self.holds[block], &self.live[block]) else {
                 continue;
@@ -299,7 +307,7 @@ impl Checker<'_, '_> {
                 during.extend(created.drain(..));
                 operand = access.operand;
             }
-            if self.check_access(location, access, holds, &during, true) {
+            if self.check_access(location, access, (holds, live), &during, true) {
                 found = true;
                 break;
             }
@@ -308,7 +316,13 @@ impl Checker<'_, '_> {
         if !found {
             let live_loans = self.cx.live_loans(holds_after, live_after);
             for access in &accesses.after {
-                if self.check_access(location, access, holds_after, &live_loans, false) {
+                if self.check_access(
+                    location,
+                    access,
+                    (holds_after, live_after),
+                    &live_loans,
+                    false,
+                ) {
                     break;
                 }
             }
@@ -323,11 +337,13 @@ impl Checker<'_, '_> {
                     self.check_self_store(location, &assign.0, &assign.1, holds);
                 }
             }
-            None => {
-                if let TerminatorKind::Return = data.terminator.kind {
-                    self.check_return(location, holds);
+            None => match &data.terminator.kind {
+                TerminatorKind::Return => self.check_return(location, holds),
+                TerminatorKind::Call { func, args, .. } => {
+                    self.check_call_self_store(location, *func, args, holds);
                 }
-            }
+                _ => {}
+            },
         }
     }
 
@@ -337,19 +353,29 @@ impl Checker<'_, '_> {
         &self,
         location: Location,
         access: &Access,
-        holds: &Holds,
+        at: At<'_>,
         live: &LoanSet,
         during: bool,
     ) -> bool {
         let Some(loan_id) = live
             .iter()
             .copied()
-            .find(|loan| self.conflicts(*loan, access, holds))
+            .find(|loan| self.conflicts(*loan, access, at))
         else {
             return false;
         };
+        // A reservation that conflicts is reported, not its activation too.
+        match access.kind {
+            AccessKind::Reserve => {
+                self.reserve_conflicts.borrow_mut().insert(loan_id);
+            }
+            AccessKind::Activate(_) if self.reserve_conflicts.borrow().contains(&loan_id) => {
+                return true;
+            }
+            _ => {}
+        }
         let loan = &self.cx.loans.loans[loan_id];
-        let reserved = self.is_reserved(loan_id, holds);
+        let reserved = self.is_reserved(loan_id, at);
         let exclusive = loan.kind == LoanKind::Mut && !reserved;
         let conflict = BorrowConflict {
             access: access.kind.desc(),
@@ -398,7 +424,7 @@ impl Checker<'_, '_> {
         let mut access_label = conflict.access_label();
         // A call that uses part of its argument says which.
         if let Some(narrow) = &access.narrow
-            && let Some((part, write)) = self.conflicting_part(loan_id, access, holds)
+            && let Some((part, write)) = self.conflicting_part(loan_id, access, at)
         {
             access_label = format!(
                 "{access_label}: `{}` {} {}",
@@ -426,8 +452,8 @@ impl Checker<'_, '_> {
     }
 
     /// Whether `access` conflicts with `loan`.
-    fn conflicts(&self, loan_id: LoanId, access: &Access, holds: &Holds) -> bool {
-        self.conflicting_part(loan_id, access, holds).is_some()
+    fn conflicts(&self, loan_id: LoanId, access: &Access, at: At<'_>) -> bool {
+        self.conflicting_part(loan_id, access, at).is_some()
     }
 
     /// The first part of `access` that conflicts with `loan`, and whether
@@ -436,29 +462,28 @@ impl Checker<'_, '_> {
         &self,
         loan_id: LoanId,
         access: &Access,
-        holds: &Holds,
+        at: At<'_>,
     ) -> Option<(LoanPlace, bool)> {
         let loan = &self.cx.loans.loans[loan_id];
         if loan.param || access.kind == AccessKind::Activate(loan_id) {
             return None;
         }
-        let exclusive = loan.kind == LoanKind::Mut && !self.is_reserved(loan_id, holds);
+        let exclusive = loan.kind == LoanKind::Mut && !self.is_reserved(loan_id, at);
         access.parts().into_iter().find(|(place, write)| {
             overlaps(&loan.place, place, access.depth) && (*write || exclusive)
         })
     }
 
-    /// Whether `loan` is a two-phase loan not activated yet: only its
-    /// temporary carries it.
-    fn is_reserved(&self, loan_id: LoanId, holds: &Holds) -> bool {
+    /// Whether `loan` is a two-phase loan not activated yet: of the live
+    /// locals, only its temporary carries it.
+    fn is_reserved(&self, loan_id: LoanId, (holds, live): At<'_>) -> bool {
         let loan = &self.cx.loans.loans[loan_id];
         let Some(temp) = loan.two_phase else {
             return false;
         };
-        let elsewhere = holds
-            .locals
-            .iter_enumerated()
-            .any(|(local, set)| local != temp && set.contains(&loan_id))
+        let elsewhere = live
+            .iter()
+            .any(|local| *local != temp && holds.locals[*local].contains(&loan_id))
             || holds.callers.values().any(|set| set.contains(&loan_id));
         !elsewhere
     }
@@ -603,6 +628,110 @@ impl Checker<'_, '_> {
                 };
                 self.push(location, kind, Vec::new());
                 return;
+            }
+        }
+    }
+
+    /// Reports the `&mut` loans taken through a `&`, such as the reborrow
+    /// copying a `&mut` out of a struct behind a `&` makes.
+    fn check_mut_behind_shared(&self) {
+        let mut reported = BTreeSet::new();
+        for loan in self.cx.loans.loans.iter() {
+            if loan.kind != LoanKind::Mut || loan.param {
+                continue;
+            }
+            let Some(shared) = self.shared_deref(&loan.place) else {
+                continue;
+            };
+            if !reported.insert(loan.location) {
+                continue;
+            }
+            let prefix = |len: usize| LoanPlace {
+                local: loan.place.local,
+                elems: loan.place.elems[..len].to_vec(),
+            };
+            let held = loan.place.elems.len().saturating_sub(1);
+            // A `&` the compiler made, like the one a `for` loop reads its
+            // array through, has no name.
+            let reference = if shared == 0
+                && self.body().local_decls()[loan.place.local]
+                    .debug_name
+                    .is_none()
+            {
+                "a `&`, which is read-only".to_owned()
+            } else {
+                format!(
+                    "{}, which is read-only (`&`)",
+                    self.namer.describe(&prefix(shared))
+                )
+            };
+            let kind = AnalysisErrorKind::MutBehindShared {
+                place: self.namer.describe(&prefix(held)),
+                reference,
+            };
+            let label = ErrorLabel {
+                span: loan.span,
+                message: "copied here".to_owned(),
+            };
+            self.push(loan.location, kind, vec![label]);
+        }
+    }
+
+    /// The length of the prefix of `place` that is a `&` it goes through,
+    /// if any.
+    fn shared_deref(&self, place: &LoanPlace) -> Option<usize> {
+        let structs = self.cx.structs;
+        let mut ty = self.body().local_decls()[place.local].ty.clone();
+        for (index, elem) in place.elems.iter().enumerate() {
+            ty = match (elem, ty) {
+                (Elem::Deref, Type::Reference(_, mutability)) if !mutability.is_mut() => {
+                    return Some(index);
+                }
+                (Elem::Deref, Type::Reference(inner, _)) => *inner,
+                (Elem::Field(field), ty) => structs.field_tys(&ty)?.get(*field as usize)?.clone(),
+                (Elem::AnyIndex, Type::Array(inner, _)) => *inner,
+                _ => return None,
+            };
+        }
+        None
+    }
+
+    /// Reports a call that may store, through a parameter's reference, a
+    /// reference into that same parameter's target, as its summary says.
+    fn check_call_self_store(
+        &self,
+        location: Location,
+        func: DefId,
+        args: &[Operand],
+        holds: &Holds,
+    ) {
+        let Some(summary) = self.cx.summaries.get(&func) else {
+            return;
+        };
+        let values = self.cx.call_args(holds, args, location);
+        for (into, sources) in summary.stores_into.iter().enumerate() {
+            let Some(into) = values.get(into) else {
+                continue;
+            };
+            for memory in self.cx.targets(into) {
+                let Memory::Caller(param) = memory else {
+                    continue;
+                };
+                let into_itself = sources
+                    .iter()
+                    .filter_map(|source| values.get(*source))
+                    .flatten()
+                    .any(|id| {
+                        let loan = &self.cx.loans.loans[*id];
+                        !loan.param && loan.place.local == param && !loan.place.is_direct()
+                    });
+                if into_itself {
+                    let kind = AnalysisErrorKind::SelfReference {
+                        param: self.namer.local_name(param),
+                    };
+                    self.push(location, kind, Vec::new());
+                    return;
+                }
             }
         }
     }

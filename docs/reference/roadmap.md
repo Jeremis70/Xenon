@@ -42,6 +42,18 @@ This page tracks long-term goals currently listed in project notes.
   callee returns a reference to one field (`@self.count`). Summaries could
   record the path a result points into, as they do for what a callee
   reads and writes.
+- **Loops over arrays of `&mut`.** A `for` loop reads its array through a
+  `&`, and a `&mut` cannot be copied out through a `&`, so such a loop
+  with a variable is refused. The loop could borrow the array `&mut` when
+  its elements hold a `&mut`.
+- **Replacing what a field refers to.** Writing a reference into a field
+  of a view adds its loan to those of the view, and keeps the loan of the
+  reference it replaces: after `v.r = @y`, `x` stays borrowed while `v` is
+  used. This goes with per-field loans.
+- **Smaller borrow-check states.** The check keeps the loans of every
+  local before every statement, even for functions without references.
+  Sharing unchanged sets between points would make it cheaper on long
+  functions.
 - **Spans for closing braces.** The AST keeps no span for a block's braces,
   so an error about the end of a block cannot point at its `}`: the borrow
   check labels the block's statements instead. Blocks should record where

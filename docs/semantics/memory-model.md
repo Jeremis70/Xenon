@@ -234,6 +234,34 @@ Passing `a` to a `&mut` parameter is a reborrow too, for as long as the
 call's result uses it. Copying a `&T` copies its loan: shared loans may
 overlap.
 
+Assigning a new reference to a variable ends the reborrows taken through
+its old one: they can no longer be reached through it. A copy taken before
+keeps the loan of what the old reference referred to:
+
+```xe
+var i32 x = 1;
+var i32 y = 2;
+var &mut i32 p = @x;
+let &mut i32 q = p;
+p = @y;
+p = 3;   // fine: `p` refers to `y` now
+q = 4;
+```
+
+A `&mut` cannot be copied out of memory reached through a `&`. The `&`
+only lets that memory be read, and two `&` to it would give two ways to
+write what the `&mut` refers to:
+
+```xe fails
+struct Cell { &mut i32 r; }
+
+fn read(&Cell c) -> i32
+{
+    let &mut i32 m = c.r;   // error: cannot copy the `&mut` in `c.r`: it is reached through `c`, which is read-only (`&`)
+    return m;
+}
+```
+
 ### Method receivers
 
 The `&mut` a method call takes of its receiver is only reserved while the
@@ -263,6 +291,17 @@ list.push(list.length);    // fine: `list` is only read before the call
 list.push(reset(@list));   // error: cannot borrow `list` exclusively (`&mut`) while it is borrowed
 ```
 
+An assignment is alike: its target is located first, and only reserved
+while the value is evaluated, so the value may read it:
+
+```xe
+fn rotate(&mut [3]i32 a)
+{
+    a[0] = a[2];       // fine: `a` is only read before the write
+    a[1, 2] = a[0];
+}
+```
+
 ### Places
 
 Distinct fields of a struct or tuple are separate places, at any depth, so
@@ -286,8 +325,10 @@ first = 3;
 a[0], a[1] = a[1], a[0];      // fine: no loans
 ```
 
-A `for` loop over an array that is a place borrows it (`&T`) for the whole
-loop, so the body cannot write it. A loop over a range of indexes does not:
+A `for` loop over an array that is a place borrows it (`&T`), and reads an
+element through that borrow at the start of every iteration, so the body
+cannot write the array while another iteration may follow. A loop over a
+range of indexes does not borrow it:
 
 ```xe
 var [3]u8 a = [1, 2, 3];
@@ -302,6 +343,10 @@ for u32 i in 0 until 3
     a[i] = 0;   // fine
 }
 ```
+
+The borrow ends at its last use like any other: after an unconditional
+`break`, no element is read again, and a loop without a variable
+(`for _ in a`) reads none, so their bodies may write the array.
 
 ### Calls
 

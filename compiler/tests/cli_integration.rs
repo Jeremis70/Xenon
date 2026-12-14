@@ -40,8 +40,10 @@ fn backend_runs_arrays_with_copy_equality_and_nested_places() {
             if zeros != [0, 0] { return 4; }
             let [2]&mut u8 refs = [@row[0], @c.values[0]];
             refs[0] = 9;
+            refs[1] = 1;
             let *mut [2][2]u8 pointer = @a;
             (*pointer)[1][1] = 8;
+            if c.values != [1, 6] { return 5; }
             return get(c.values, 1) + a[1][0] + a[1][1];
         }";
     for args in [vec![], vec!["-O", "3"]] {
