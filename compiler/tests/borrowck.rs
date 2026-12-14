@@ -318,6 +318,23 @@ fn a_mut_argument_is_reserved_while_the_later_ones_are_read() {
         "{add}fn f(&mut List a) {{ var List list = List(items = [1, 2, 3, 4], length = 0); \
          add(@list, list.length); add(a, a.length); }}"
     ));
+    // A `&mut` passed on is reserved too when a later argument is a call,
+    // which copies it to a temporary first.
+    let reads = "fn size(&List l) -> u32 { return l.length; }\n\
+        fn peek(&mut List l) -> u32 { return l.length; }\n\
+        fn reset(&mut List l) -> u32 { l.length = 0; return 0; }\n";
+    accepts(&format!(
+        "{add}{reads}fn f(&mut List a) {{ add(a, size(a)); add(a, peek(a)); }}"
+    ));
+    rejects(
+        &format!("{add}{reads}fn f(&mut List a) {{ add(a, reset(a)); }}"),
+        "cannot borrow `a` exclusively (`&mut`) while it is borrowed",
+        &[
+            "`a` is reserved here for `add`, which borrows it exclusively (`&mut`)",
+            "so it can't be borrowed exclusively here: `reset` writes `a.length`",
+            USED_AGAIN,
+        ],
+    );
     let calls = "fn read(&mut Node a, &Node b) { a.value = b.value; }\n\
         fn put(&mut Node a, i32 v) { a.value = v; }\n\
         fn set(&mut Node a) -> i32 { a.value = 5; return 1; }\n";

@@ -279,8 +279,13 @@ Built MIR, one body at a time:
   uses it, or after the value of the first assignment through it is read.
   The reborrow a call makes of a `&mut` local passed on as an argument has
   no temporary: it is reserved while no live local carries it, and
-  activated by that call. A call activates all its arguments together,
-  after evaluating them, so two of them conflict.
+  activated by that call. When a later argument has side effects, that
+  `&mut` is first copied to a temporary only passed to the call
+  (`Loans::arg_temps`); the copy's reborrow is two-phase on that
+  temporary. A call activates all its arguments together, after
+  evaluating them, so two of them conflict: an activation conflicts with
+  any overlapping loan passed to the same call, whatever the callee's
+  `uses`.
 - Local liveness, like the holds analysis, ignores branches a constant
   condition rules out.
 

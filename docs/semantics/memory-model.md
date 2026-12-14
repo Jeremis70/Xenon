@@ -297,18 +297,20 @@ list.push(reset(@list));   // error: cannot borrow `list` exclusively (`&mut`) w
 struct List { [4]u32 items; u32 length; }
 
 fn add(&mut List l, u32 v) { l.length += v; }
+fn size(&List l) -> u32 { return l.length; }
 
 fn twice(&mut List a)
 {
     var List list = List(items = [0, 0, 0, 0], length = 0);
     add(@list, list.length);   // fine
     add(a, a.length);          // fine: `a` is passed on, reserved too
+    add(a, size(a));           // fine: a call among the arguments may read it
 }
 ```
 
 When the call starts, all its `&mut` arguments take effect together, so
 two of them may not overlap, and neither may a `&T` argument and a `&mut`
-one:
+one, even if the callee only reads them:
 
 ```xe fails
 struct Node { i32 value; }
