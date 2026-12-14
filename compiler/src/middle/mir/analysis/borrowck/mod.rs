@@ -368,7 +368,7 @@ impl Checker<'_, '_> {
         let Some(loan_id) = live
             .iter()
             .copied()
-            .find(|loan| self.conflicts(*loan, access, at))
+            .find(|loan| self.conflicts(location, *loan, access, at))
         else {
             return false;
         };
@@ -454,7 +454,8 @@ impl Checker<'_, '_> {
         let mut access_label = conflict.access_label();
         // A call that uses part of its argument says which.
         if let Some(narrow) = &access.narrow
-            && let Some((part, _, Some(used))) = self.conflicting_part(loan_id, access, at)
+            && let Some((part, _, Some(used))) =
+                self.conflicting_part(location, loan_id, access, at)
         {
             access_label = format!(
                 "{access_label}: `{}` {} {}",
@@ -505,14 +506,16 @@ impl Checker<'_, '_> {
     }
 
     /// Whether `access` conflicts with `loan`.
-    fn conflicts(&self, loan_id: LoanId, access: &Access, at: At<'_>) -> bool {
-        self.conflicting_part(loan_id, access, at).is_some()
+    fn conflicts(&self, location: Location, loan_id: LoanId, access: &Access, at: At<'_>) -> bool {
+        self.conflicting_part(location, loan_id, access, at)
+            .is_some()
     }
 
     /// The first part of `access` that conflicts with `loan`, see
     /// [`Access::parts`].
     fn conflicting_part(
         &self,
+        location: Location,
         loan_id: LoanId,
         access: &Access,
         at: At<'_>,
@@ -522,9 +525,20 @@ impl Checker<'_, '_> {
             return None;
         }
         let exclusive = loan.kind == LoanKind::Mut && !self.is_reserved(loan_id, at);
-        access.parts().into_iter().find(|(place, write, _)| {
+        let part = access.parts().into_iter().find(|(place, write, _)| {
             overlaps(&loan.place, place, access.depth) && (*write || exclusive)
-        })
+        });
+        if part.is_some() {
+            return part;
+        }
+        // Two arguments of one call must not overlap if one is `&mut`,
+        // whatever the callee does with them.
+        let AccessKind::Activate(activated) = access.kind else {
+            return None;
+        };
+        let activated = &self.cx.loans.loans[activated].place;
+        (overlaps(&loan.place, activated, Depth::Deep) && self.passed_to(location, loan_id, at.0))
+            .then(|| (activated.clone(), true, None))
     }
 
     /// Whether `loan_id` is passed to the call at `location`, by one of

@@ -342,6 +342,35 @@ fn a_mut_argument_is_reserved_while_the_later_ones_are_read() {
             "so it can't be borrowed exclusively here: `read` writes `n.value`",
         ],
     );
+    // Overlapping arguments conflict even when the callee only reads them.
+    let peeks = "fn peek(&mut Node a, &mut Node b) -> i32 { return a.value + b.value; }\n\
+        fn peek_one(&mut Node a, &Node b) -> i32 { return a.value + b.value; }\n";
+    rejects(
+        &format!("{peeks}{}", main("peek(@n, @n);")),
+        "cannot borrow `n` exclusively (`&mut`) while it is already borrowed exclusively",
+        &[
+            "`n` is passed exclusively (`&mut`) here",
+            "`n` is also passed exclusively (`&mut`) here",
+            "so it can't be borrowed exclusively here",
+        ],
+    );
+    rejects(
+        &format!("{peeks}{}", main("peek_one(@n, @n);")),
+        "cannot borrow `n` exclusively (`&mut`) while it is borrowed",
+        &[
+            "`n` is passed exclusively (`&mut`) here",
+            "`n` is also passed here",
+            "so it can't be borrowed exclusively here",
+        ],
+    );
+    rejects(
+        &format!("{peeks}fn f(&mut Node m) {{ peek(m, m); }}"),
+        "cannot borrow `m` exclusively (`&mut`) while it is already borrowed exclusively",
+        &[
+            "`m` is also passed exclusively (`&mut`) here",
+            "so it can't be borrowed exclusively here",
+        ],
+    );
     // A later argument may not write the place while it is reserved.
     rejects(
         &main("put(@n, set(@n));"),
@@ -703,13 +732,21 @@ fn a_call_may_not_store_into_its_argument_a_reference_into_it() {
     accepts(&format!(
         "{set}fn link(&mut S s, &i32 o) {{ set(s, o); set_ref(@s.r, o); }}"
     ));
-    for call in ["set(s, @s.v)", "set_ref(@s.r, @s.v)"] {
-        rejects(
-            &format!("{set}fn link(&mut S s) {{ {call}; }}"),
-            "cannot store a reference into what parameter `s` refers to in that same place",
-            &[],
-        );
-    }
+    rejects(
+        &format!("{set}fn link(&mut S s) {{ set_ref(@s.r, @s.v); }}"),
+        "cannot store a reference into what parameter `s` refers to in that same place",
+        &[],
+    );
+    // Passing all of `s` with a part of it is already an overlap.
+    rejects(
+        &format!("{set}fn link(&mut S s) {{ set(s, @s.v); }}"),
+        "cannot borrow `s` exclusively (`&mut`) while `s.v` is borrowed",
+        &[
+            "`s` is passed exclusively (`&mut`) here",
+            "`s.v` is also passed here",
+            "so `s` can't be borrowed exclusively here",
+        ],
+    );
 }
 
 // ── Inferred summaries ────────────────────────────────────────────────────────
