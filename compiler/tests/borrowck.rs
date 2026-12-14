@@ -960,6 +960,45 @@ fn a_shared_argument_conflicts_only_with_the_fields_the_callee_reads() {
 }
 
 #[test]
+fn a_callee_returning_the_address_of_a_field_touches_that_field() {
+    // Taking `@b.items` counts as reading `b.items`, even if its value is
+    // never read: the result may point there, so the call conflicts with
+    // the live `items` alias written while the result is held.
+    let callees = "fn items_ref(&Bag b) -> &List { return @b.items; }\n\
+        fn first_item(&Bag b) -> &u32 { return @b.items.items[0]; }\n";
+    let cases = [
+        ("items_ref", "&List", "n.length", "`b.items`"),
+        ("first_item", "&u32", "n", "`b.items.items[_]`"), // summaries keep `[_]`
+    ];
+    for (callee, ty, value, part) in cases {
+        let body = format!(
+            "var &mut List items = @b.items; let {ty} n = {callee}(b_arg); \
+             items.length = 2; return {value};"
+        );
+        let local = format!(
+            "{BAG}{callees}fn f() -> u32 {{ var Bag b = Bag(items = List(items = [1, 2, 3, 4], \
+             length = 0), count = 0); {} }}",
+            body.replace("b_arg", "@b")
+        );
+        let param = format!(
+            "{BAG}{callees}fn f(&mut Bag b) -> u32 {{ {} }}",
+            body.replace("b_arg", "b")
+        );
+        for src in [local, param] {
+            rejects(
+                &src,
+                "cannot borrow `b` while `b.items` is borrowed exclusively (`&mut`)",
+                &[
+                    "`b.items` is borrowed exclusively (`&mut`) here",
+                    &format!("so `b` can't be borrowed here: `{callee}` reads {part}"),
+                    USED_AGAIN,
+                ],
+            );
+        }
+    }
+}
+
+#[test]
 fn a_callee_without_a_body_reads_all_of_its_shared_arguments() {
     // `read_count` without its body: only its signature is known.
     let [src, _] = with_items("read_count(@b)");
