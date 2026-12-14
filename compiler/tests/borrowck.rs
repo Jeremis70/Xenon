@@ -235,7 +235,7 @@ fn a_shared_reference_read_through_a_reference_keeps_only_its_own_loans() {
     rejects(
         "fn f(([1]&mut i32,) t) -> &mut i32 { for &mut i32 x in t.0 { return x; } \
          return t.0[0]; }",
-        "cannot copy the `&mut` in `t.0[_]`: it is reached through a `&`, which is read-only",
+        "cannot copy the `&mut` in `t.0[0]`: it is reached through a `&`, which is read-only",
         &["copied here"],
     );
 }
@@ -403,28 +403,29 @@ fn indexing_through_a_reference_borrows_only_the_array() {
     ));
     rejects(
         &format!(
-            "{s}fn f(&mut S s) -> i32 {{ let &i32 r = @s.right[1]; s.right[0] = 1; return r; }}"
+            "{s}fn f(&mut S s, u32 i) -> i32 {{ let &i32 r = @s.right[i]; s.right[0] = 1; return r; }}"
         ),
-        "cannot borrow `s.right[_]` exclusively (`&mut`) while it is borrowed",
+        "cannot borrow `s.right[0]` exclusively (`&mut`) while `s.right[_]` is borrowed",
         &[
             "`s.right[_]` is borrowed here",
-            "so it can't be borrowed exclusively here",
+            "so `s.right[0]` can't be borrowed exclusively here",
             USED_AGAIN,
         ],
     );
+    // A borrow through the reference still reborrows the whole array.
     rejects(
         "fn f(&mut [3]i32 a) -> i32 { let &mut i32 m = @a[1]; let i32 v = a[0]; m = 2; return v; }",
-        "cannot borrow `a[_]` while `a` is borrowed exclusively (`&mut`)",
+        "cannot borrow `a[0]` while `a` is borrowed exclusively (`&mut`)",
         &[
             "`a` is borrowed exclusively (`&mut`) here",
-            "so `a[_]` can't be borrowed here",
+            "so `a[0]` can't be borrowed here",
             USED_AGAIN,
         ],
     );
 }
 
 #[test]
-fn array_elements_are_one_place() {
+fn array_elements_are_one_place_unless_their_indices_are_constant() {
     rejects(
         &main_with("let &mut i32 p = @a[i]; let &mut i32 q = @a[j]; q = 1; p = 2;"),
         "cannot borrow `a[_]` exclusively (`&mut`) while it is already borrowed exclusively",
@@ -437,6 +438,63 @@ fn array_elements_are_one_place() {
     // Parallel assignment and multi-index assignment take no loans that
     // outlive them.
     accepts(&main_with("a[i], a[j] = a[j], a[i]; a[i, j] = 7;"));
+}
+
+#[test]
+fn constant_indices_are_disjoint() {
+    accepts(&main_with(
+        "var &mut i32 p = @a[0]; var &mut i32 q = @a[1]; p += 1; q += 1; \
+         let [2]&mut i32 both = [@a[0], @a[1]];",
+    ));
+    // Constant expressions and `let` constants fold, at any depth.
+    accepts(&main_with(
+        "let u32 k = 2; let &mut i32 p = @a[k]; let &mut i32 q = @a[k + 1]; \
+         let &mut i32 r = @a[3 - 3]; p = 1; q = 2; r = 3; \
+         var [2]Node ns = [Node(value = 1, other = 2), Node(value = 3, other = 4)]; \
+         let &mut i32 s = @ns[0].value; let &mut i32 t = @ns[1].value; s = 1; t = 2; \
+         var [2][3]i32 m = [[1, 2, 3], [4, 5, 6]]; \
+         let &mut i32 u = @m[0][1]; let &mut i32 v = @m[0][2]; u = 1; v = 2;",
+    ));
+    rejects(
+        &main_with("let &mut i32 p = @a[0]; let &mut i32 q = @a[0]; q = 1; p = 2;"),
+        "cannot borrow `a[0]` exclusively (`&mut`) while it is already borrowed exclusively",
+        &[
+            "`a[0]` is borrowed exclusively (`&mut`) here",
+            "so it can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+    // An index known only at runtime may be any element.
+    rejects(
+        &main_with("let &mut i32 p = @a[i]; let &mut i32 q = @a[0]; q = 1; p = 2;"),
+        "cannot borrow `a[0]` exclusively (`&mut`) while `a[_]` is already borrowed exclusively",
+        &[
+            "`a[_]` is borrowed exclusively (`&mut`) here",
+            "so `a[0]` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+    rejects(
+        &main_with("let &mut i32 p = @a[0]; a = [0, 0, 0, 0]; p = 2;"),
+        "cannot write `a` while `a[0]` is borrowed exclusively (`&mut`)",
+        &[
+            "`a[0]` is borrowed exclusively (`&mut`) here",
+            "so `a` can't be written here",
+            USED_AGAIN,
+        ],
+    );
+    rejects(
+        &main_with(
+            "var [2][3]i32 m = [[1, 2, 3], [4, 5, 6]]; \
+             let &mut i32 u = @m[0][1]; let &mut [3]i32 w = @m[0]; u = 1; w[2] = 2;",
+        ),
+        "cannot borrow `m[0]` exclusively (`&mut`) while `m[0][1]` is already borrowed exclusively",
+        &[
+            "`m[0][1]` is borrowed exclusively (`&mut`) here",
+            "so `m[0]` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
 }
 
 // ── Control flow ──────────────────────────────────────────────────────────────
@@ -542,9 +600,9 @@ fn a_multi_index_assignment_may_read_its_array() {
     accepts("fn f(&mut [3]i32 a) { a[0, 1] = a[2]; }");
     rejects(
         &main_with("let &i32 r = @a[2]; a[0, 1] = 5; x = r;"),
-        "cannot borrow `a` exclusively (`&mut`) while `a[_]` is borrowed",
+        "cannot borrow `a` exclusively (`&mut`) while `a[2]` is borrowed",
         &[
-            "`a[_]` is borrowed here",
+            "`a[2]` is borrowed here",
             "so `a` can't be borrowed exclusively here",
             USED_AGAIN,
         ],
@@ -584,10 +642,10 @@ fn a_returned_reference_keeps_its_arguments_borrowed() {
     rejects(
         "fn f() -> i32 { var [2]i32 arr = [1, 2]; let &i32 r = first_of(@arr); \
          arr[1] = 5; return r; }",
-        "cannot write `arr[_]` while `arr` is borrowed",
+        "cannot write `arr[1]` while `arr` is borrowed",
         &[
             "`arr` is borrowed here",
-            "so `arr[_]` can't be written here",
+            "so `arr[1]` can't be written here",
             USED_AGAIN,
         ],
     );
@@ -986,10 +1044,10 @@ fn a_for_loop_borrows_its_array() {
     ));
     rejects(
         &main_with("for v in a { a[0] = v; }"),
-        "cannot write `a[_]` while `a` is borrowed",
+        "cannot write `a[0]` while `a` is borrowed",
         &[
             "`a` is borrowed here, for the whole loop",
-            "so `a[_]` can't be written here",
+            "so `a[0]` can't be written here",
         ],
     );
     // The borrow ends at the last element read.
