@@ -109,9 +109,9 @@ pub(super) fn overlaps(loan: &LoanPlace, access: &LoanPlace, depth: Depth) -> bo
 /// The paths, through fields and array elements but not through
 /// references, from a value of type `ty` to each `&mut` it holds.
 pub(super) fn mut_reference_paths(ty: &Type, structs: &StructTable) -> Vec<Vec<Elem>> {
-    // Types without references are not walked: a struct without data can
-    // still be an enormous tree of fields.
-    if !ty.contains_reference(structs) {
+    // Types without `&mut` are not walked: a struct without one can still
+    // be an enormous tree of fields.
+    if !ty.contains_mut_reference(structs) {
         return Vec::new();
     }
     let prefixed = |elem: Elem, inner: &Type| {

@@ -281,7 +281,21 @@ type Into = (usize, Vec<Elem>);
 /// parameter (`mut_param` gives its position), made by copying it or by
 /// borrowing through it, like the copy of its base that indexing makes.
 /// What is done through such a local is done to that target.
+///
+/// The return place is not one: what it holds is used by the caller. Nor
+/// is a local whose address is taken: it can be used through that address.
 fn aliases(body: &Body, mut_param: impl Fn(Local) -> Option<usize>) -> BTreeMap<Local, Into> {
+    let mut excluded = BTreeSet::from([RETURN_PLACE]);
+    for data in body.basic_blocks().iter() {
+        for statement in &data.statements {
+            if let StatementKind::Assign(assign) = &statement.kind
+                && let Rvalue::AddressOf(_, _, source) = &assign.1
+                && source.projection.first() != Some(&ProjectionElem::Deref)
+            {
+                excluded.insert(source.local);
+            }
+        }
+    }
     let mut found: BTreeMap<Local, Option<Into>> = BTreeMap::new();
     // An alias of an alias is found a round after it.
     for _ in 0..=body.local_decls().len() {
@@ -296,6 +310,7 @@ fn aliases(body: &Body, mut_param: impl Fn(Local) -> Option<usize>) -> BTreeMap<
         // A local assigned anything else, or two different references, is
         // not an alias.
         let mut assign = |local: Local, into: Option<Into>| {
+            let into = into.filter(|_| !excluded.contains(&local));
             next.entry(local)
                 .and_modify(|seen| {
                     if *seen != into {

@@ -108,6 +108,9 @@ pub(super) fn accesses(cx: &Cx, location: Location) -> Accesses {
                 let (place, rvalue) = &**assign;
                 rvalue_accesses(cx, rvalue, place, location, &mut accesses.before);
                 index_reads(place, &mut accesses.before);
+                // A write through a two-phase temporary activates it once
+                // the value is read.
+                activations(cx, location, &mut accesses.after);
                 accesses.after.push(Access {
                     depth: Depth::Shallow,
                     ..Access::new(LoanPlace::of(place), AccessKind::Write)
@@ -127,15 +130,7 @@ pub(super) fn accesses(cx: &Cx, location: Location) -> Accesses {
                     let operand = (location, index as u32);
                     operand_accesses(cx, arg, None, operand, narrow, &mut accesses.before);
                 }
-                for id in cx.loans.activations.get(&location).into_iter().flatten() {
-                    let loan = &cx.loans.loans[*id];
-                    accesses.before.push(Access {
-                        narrow: loan
-                            .two_phase
-                            .and_then(|temp| call_narrow(cx, location, temp)),
-                        ..Access::new(loan.place.clone(), AccessKind::Activate(*id))
-                    });
-                }
+                activations(cx, location, &mut accesses.before);
                 index_reads(destination, &mut accesses.before);
                 accesses.after.push(Access {
                     depth: Depth::Shallow,
@@ -158,6 +153,19 @@ pub(super) fn accesses(cx: &Cx, location: Location) -> Accesses {
     accesses
 }
 
+/// The activations of two-phase loans at `location`.
+fn activations(cx: &Cx, location: Location, out: &mut Vec<Access>) {
+    for id in cx.loans.activations.get(&location).into_iter().flatten() {
+        let loan = &cx.loans.loans[*id];
+        out.push(Access {
+            narrow: loan
+                .two_phase
+                .and_then(|temp| call_narrow(cx, location, temp)),
+            ..Access::new(loan.place.clone(), AccessKind::Activate(*id))
+        });
+    }
+}
+
 /// The parts of the target of argument `index` that `func` uses, unless it
 /// may use all of it.
 fn narrow(cx: &Cx, func: DefId, index: usize) -> Option<Narrow> {
@@ -176,11 +184,13 @@ fn narrow(cx: &Cx, func: DefId, index: usize) -> Option<Narrow> {
 
 /// The narrowing of the call at `call` for its argument `temp`.
 fn call_narrow(cx: &Cx, call: Location, temp: Local) -> Option<Narrow> {
-    let TerminatorKind::Call { func, args, .. } =
-        &cx.body.basic_blocks()[call.block].terminator.kind
-    else {
+    let data = &cx.body.basic_blocks()[call.block];
+    let TerminatorKind::Call { func, args, .. } = &data.terminator.kind else {
         return None;
     };
+    if call.statement_index != data.statements.len() {
+        return None;
+    }
     let index = args.iter().position(|arg| {
         matches!(arg, Operand::Copy(place) if place.local == temp && place.projection.is_empty())
     })?;
@@ -268,16 +278,32 @@ fn operand_accesses(
     }
     // The reborrows first: a conflict is best reported as one.
     let plan = reborrow_plan(cx.body, cx.structs, operand, cast);
-    for ((path, kind), loan) in plan.into_iter().zip(cx.loans.reborrows(location, index)) {
+    let mut reborrowed_whole = false;
+    for ((path, _), loan) in plan.into_iter().zip(cx.loans.reborrows(location, index)) {
         let whole = path.is_empty();
-        let place = loan_place.join(&path).join(&[Elem::Deref]);
+        reborrowed_whole |= whole;
+        let loan_data = &cx.loans.loans[loan];
+        let kind = match (loan_data.two_phase, loan_data.kind) {
+            (Some(_), _) => AccessKind::Reserve,
+            (None, kind) => AccessKind::Borrow(kind),
+        };
         out.push(Access {
             creates: Some(loan),
             narrow: narrow.clone().filter(|_| whole),
-            ..Access::new(place, AccessKind::Borrow(kind))
+            ..Access::new(loan_data.place.clone(), kind)
         });
     }
-    out.push(Access::new(loan_place, AccessKind::Read));
+    // A reference reborrowed whole is itself only read: its target is
+    // accessed by the reborrow, narrowed or not.
+    let depth = if reborrowed_whole {
+        Depth::Shallow
+    } else {
+        Depth::Deep
+    };
+    out.push(Access {
+        depth,
+        ..Access::new(loan_place, AccessKind::Read)
+    });
     mark_operand(&mut out[start..], index);
 }
 

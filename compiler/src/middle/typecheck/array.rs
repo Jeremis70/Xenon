@@ -171,13 +171,15 @@ impl FnCtxt<'_, '_> {
         } else {
             Mutability::Not
         };
+        // The `&mut` is two-phase: the value may still read the array, and
+        // the writes activate it.
         let pointer = Expr {
             ty: Type::Reference(Box::new(base_ty.clone()), mutability),
             span,
             kind: ExprKind::AddressOf {
                 kind: IndirectionKind::Reference,
                 place: Box::new(base),
-                two_phase: false,
+                two_phase: mutability.is_mut(),
             },
         };
         let base = self.array_temp(pointer, out);

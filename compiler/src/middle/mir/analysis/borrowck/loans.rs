@@ -12,14 +12,17 @@
 //! stands for whatever the caller lent through it. Parameter loans never
 //! conflict: they only say where a reference may point.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::index::{IndexVec, newtype_index};
 use crate::middle::mir::body::{Body, Local, Location, START_BLOCK};
-use crate::middle::mir::syntax::{IndirectionKind, Operand, Rvalue, StatementKind, TerminatorKind};
+use crate::middle::mir::syntax::{
+    IndirectionKind, Operand, Place, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
+};
 use crate::middle::mir::typing::place_ty;
+use crate::middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
 use crate::source::Span;
-use crate::types::{StructTable, Type};
+use crate::types::{Mutability, StructTable, Type};
 
 use super::places::{Elem, LoanPlace, mut_reference_paths};
 
@@ -146,21 +149,62 @@ impl Loans {
                         two_phase_temps.insert(temp, id);
                     }
                 }
+                // A temporary only used through, like the copy of a
+                // reference indexing makes, borrows only the part it uses:
+                // shared if it only reads it, two-phase if it writes it.
+                let temp = match rvalue {
+                    Rvalue::Use(_) => temp_use(body, structs, destination),
+                    _ => None,
+                };
                 for (index, (operand, cast)) in rvalue_operands(rvalue).into_iter().enumerate() {
-                    loans.add_reborrows(body, structs, location, index as u32, operand, cast, span);
+                    let at = (location, index as u32, span);
+                    let whole = temp.as_ref().map(|(below, through)| Whole {
+                        below: below.clone(),
+                        kind: match through {
+                            Through::Read => LoanKind::Shared,
+                            Through::Written => LoanKind::Mut,
+                        },
+                        two_phase: destination
+                            .as_local()
+                            .filter(|_| *through == Through::Written),
+                    });
+                    for (id, two_phase) in
+                        loans.add_reborrows(body, structs, at, operand, cast, whole)
+                    {
+                        if let Some(temp) = two_phase {
+                            two_phase_temps.insert(temp, id);
+                        }
+                    }
                 }
             }
             let location = data.terminator_location(block);
             if let TerminatorKind::Call { args, .. } = &data.terminator.kind {
                 let span = data.terminator.source_info.span;
                 for (index, arg) in args.iter().enumerate() {
-                    loans.add_reborrows(body, structs, location, index as u32, arg, None, span);
+                    let at = (location, index as u32, span);
+                    loans.add_reborrows(body, structs, at, arg, None, None);
                 }
             }
         }
 
-        // A two-phase loan is activated where its temporary is passed.
+        // A two-phase loan is activated where its temporary is passed, or
+        // first written through: the writes of one assignment follow each
+        // other.
+        let mut activated = BTreeSet::new();
         for (block, data) in body.basic_blocks().iter_enumerated() {
+            for (statement_index, statement) in data.statements.iter().enumerate() {
+                if let StatementKind::Assign(assign) = &statement.kind
+                    && assign.0.projection.first() == Some(&ProjectionElem::Deref)
+                    && let Some(&id) = two_phase_temps.get(&assign.0.local)
+                    && activated.insert(id)
+                {
+                    let location = Location {
+                        block,
+                        statement_index,
+                    };
+                    loans.activations.entry(location).or_default().push(id);
+                }
+            }
             if let TerminatorKind::Call { args, .. } = &data.terminator.kind {
                 for arg in args {
                     if let Some(local) = arg.place().and_then(|place| place.as_local())
@@ -198,31 +242,42 @@ impl Loans {
         self.sites.range(start..=end).map(|(_, id)| *id)
     }
 
-    /// Records the reborrows `operand` creates, see [`reborrow_plan`].
-    #[allow(clippy::too_many_arguments)]
+    /// Records the reborrows operand `operand_index` of `location`
+    /// creates, see [`reborrow_plan`], and returns them with their
+    /// two-phase temporaries. The reborrow of a whole reference follows
+    /// `whole` if given.
     fn add_reborrows(
         &mut self,
         body: &Body,
         structs: &StructTable,
-        location: Location,
-        operand_index: u32,
+        (location, operand_index, span): (Location, u32, Span),
         operand: &Operand,
         cast: Option<&Type>,
-        span: Span,
-    ) {
+        whole: Option<Whole>,
+    ) -> Vec<(LoanId, Option<Local>)> {
         let Operand::Copy(place) = operand else {
-            return;
+            return Vec::new();
         };
+        let mut created = Vec::new();
         for (path_index, (path, kind)) in reborrow_plan(body, structs, operand, cast)
             .into_iter()
             .enumerate()
         {
+            let (below, kind, two_phase) = match &whole {
+                Some(whole) if path.is_empty() && kind == LoanKind::Mut => {
+                    (&whole.below[..], whole.kind, whole.two_phase)
+                }
+                _ => (&[][..], kind, None),
+            };
             let id = self.loans.push(Loan {
-                place: LoanPlace::of(place).join(&path).join(&[Elem::Deref]),
+                place: LoanPlace::of(place)
+                    .join(&path)
+                    .join(&[Elem::Deref])
+                    .join(below),
                 kind,
                 location,
                 span,
-                two_phase: None,
+                two_phase,
                 param: false,
             });
             let site = LoanSite {
@@ -231,8 +286,113 @@ impl Loans {
                 path: path_index as u32,
             };
             self.sites.insert(site, id);
+            created.push((id, two_phase));
+        }
+        created
+    }
+}
+
+/// How to reborrow a whole `&mut` copied into a compiler temporary.
+struct Whole {
+    /// The path below the reference the temporary is used under.
+    below: Vec<Elem>,
+    kind: LoanKind,
+    two_phase: Option<Local>,
+}
+
+/// How a compiler temporary holding a `&mut` is used.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Through {
+    /// Only read through.
+    Read,
+    /// Read through, and written through by assignments.
+    Written,
+}
+
+/// How the compiler temporary `destination` is used, when it is a
+/// reference assigned once and only used through, like the copy of a
+/// reference indexing makes so the index cannot move it: the path all
+/// uses go below, and whether they write.
+fn temp_use(
+    body: &Body,
+    structs: &StructTable,
+    destination: &Place,
+) -> Option<(Vec<Elem>, Through)> {
+    struct Uses<'a> {
+        body: &'a Body,
+        structs: &'a StructTable,
+        temp: Local,
+        assigned: usize,
+        below: Option<Vec<Elem>>,
+        written: bool,
+        other: bool,
+    }
+    impl Visitor for Uses<'_> {
+        fn visit_place(&mut self, place: &Place, context: PlaceContext, location: Location) {
+            if place.local != self.temp {
+                self.super_place(place, context, location);
+                return;
+            }
+            let elems = LoanPlace::of(place).elems;
+            match (elems.split_first(), context) {
+                (None, PlaceContext::MutatingUse(MutatingUseContext::Store)) => self.assigned += 1,
+                (None, _) => self.other = true,
+                (Some((Elem::Deref, rest)), _) => {
+                    match context {
+                        PlaceContext::MutatingUse(MutatingUseContext::Store) => self.written = true,
+                        // Copying a `&mut` out reborrows it.
+                        PlaceContext::NonMutatingUse(NonMutatingUseContext::Copy) => {
+                            self.other |= place_ty(place, self.body, self.structs)
+                                .map_or(true, |ty| ty.contains_mut_reference(self.structs));
+                        }
+                        PlaceContext::NonMutatingUse(_) => {}
+                        _ => self.other = true,
+                    }
+                    let path: Vec<Elem> = rest
+                        .iter()
+                        .take_while(|elem| **elem != Elem::Deref)
+                        .copied()
+                        .collect();
+                    let common = match self.below.take() {
+                        None => path,
+                        Some(below) => below
+                            .into_iter()
+                            .zip(path)
+                            .take_while(|(a, b)| a == b)
+                            .map(|(a, _)| a)
+                            .collect(),
+                    };
+                    self.below = Some(common);
+                }
+                (Some(_), _) => self.other = true,
+            }
+            self.super_place(place, context, location);
         }
     }
+    let temp = destination.as_local()?;
+    let decl = &body.local_decls()[temp];
+    if decl.debug_name.is_some() || !matches!(decl.ty, Type::Reference(_, Mutability::Mut)) {
+        return None;
+    }
+    let mut uses = Uses {
+        body,
+        structs,
+        temp,
+        assigned: 0,
+        below: None,
+        written: false,
+        other: false,
+    };
+    uses.visit_body(body);
+    if uses.assigned != 1 || uses.other {
+        return None;
+    }
+    let through = if uses.written {
+        Through::Written
+    } else {
+        Through::Read
+    };
+    Some((uses.below?, through))
 }
 
 /// The operands of an rvalue, each with the type it is cast to, if any.

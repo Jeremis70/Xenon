@@ -10,6 +10,8 @@
 //! *before* a statement is the one that holds just before it executes. For a
 //! backward analysis that is the state after its transfer function ran.
 
+use std::fmt;
+
 use crate::index::IndexVec;
 use crate::middle::mir::body::{BasicBlock, Body, Location, START_BLOCK};
 use crate::middle::mir::syntax::{Statement, Terminator, TerminatorKind};
@@ -77,6 +79,18 @@ pub struct Results<A: Analysis> {
     /// The solved analysis.
     pub analysis: A,
     boundary: IndexVec<BasicBlock, Option<A::Domain>>,
+}
+
+impl<A: Analysis + fmt::Debug> fmt::Debug for Results<A>
+where
+    A::Domain: fmt::Debug,
+{
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Results")
+            .field("analysis", &self.analysis)
+            .field("boundary", &self.boundary)
+            .finish()
+    }
 }
 
 /// Solves `analysis` over `body` to its fixed point.
@@ -196,6 +210,7 @@ fn backward_through_block<A: Analysis>(
 }
 
 /// The states at every point of one block, in program order.
+#[derive(Debug)]
 pub struct BlockStates<D> {
     /// `before[i]` holds just before statement `i`; the last entry holds
     /// just before the terminator.

@@ -230,14 +230,59 @@ fn a_shared_reference_read_through_a_reference_keeps_only_its_own_loans() {
     // reference stored in `t`, which points into the caller's memory.
     accepts("fn f(([1]&i32,) t) -> &i32 { for &i32 x in t.0 { return x; } return t.0[0]; }");
     accepts("fn f([1]&i32 t) -> &i32 { let &[1]&i32 r = @t; return r[0]; }");
-    // A `&mut` read the same way is a reborrow through that reference, so
-    // it keeps the loan of `t`, which ends with the function.
+    // A `&mut` cannot be read the same way: through a `&`, it would be a
+    // second way to write what it refers to.
     rejects(
         "fn f(([1]&mut i32,) t) -> &mut i32 { for &mut i32 x in t.0 { return x; } \
          return t.0[0]; }",
-        "cannot return a reference to parameter `t`: it is passed by value and ends with the \
-         function; take the parameter by reference",
-        &["`t.0` is borrowed here", "and returned here"],
+        "cannot copy the `&mut` in `t.0[_]`: it is reached through a `&`, which is read-only",
+        &["copied here"],
+    );
+}
+
+#[test]
+fn assigning_a_reference_ends_the_reborrows_through_it() {
+    accepts(&main_with(
+        "var &mut i32 p = @x; let &mut i32 q = p; p = @y; p = 3; q = 4; \
+         var &mut i32 r = @x; r = r; r = 5;",
+    ));
+    accepts(
+        "fn id(&mut i32 v) -> &mut i32 { return v; }\n\
+         fn f() -> i32 { var i32 x = 1; var &mut i32 r = @x; r = id(r); return r; }",
+    );
+    // The copy keeps the loan of what `p` referred to.
+    rejects(
+        &main_with("var &mut i32 p = @x; let &mut i32 q = p; p = @y; x = 5; q = 4;"),
+        "cannot write `x` while it is borrowed exclusively (`&mut`)",
+        &[BORROWED_MUT_HERE, "so it can't be written here", USED_AGAIN],
+    );
+}
+
+#[test]
+fn a_mut_reference_may_not_be_copied_out_through_a_shared_one() {
+    let cell = "struct Cell { &mut i32 r; }\n";
+    accepts(&format!(
+        "{cell}fn f(&mut Cell c) -> i32 {{ let &mut i32 m = c.r; m = 1; \
+         let &i32 s = c.r; return s; }}"
+    ));
+    // Through two copies of a `&`, both would write `x`.
+    rejects(
+        &format!(
+            "{cell}fn f() -> i32 {{ var i32 x = 1; var Cell c = Cell(r = @x); \
+             let &Cell s = @c; let &Cell t = s; let &mut i32 p = s.r; \
+             let &mut i32 q = t.r; p = 2; q = 3; return p; }}"
+        ),
+        "cannot copy the `&mut` in `s.r`: it is reached through `s`, which is read-only (`&`)",
+        &["copied here"],
+    );
+    // Two loops over one array would do the same.
+    rejects(
+        &main_with(
+            "var [1]&mut i32 refs = [@x]; \
+             for &mut i32 v in refs { for &mut i32 w in refs { v = 1; w = 2; } }",
+        ),
+        "cannot copy the `&mut` in `refs[_]`: it is reached through a `&`, which is read-only",
+        &["copied here"],
     );
 }
 
@@ -316,6 +361,35 @@ fn nested_and_tuple_fields_are_disjoint() {
         &[
             "`p.a` is borrowed exclusively (`&mut`) here",
             "so `p.a.width` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn indexing_through_a_reference_borrows_only_the_array() {
+    let s = "struct S { i32 left; [2]i32 right; }\n";
+    accepts(&format!(
+        "{s}fn f(&mut S s) -> i32 {{ let &i32 r = @s.left; s.right[0] = 1; return r; }}\n\
+         fn g(&mut S s, &mut [3]i32 a) {{ s.right[0] = s.right[1]; a[0] = a[2]; a[1] += a[0]; }}"
+    ));
+    rejects(
+        &format!(
+            "{s}fn f(&mut S s) -> i32 {{ let &i32 r = @s.right[1]; s.right[0] = 1; return r; }}"
+        ),
+        "cannot borrow `s.right[_]` exclusively (`&mut`) while it is borrowed",
+        &[
+            "`s.right[_]` is borrowed here",
+            "so it can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+    rejects(
+        "fn f(&mut [3]i32 a) -> i32 { let &mut i32 m = @a[1]; let i32 v = a[0]; m = 2; return v; }",
+        "cannot borrow `a[_]` while `a` is borrowed exclusively (`&mut`)",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here",
+            "so `a[_]` can't be borrowed here",
             USED_AGAIN,
         ],
     );
@@ -423,6 +497,33 @@ fn a_loan_returned_on_one_path_does_not_block_the_other() {
 }
 
 #[test]
+fn a_branch_that_cannot_run_keeps_no_loan() {
+    accepts(&main_with(
+        "let &mut i32 m = @x; x = 2; if false { m = 3; }",
+    ));
+    rejects(
+        &main_with("let &mut i32 m = @x; x = 2; if c { m = 3; }"),
+        "cannot write `x` while it is borrowed exclusively (`&mut`)",
+        &[BORROWED_MUT_HERE, "so it can't be written here", USED_AGAIN],
+    );
+}
+
+#[test]
+fn a_multi_index_assignment_may_read_its_array() {
+    accepts(&main_with("a[0, 1] = a[2]; a[a[3] - 4, 2] = a[0];"));
+    accepts("fn f(&mut [3]i32 a) { a[0, 1] = a[2]; }");
+    rejects(
+        &main_with("let &i32 r = @a[2]; a[0, 1] = 5; x = r;"),
+        "cannot borrow `a` exclusively (`&mut`) while `a[_]` is borrowed",
+        &[
+            "`a[_]` is borrowed here",
+            "so `a` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
 fn a_multi_index_assignment_holds_its_array_until_it_writes() {
     // The value may not rebind the elements being written: the targets are
     // located first, through a reference to `refs` that lives until the
@@ -506,6 +607,23 @@ fn a_parameter_target_may_not_refer_into_itself() {
         "cannot store a reference into what parameter `s` refers to in that same place",
         &[],
     );
+}
+
+#[test]
+fn a_call_may_not_store_into_its_argument_a_reference_into_it() {
+    let set = "struct S { &i32 r; i32 v; }\n\
+        fn set(&mut S d, &i32 r) { d.r = r; }\n\
+        fn set_ref(&mut &i32 dst, &i32 src) { dst = src; }\n";
+    accepts(&format!(
+        "{set}fn link(&mut S s, &i32 o) {{ set(s, o); set_ref(@s.r, o); }}"
+    ));
+    for call in ["set(s, @s.v)", "set_ref(@s.r, @s.v)"] {
+        rejects(
+            &format!("{set}fn link(&mut S s) {{ {call}; }}"),
+            "cannot store a reference into what parameter `s` refers to in that same place",
+            &[],
+        );
+    }
 }
 
 // ── Inferred summaries ────────────────────────────────────────────────────────
@@ -697,6 +815,68 @@ fn a_mut_reference_passed_on_is_narrowed_but_a_new_borrow_is_not() {
 }
 
 #[test]
+fn a_returned_mut_reference_uses_its_argument_whole() {
+    let id = "fn id(&mut Node v) -> &mut Node { return v; }\n\
+        impl Node { fn set(&mut self) { let &mut Node r = id(self); r.value = 5; } }\n";
+    accepts(&format!(
+        "{id}fn f(&mut Node n) {{ let &mut Node m = id(n); m.value = 1; n.value = 2; }}"
+    ));
+    rejects(
+        &format!(
+            "{id}fn f(&mut Node n) -> i32 {{ let &i32 s = @n.other; let &mut Node m = id(n); m.value = 5; return s; }}"
+        ),
+        "cannot borrow `n` exclusively (`&mut`) while `n.other` is borrowed",
+        &[
+            "`n.other` is borrowed here",
+            "so `n` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+    // Through a method that writes through what `id` returns.
+    rejects(
+        &format!("{id}fn f(&mut Node n) -> i32 {{ let &i32 s = @n.value; n.set(); return s; }}"),
+        "cannot borrow `n` exclusively (`&mut`) while `n.value` is borrowed",
+        &[
+            "`n.value` is borrowed here",
+            "so `n` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_copy_of_a_reference_whose_address_is_taken_is_not_followed() {
+    rejects(
+        "fn write(&mut i32 v) { var &mut i32 p = v; let &mut &mut i32 q = @p; q = 2; }\n\
+         fn f(&mut i32 v) -> i32 { let &i32 s = v; write(v); return s; }",
+        "cannot borrow `v` exclusively (`&mut`) while it is borrowed",
+        &[
+            "`v` is borrowed here",
+            "so it can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_narrowed_argument_is_itself_only_read() {
+    accepts(
+        "fn set_other(&mut Node n) { n.other = 1; }\n\
+         fn f(&mut Node n) -> i32 { let &mut i32 v = @n.value; set_other(n); v = 3; return v; }",
+    );
+    rejects(
+        "fn set_value(&mut Node n) { n.value = 1; }\n\
+         fn f(&mut Node n) -> i32 { let &mut i32 v = @n.value; set_value(n); v = 3; return v; }",
+        "cannot borrow `n` exclusively (`&mut`) while `n.value` is already borrowed exclusively",
+        &[
+            "`n.value` is borrowed exclusively (`&mut`) here",
+            "so `n` can't be borrowed exclusively here: `set_value` writes `n.value`",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
 fn a_method_writing_through_a_reference_field_uses_that_field() {
     let main = |call: &str| {
         format!(
@@ -749,12 +929,20 @@ fn a_loop_variable_ends_with_its_iteration() {
 
 #[test]
 fn a_returned_reference_to_a_local_points_at_the_return() {
+    let src = "fn f() -> &i32\n{\n    let i32 x = 1;\n    let &i32 r = @x;\n    return r;\n}";
     rejects(
-        "fn f() -> &i32 { let i32 x = 1; return @x; }",
+        src,
         "cannot return a reference to `x`: it is a local variable and ends with the function; \
          return its value instead",
         &["`x` is borrowed here", "and returned here"],
     );
+    // The error is at the return, the borrow on its own line.
+    let full = format!("{PRELUDE}{src}");
+    let text = |span: xenonc::source::Span| &full[span.start..span.end];
+    let error = first_error(src);
+    assert_eq!(text(error.span), "return r;");
+    assert_eq!(text(error.labels[0].span), "@x");
+    assert_eq!(text(error.labels[1].span), "return r;");
 }
 
 // ── `for` over an array ────────────────────────────────────────────────────────
@@ -772,6 +960,10 @@ fn a_for_loop_borrows_its_array() {
             "so `a[_]` can't be written here",
         ],
     );
+    // The borrow ends at the last element read.
+    accepts(&main_with(
+        "for v in a { a[0] = v; break; } for _ in a { a[0] = 0; }",
+    ));
 }
 
 // ── Raw pointers ──────────────────────────────────────────────────────────────

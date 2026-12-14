@@ -174,7 +174,10 @@ impl<'a> Emitter<'a> {
 
     /// Configures colour output based on the session's colour preference.
     fn config(&self) -> ariadne::Config {
-        let config = ariadne::Config::default().with_char_set(ariadne::CharSet::Unicode);
+        // Spans are byte offsets.
+        let config = ariadne::Config::default()
+            .with_char_set(ariadne::CharSet::Unicode)
+            .with_index_type(ariadne::IndexType::Byte);
         match self.color {
             ColorChoice::Always => config.with_color(true),
             ColorChoice::Never => config.with_color(false),

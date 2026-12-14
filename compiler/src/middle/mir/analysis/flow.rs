@@ -132,6 +132,16 @@ pub enum AnalysisErrorKind {
         name: String,
     },
 
+    /// A `&mut` is copied out of memory reached through a `&`: the copy
+    /// could write what the `&` only lets be read.
+    #[error("cannot copy the `&mut` in {place}: it is reached through {reference}")]
+    MutBehindShared {
+        /// The place holding the `&mut`, in backticks.
+        place: String,
+        /// The `&` it is reached through, as the message says it.
+        reference: String,
+    },
+
     /// A reference into what a parameter refers to is stored there too:
     /// the caller could not change or move that value safely.
     #[error("cannot store a reference into what parameter `{param}` refers to in that same place")]

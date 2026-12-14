@@ -205,10 +205,27 @@ impl Cx<'_> {
     /// Records that `value` is written to `place`.
     pub fn write(&self, holds: &mut Holds, place: &Place, value: LoanSet) {
         match self.source(holds, place) {
-            Source::Storage(local) if place.projection.is_empty() => holds.locals[local] = value,
+            Source::Storage(local) if place.projection.is_empty() => {
+                holds.locals[local] = value;
+                self.kill_through(holds, local);
+            }
             Source::Storage(local) => holds.locals[local].extend(value),
             Source::Through { last, .. } => self.store(holds, &last, &value),
             Source::Raw => {}
+        }
+    }
+
+    /// Forgets the loans taken through the references `local` held before
+    /// it is assigned: the place they borrow cannot be reached through
+    /// `local` any more. The loans of what those references pointed into
+    /// are carried along with them, and stay.
+    fn kill_through(&self, holds: &mut Holds, local: Local) {
+        let through = |id: &LoanId| {
+            let loan = &self.loans.loans[*id];
+            !loan.param && loan.place.local == local && !loan.place.is_direct()
+        };
+        for set in holds.locals.iter_mut().chain(holds.callers.values_mut()) {
+            set.retain(|id| !through(id));
         }
     }
 

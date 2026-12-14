@@ -1,6 +1,6 @@
 //! Lowering of blocks and statements.
 
-use crate::middle::thir::{Block, Expr, Stmt, StmtKind};
+use crate::middle::thir::{Block, Expr, ExprKind, Stmt, StmtKind};
 
 use super::super::{BasicBlock, Operand, Place, Rvalue};
 use super::control_flow::LoopParts;
@@ -28,6 +28,16 @@ impl Builder<'_> {
         match &stmt.kind {
             StmtKind::Let { binding, init } => {
                 let local = self.declare_binding(block, *binding)?;
+                if let Some(Expr {
+                    kind:
+                        ExprKind::AddressOf {
+                            two_phase: true, ..
+                        },
+                    ..
+                }) = init
+                {
+                    self.cfg.local_decl_mut(local).two_phase_borrow = true;
+                }
                 match init {
                     Some(init) => self.into(block, local.into(), init),
                     None => Ok(Flow::Continue(block, ())),

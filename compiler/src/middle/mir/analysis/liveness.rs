@@ -15,6 +15,7 @@ use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
 
 use super::dataflow::{Analysis, Direction, iterate_to_fixpoint};
 use super::edge_definition;
+use super::flow::executable_successors;
 
 /// The locals live on entry to and exit from each basic block.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -109,6 +110,11 @@ impl Analysis for LocalLiveness {
         if let Some(local) = edge_definition(terminator, successor) {
             state.remove(&local);
         }
+    }
+
+    // A branch that cannot run uses nothing.
+    fn successors(&self, terminator: &TerminatorKind) -> Vec<BasicBlock> {
+        executable_successors(terminator)
     }
 }
 
