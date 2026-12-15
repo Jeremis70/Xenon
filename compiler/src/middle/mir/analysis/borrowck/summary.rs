@@ -261,7 +261,10 @@ fn infer(
                 &accesses.before[..]
             };
             for access in before.iter().chain(&accesses.after) {
-                for (place, write, _) in access.parts() {
+                for (place, write, callee) in access.parts() {
+                    // A part handed to a callee is used as the callee
+                    // uses it: handing it over exclusively does not write.
+                    let write = callee.map_or(write, |used| used == Use::Write);
                     let (index, base) = match (ref_param(place.local), aliases.get(&place.local)) {
                         (Some(index), _) => (index, &[][..]),
                         (None, Some((index, base))) => (*index, &base[..]),

@@ -94,7 +94,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   the arguments it may point into (after `let &u32 c = b.count_ref();`,
   `b.items` may be written while `c` is used), and a method conflicts only with loans of the fields of
   `self` it reads or writes; so does a function with those of the
-  reference arguments it is given. Functions without a body are understood from
+  reference arguments it is given. Through a `&mut`, the parts the callee
+  touches are taken exclusively, even those it only reads. Functions without a body are understood from
   their signature. A reference may not outlive what it refers
   to: returning or storing a reference to a local, a by-value parameter or
   a temporary is an error, and so is using a reference to a local after

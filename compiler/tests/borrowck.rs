@@ -195,6 +195,44 @@ const NEWLY_ACCEPTED: &[(&str, &str)] = &[
     ),
 ];
 
+/// Programs rejected on purpose since a `&mut` argument is exclusive over
+/// every part its callee touches, read or written, when it is handed over
+/// (both modes reject them; before, a part the callee only read was
+/// checked as a read). Each is named as its test case, or as
+/// `probe::function` for a function of a probe, with what it does wrong.
+/// [`rejects_newly`] and `probes_only_gain_in_precision` check that each
+/// is rejected.
+const NEWLY_REJECTED: &[(&str, &str)] = &[
+    (
+        "mut_argument_beside_a_shared_loan",
+        "`peek` gets a `&mut` to `n` while `s`, a `&` to it, is used again",
+    ),
+    (
+        "mut_argument_while_reserved",
+        "`peek(a)` takes `a` `&mut` while `add` holds its reservation of `a`",
+    ),
+    (
+        "mut_method_reading_the_walked_array",
+        "`first_mut` gets `&mut b`, touching `b.items`, while the loop reads them",
+    ),
+    (
+        "pr64_B2::ok2",
+        "`put(n, peek(n))`: `peek` takes `n` `&mut` while `put` holds its reservation",
+    ),
+];
+
+/// Asserts that the borrow check rejects `src` with `message` and
+/// `labels`, a program that is rejected on purpose since `&mut` arguments
+/// are exclusive over what the callee reads: `name` must be in
+/// [`NEWLY_REJECTED`].
+fn rejects_newly(name: &str, src: &str, message: &str, labels: &[&str]) {
+    assert!(
+        NEWLY_REJECTED.iter().any(|(listed, _)| *listed == name),
+        "`{name}` is not in `NEWLY_REJECTED`"
+    );
+    rejects(src, message, labels);
+}
+
 /// Asserts that the old whole-value mode reports an error at the site of
 /// each error of `errors`, the precise check's errors for `program`.
 fn assert_old_errors_too(program: &MirProgram, errors: &AnalysisErrors, what: &str) {
@@ -525,8 +563,19 @@ fn a_mut_argument_is_reserved_while_the_later_ones_are_read() {
         fn peek(&mut List l) -> u32 { return l.length; }\n\
         fn reset(&mut List l) -> u32 { l.length = 0; return 0; }\n";
     accepts(&format!(
-        "{add}{reads}fn f(&mut List a) {{ add(a, size(a)); add(a, peek(a)); }}"
+        "{add}{reads}fn f(&mut List a) {{ add(a, size(a)); }}"
     ));
+    // A `&mut` is exclusive even if the callee only reads.
+    rejects_newly(
+        "mut_argument_while_reserved",
+        &format!("{add}{reads}fn f(&mut List a) {{ add(a, peek(a)); }}"),
+        "cannot borrow `a` exclusively (`&mut`) while it is borrowed",
+        &[
+            "`a` is reserved here for `add`, which borrows it exclusively (`&mut`)",
+            "so it can't be borrowed exclusively here: `peek` reads `a.length`",
+            USED_AGAIN,
+        ],
+    );
     rejects(
         &format!("{add}{reads}fn f(&mut List a) {{ add(a, reset(a)); }}"),
         "cannot borrow `a` exclusively (`&mut`) while it is borrowed",
@@ -569,7 +618,7 @@ fn a_mut_argument_is_reserved_while_the_later_ones_are_read() {
         &[
             "`n` is passed exclusively (`&mut`) here",
             "`n` is also passed exclusively (`&mut`) here",
-            "so it can't be borrowed exclusively here",
+            "so it can't be borrowed exclusively here: `peek` reads `n.value`",
         ],
     );
     rejects(
@@ -578,7 +627,7 @@ fn a_mut_argument_is_reserved_while_the_later_ones_are_read() {
         &[
             "`n` is passed exclusively (`&mut`) here",
             "`n` is also passed here",
-            "so it can't be borrowed exclusively here",
+            "so it can't be borrowed exclusively here: `peek_one` reads `n.value`",
         ],
     );
     rejects(
@@ -586,7 +635,7 @@ fn a_mut_argument_is_reserved_while_the_later_ones_are_read() {
         "cannot borrow `m` exclusively (`&mut`) while it is already borrowed exclusively",
         &[
             "`m` is also passed exclusively (`&mut`) here",
-            "so it can't be borrowed exclusively here",
+            "so it can't be borrowed exclusively here: `peek` reads `m.value`",
         ],
     );
     // A later argument may not write the place while it is reserved.
@@ -1084,6 +1133,50 @@ fn a_method_conflicts_only_with_the_fields_it_writes() {
         &[
             "`b.items` is borrowed here, for the whole loop",
             "so `b` can't be borrowed exclusively here: `Bag.add` writes `b.items[_]`",
+        ],
+    );
+}
+
+#[test]
+fn a_mut_argument_is_exclusive_over_what_the_callee_reads() {
+    let peeks = "fn peek(&mut Node a) -> i32 { return a.value; }\n\
+        fn peek_other(&mut Node a) -> i32 { return a.other; }\n\
+        fn use_i(i32 v) {}\n";
+    rejects_newly(
+        "mut_argument_beside_a_shared_loan",
+        &format!(
+            "{peeks}{}",
+            main_with("let &Node s = @n; let i32 k = peek(@n); let Node t = s;")
+        ),
+        "cannot borrow `n` exclusively (`&mut`) while it is borrowed",
+        &[
+            "`n` is borrowed here",
+            "so it can't be borrowed exclusively here: `peek` reads `n.value`",
+            USED_AGAIN,
+        ],
+    );
+    // A part the callee never touches is not part of the `&mut`.
+    accepts(&format!(
+        "{peeks}{}",
+        main_with("let &i32 s = @n.value; let i32 k = peek_other(@n); use_i(s);")
+    ));
+    let methods = "impl Bag {\n\
+        fn count_mut(&mut self) -> u32 { return self.count; }\n\
+        fn first_mut(&mut self) -> i32 { return self.items[0].v; }\n\
+        }\n";
+    let walk = |call: &str| {
+        format!(
+            "{SUMMARIES}{methods}fn walk(&mut Bag b) {{ for Item it in b.items {{ {call}; }} }}"
+        )
+    };
+    accepts(&walk("let u32 c = b.count_mut()"));
+    rejects_newly(
+        "mut_method_reading_the_walked_array",
+        &walk("let i32 c = b.first_mut()"),
+        "cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed",
+        &[
+            "`b.items` is borrowed here, for the whole loop",
+            "so `b` can't be borrowed exclusively here: `Bag.first_mut` reads `b.items[_].v`",
         ],
     );
 }
@@ -2086,7 +2179,16 @@ fn probes_only_gain_in_precision() {
         let mut precise = program.clone();
         let mut old = program.clone();
         let old_result = analyze_program_with_mode(&mut old, &TARGET, BorrowMode::Whole);
-        match analyze_program_with_mode(&mut precise, &TARGET, BorrowMode::Places) {
+        let result = analyze_program_with_mode(&mut precise, &TARGET, BorrowMode::Places);
+        for (listed, _) in NEWLY_REJECTED {
+            if let Some(function) = listed.strip_prefix(&format!("{name}::")) {
+                let rejected = result.as_ref().err().is_some_and(|errors| {
+                    errors.to_string().contains(&format!("of `{function}` at"))
+                });
+                assert!(rejected, "`{listed}` should be rejected");
+            }
+        }
+        match result {
             Err(errors) => assert_old_errors_too(&program, &errors, name),
             Ok(()) if old_result.is_err() => {
                 assert!(
