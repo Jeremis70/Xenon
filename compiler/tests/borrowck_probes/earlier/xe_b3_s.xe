@@ -1,0 +1,10 @@
+struct N { i32 v; }
+fn both(&mut N a, &mut N b) { a.v += b.v; }
+fn read(&mut N a, &N b) { a.v += b.v; }
+fn put(&mut N a, i32 v) { a.v += v; }
+fn set(&mut N a) -> i32 { a.v = 1; return 1; }
+fn g1() { var N x = N(v = 1); both(@x, @x); }
+fn g2() { var N x = N(v = 1); read(@x, @x); }
+fn g3() { var N x = N(v = 1); put(@x, set(@x)); }
+fn g4(&mut N x) { both(x, x); }
+#[entry] fn main() -> u8 { return 0; }

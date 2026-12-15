@@ -1,0 +1,17 @@
+struct Node { i32 value; i32 other; }
+struct H { &mut Node r; }
+fn put(&mut Node a, i32 v) { a.value = v; }
+fn read(&Node a) -> i32 { return a.value; }
+fn set(&mut Node a) -> i32 { a.value = 5; return 1; }
+fn peek(&mut Node a) -> i32 { return a.other; }
+fn both(&mut Node a, &mut Node b) -> i32 { return a.value + b.value; }
+fn ok1(&mut Node n) { put(n, read(n)); }
+fn ok2(&mut Node n) { put(n, peek(n)); }
+fn ok3(H h) { put(h.r, read(h.r)); }
+fn bad1(&mut Node n) { put(n, set(n)); }
+fn bad2(&mut Node n) { let i32 k = both(n, n); }
+fn bad3(&mut Node n) { let i32 k = both(n, n) + read(n); }
+fn bad4(&mut Node n) { put(n, both(n, n)); }
+fn bad5(&mut Node n) { let &mut Node m = n; put(n, read(m)); }
+#[entry]
+fn main() -> u8 { return 0; }

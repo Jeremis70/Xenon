@@ -93,19 +93,48 @@ pub(super) enum Depth {
     Shallow,
 }
 
+/// A path inside the storage of a local, or of what a reference points
+/// to: fields and array elements, never a [`Elem::Deref`]. A path stops at
+/// a reference: what lies behind it belongs to the reference's own loans.
+pub(super) type Path = Vec<Elem>;
+
+/// Whether two steps taken from the same place reach provably different
+/// storage. Every overlap decision of the borrow check comes down to this
+/// function: it may say "disjoint" only when the two steps cannot share a
+/// byte, and anything it does not know overlaps.
+///
+/// - Two distinct fields of a tuple or struct are disjoint, and so are two
+///   distinct constant indices of an array.
+/// - A runtime index (`[_]`) overlaps every index, constant or not. A
+///   summary keeps `[_]`, so it overlaps a caller's constants.
+/// - A field and an index cannot both apply to one place; if they ever
+///   did, they overlap.
+///
+/// TODO(enums): when enums land, paths into different variants of one
+/// enum share storage and must overlap; only fields of one variant are
+/// disjoint.
+///
+/// TODO(packed): if structs get a `#[packed]` layout, any two fields of a
+/// packed struct may share bytes and must overlap. Structs carry no
+/// attributes yet, so every field is its own storage.
+pub(super) fn disjoint(a: Elem, b: Elem) -> bool {
+    match (a, b) {
+        (Elem::Field(a), Elem::Field(b)) | (Elem::Index(a), Elem::Index(b)) => a != b,
+        _ => false,
+    }
+}
+
+/// Whether two paths from the same place may reach the same storage: one
+/// is inside the other, as far as [`disjoint`] can tell.
+pub(super) fn paths_overlap(a: &[Elem], b: &[Elem]) -> bool {
+    !a.iter().zip(b).any(|(a, b)| disjoint(*a, *b))
+}
+
 /// Whether an access of `access` at `depth` touches memory that `loan`
 /// borrows.
 pub(super) fn overlaps(loan: &LoanPlace, access: &LoanPlace, depth: Depth) -> bool {
-    if loan.local != access.local {
+    if loan.local != access.local || !paths_overlap(&loan.elems, &access.elems) {
         return false;
-    }
-    for (loan_elem, access_elem) in loan.elems.iter().zip(&access.elems) {
-        match (loan_elem, access_elem) {
-            (Elem::Field(a), Elem::Field(b)) | (Elem::Index(a), Elem::Index(b)) if a != b => {
-                return false;
-            }
-            _ => {}
-        }
     }
     if access.elems.len() >= loan.elems.len() {
         // The access is inside the borrowed place.
@@ -115,6 +144,28 @@ pub(super) fn overlaps(loan: &LoanPlace, access: &LoanPlace, depth: Depth) -> bo
     match depth {
         Depth::Deep => true,
         Depth::Shallow => !loan.elems[access.elems.len()..].contains(&Elem::Deref),
+    }
+}
+
+/// The type at `path` inside a value of type `ty`, if it is well formed.
+pub(super) fn path_ty(ty: &Type, path: &[Elem], structs: &StructTable) -> Option<Type> {
+    let mut ty = ty.clone();
+    for elem in path {
+        ty = match (elem, &ty) {
+            (Elem::Field(index), _) => structs.field_ty(&ty, *index)?.clone(),
+            (Elem::AnyIndex | Elem::Index(_), Type::Array(inner, _)) => (**inner).clone(),
+            _ => return None,
+        };
+    }
+    Some(ty)
+}
+
+/// The number of fields of a struct or tuple type, which a path into it
+/// may be split into; `None` for any other type.
+pub(super) fn field_count(ty: &Type, structs: &StructTable) -> Option<u32> {
+    match ty {
+        Type::Tuple(_) | Type::Struct(_) => u32::try_from(structs.field_tys(ty)?.len()).ok(),
+        _ => None,
     }
 }
 

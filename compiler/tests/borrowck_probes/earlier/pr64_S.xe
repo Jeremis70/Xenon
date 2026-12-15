@@ -1,0 +1,9 @@
+struct S { &i32 r; i32 v; }
+fn set(&mut S d, &i32 r) { d.r = r; }
+fn set_ref(&mut &i32 dst, &i32 src) { dst = src; }
+fn link(&mut S s) { set(s, @s.v); }
+fn link2(&mut S s) { set_ref(@s.r, @s.v); }
+fn get(&S d, &i32 r) -> i32 { return d.v + r; }
+fn ok(&mut S s) -> i32 { return get(s, @s.v); }
+#[entry]
+fn main() -> u8 { return 0; }

@@ -1,0 +1,19 @@
+struct Bag { i32 items; u32 count; }
+fn pick(&Bag b) -> &u32 { return @b.count; }
+fn go(&mut Bag b) -> u32
+{
+    let &mut i32 items = @b.items;
+    let &u32 n = pick(b);
+    items = 2;
+    return n;
+}
+#[entry]
+fn main() -> u8
+{
+    var Bag b = Bag(items = 1, count = 2);
+    let &mut i32 items = @b.items;
+    let &u32 n = pick(@b);
+    items = 2;
+    let u32 k = n;
+    return 0;
+}

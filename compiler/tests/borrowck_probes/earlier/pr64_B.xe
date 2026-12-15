@@ -1,0 +1,11 @@
+struct Node { i32 value; }
+fn put(&mut Node a, i32 v) { a.value = v; }
+fn read(&Node a) -> i32 { return a.value; }
+fn go(&mut Node n) { put(n, read(n)); }
+#[entry]
+fn main() -> u8
+{
+    var Node x = Node(value = 1);
+    go(@x);
+    return 0;
+}

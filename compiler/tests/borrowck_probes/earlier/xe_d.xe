@@ -1,0 +1,40 @@
+fn f() -> &i32
+{
+    let i32 x = 1;
+    return @x;
+}
+
+fn g(bool c) -> i32
+{
+    let i32 x = 1;
+    var &i32 r = @x;
+    if c
+    {
+        let i32 inner = 3;
+        r = @inner;
+    }
+    return r;
+}
+
+struct C { &i32 cur; }
+
+fn h(&mut C c, i32 p)
+{
+    c.cur = @p;
+}
+
+fn k(i32 p) -> &i32
+{
+    return @p;
+}
+
+#[entry]
+fn main() -> u8
+{
+    var [4]u8 a = [1, 2, 3, 4];
+    for v in a
+    {
+        a[0] = v;
+    }
+    return 0;
+}

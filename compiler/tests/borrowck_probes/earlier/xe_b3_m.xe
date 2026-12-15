@@ -1,0 +1,7 @@
+struct List { [4]u32 items; u32 length; }
+impl List { fn push(&mut self, u32 v) { self.length = v; } }
+struct Bag { List items; u32 count; }
+fn read_all(&Bag b) -> u32 { return b.count + b.items.length; }
+fn f1(&mut Bag b) -> u32 { var &mut List items = @b.items; let u32 n = read_all(@b); return n; }
+
+#[entry] fn main() -> u8 { return 0; }

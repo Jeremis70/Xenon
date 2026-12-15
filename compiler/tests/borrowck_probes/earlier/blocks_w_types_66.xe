@@ -1,0 +1,4 @@
+#[entry]
+fn main() {
+let *u32 device_register = @0xFFFFFFFF;
+}

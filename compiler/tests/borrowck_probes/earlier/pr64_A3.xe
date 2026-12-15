@@ -1,0 +1,10 @@
+struct Node { i32 value; }
+fn both(&mut Node a, &mut Node b) -> i32 { return a.value + b.value; }
+fn pass(&mut Node m) -> i32 { return both(m, m); }
+#[entry]
+fn main() -> u8
+{
+    var Node n = Node(value = 1);
+    let i32 s = pass(@n);
+    return 0;
+}

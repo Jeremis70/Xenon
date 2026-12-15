@@ -26,11 +26,11 @@ This page tracks long-term goals currently listed in project notes.
 
 ## Borrow check, later
 
-- **Per-field loans for views.** The loans a local's value carries are
-  tracked for the local as a whole: a view with `a = @x` and `b = @y` keeps
-  both `x` and `y` borrowed while any part of it is used. Tracking them per
-  field (and per field of the memory a reference points into) would accept
-  more correct programs.
+- **Views behind a reference.** A reference to a whole view, `@p`, keeps
+  the loans of every field of `p` live while it is used, even if only
+  `p.a` is used through it: liveness follows the reference, not the parts
+  used through it. Likewise a runtime-indexed element `a[i].r = @y` ends
+  no loan, and a whole array element is not split into its elements.
 - **Disjoint constant slices.** Once slices exist, two slices of one array
   whose bounds are constants and do not overlap (`a[0 until 4]` and
   `a[4 until 8]`) should be disjoint places, as `a[0]` and `a[1]` are.
@@ -51,10 +51,6 @@ This page tracks long-term goals currently listed in project notes.
   `&`, and a `&mut` cannot be copied out through a `&`, so such a loop
   with a variable is refused. The loop could borrow the array `&mut` when
   its elements hold a `&mut`.
-- **Replacing what a field refers to.** Writing a reference into a field
-  of a view adds its loan to those of the view, and keeps the loan of the
-  reference it replaces: after `v.r = @y`, `x` stays borrowed while `v` is
-  used. This goes with per-field loans.
 - **Spans for closing braces.** The AST keeps no span for a block's braces,
   so an error about the end of a block cannot point at its `}`: the borrow
   check labels the block's statements instead. Blocks should record where

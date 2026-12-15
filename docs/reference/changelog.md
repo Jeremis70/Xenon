@@ -84,7 +84,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   through a `&`, so an array of `&mut` cannot be walked by a `for` loop
   with a variable. Distinct fields are separate places, and so are the
   elements of an array at distinct indices known at compile time
-  (`@a[0]` and `@a[1]`); other elements of an array count as one.
+  (`@a[0]` and `@a[1]`); other elements of an array count as one. The
+  parts of a view (a struct, tuple or array holding references) carry
+  their own loans: using `p.a` keeps only the loans of `p.a` live, and
+  assigning a reference field ends the loan of the reference it replaces
+  (`v.r = @y` stops borrowing `x`).
   A call is understood from what the callee's body does, recursion
   included: a returned reference keeps borrowed only the arguments it may
   point into, and a method conflicts only with loans of the fields of

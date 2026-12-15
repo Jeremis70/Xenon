@@ -15,6 +15,32 @@ fn check_succeeds_on_tests_main_xe() {
         .success();
 }
 
+/// `-Z borrowck=whole` switches the borrow check back to whole-value
+/// loans: a program only per-field loans accept is rejected again.
+#[test]
+fn borrowck_whole_mode_flag() {
+    let mut probe = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    probe.push("tests/borrowck_probes/field_view_replace.xe");
+    let probe = probe.to_str().expect("utf8 path");
+    let check = |flags: &[&str]| {
+        let mut command = Command::cargo_bin("xenonc").expect("cargo_bin xenonc");
+        command.arg("check").args(flags).arg(probe);
+        command.assert()
+    };
+    check(&[]).success();
+    check(&["-Z", "borrowck=places"]).success();
+    check(&["-Z", "borrowck=whole"])
+        .failure()
+        .stderr(predicates::str::contains(
+            "cannot write `x` while it is borrowed",
+        ));
+    check(&["-Z", "borrowck=everything"])
+        .failure()
+        .stderr(predicates::str::contains(
+            "unknown borrow check mode `everything`: expected `places` or `whole`",
+        ));
+}
+
 #[cfg(feature = "llvm-backend")]
 #[test]
 fn backend_runs_arrays_with_copy_equality_and_nested_places() {

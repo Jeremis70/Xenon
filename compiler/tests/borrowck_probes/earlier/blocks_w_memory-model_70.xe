@@ -1,0 +1,5 @@
+#[entry]
+fn main() {
+let usize address = 0xFFFFFFFF;
+let *u32 p = address as *u32;
+}

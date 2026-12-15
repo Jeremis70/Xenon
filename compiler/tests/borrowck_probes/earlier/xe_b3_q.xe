@@ -1,0 +1,7 @@
+
+struct List { [4]u32 items; u32 length; }
+fn add(&mut List l, u32 v) { l.length += v; }
+fn len(&List l) -> u32 { return l.length; }
+fn f() { var List list = List(items = [1, 2, 3, 4], length = 0); add(@list, len(@list)); }
+
+#[entry] fn main() -> u8 { return 0; }

@@ -5,7 +5,9 @@
 //! Each case comes as a pair: a program the check accepts, and a close
 //! one it rejects, with the full message and the labels of the error.
 
-use xenonc::middle::mir::analysis::{AnalysisError, analyze_program};
+use xenonc::middle::mir::analysis::{
+    AnalysisError, AnalysisErrors, BorrowMode, analyze_program, analyze_program_with_mode,
+};
 use xenonc::middle::mir::{MirProgram, build_mir};
 use xenonc::middle::target::TargetSpec;
 use xenonc::middle::typecheck::check_program;
@@ -48,19 +50,144 @@ fn built(src: &str) -> MirProgram {
     build_mir(&thir).expect("MIR construction should succeed")
 }
 
-/// Asserts that the borrow check accepts `src`.
+/// The programs the precise check accepts and the old whole-value mode
+/// rejects, each with why accepting it is sound. A test case names its
+/// entry with [`accepts_newly`]; a probe of `tests/borrowck_probes` is
+/// named by its file name. Any other difference between the two modes
+/// fails a test.
+const NEWLY_ACCEPTED: &[(&str, &str)] = &[
+    // Per-field loans: a loan carried by a part of a view that is not
+    // read again is not live, and assigning a part drops what it carried.
+    (
+        "pair_other_field_unused",
+        "`p.b` carries the loan on `y` and is never read again; `p.a` carries only `x`'s",
+    ),
+    (
+        "reference_field_replaced",
+        "after `v.r = @y` no part of `v` holds `@x`; copies taken before carry it on their own",
+    ),
+    (
+        "reference_field_replaced_on_both_branches",
+        "every path to `x = 1` assigns `v.r`, so the union at the join has no loan on `x`",
+    ),
+    (
+        "nested_reference_field_replaced",
+        "`o.a.r` is replaced and `o.b.r` points to `y`: no part of `o` holds `@x`",
+    ),
+    (
+        "tuple_reference_field_replaced",
+        "`t.0` is replaced and `t.1` points to `y`: no part of `t` holds `@x`",
+    ),
+    (
+        "constant_element_reference_field_replaced",
+        "`arr[0].r` is a constant element, replaced exactly; `arr[1].r` points to `y`",
+    ),
+    (
+        "one_field_of_a_view_read",
+        "only `s.a` is read after `y = 5`, and it holds `@x` alone",
+    ),
+    (
+        "field_loaded_through_a_reference",
+        "`q` copies `s.a` through `rs`, so it carries only `@x`; `rs` is not used again",
+    ),
+    // Probes of `tests/borrowck_probes`.
+    ("field_pair_other_unused", "as `pair_other_field_unused`"),
+    ("field_view_replace", "as `reference_field_replaced`"),
+    (
+        "field_copy_out_unused",
+        "`q`, the reborrow of `v.r`, is last used before `v.r` is replaced",
+    ),
+    (
+        "field_kill_both_branches",
+        "as `reference_field_replaced_on_both_branches`",
+    ),
+    (
+        "field_kill_then_continue_always",
+        "`v.r = @z` after the loop replaces whatever the loop left",
+    ),
+    (
+        "field_nested_replace",
+        "as `nested_reference_field_replaced`",
+    ),
+    ("field_tuple_replace", "as `tuple_reference_field_replaced`"),
+    (
+        "field_array_const_replace",
+        "as `constant_element_reference_field_replaced`",
+    ),
+    ("field_shared_read_one", "as `one_field_of_a_view_read`"),
+    (
+        "load_through_ref_field",
+        "as `field_loaded_through_a_reference`",
+    ),
+];
+
+/// Asserts that the old whole-value mode reports an error at the site of
+/// each error of `errors`, the precise check's errors for `program`.
+fn assert_old_errors_too(program: &MirProgram, errors: &AnalysisErrors, what: &str) {
+    let mut old = program.clone();
+    let Err(old) = analyze_program_with_mode(&mut old, &TARGET, BorrowMode::Whole) else {
+        panic!("rejected by the precise check, accepted by the old one\n{what}");
+    };
+    let sites: Vec<_> = old
+        .0
+        .iter()
+        .map(|error| (&error.function, error.span))
+        .collect();
+    for error in &errors.0 {
+        assert!(
+            sites.contains(&(&error.function, error.span)),
+            "the precise check reports `{}`, which the old one does not\n{what}",
+            error.kind
+        );
+    }
+}
+
+/// Whether the borrow check in `mode` accepts `src`.
+fn accepted_in(src: &str, mode: BorrowMode) -> bool {
+    let mut program = built(src);
+    analyze_program_with_mode(&mut program, &TARGET, mode).is_ok()
+}
+
+/// Asserts that the borrow check accepts `src`, and that the old
+/// whole-value mode does too: a program only the precise check accepts
+/// goes through [`accepts_newly`].
 fn accepts(src: &str) {
     let mut program = built(src);
     if let Err(errors) = analyze_program(&mut program, &TARGET) {
         panic!("expected no error in\n{src}\nfound {errors}");
     }
+    assert!(
+        accepted_in(src, BorrowMode::Whole),
+        "accepted only by the precise check: use `accepts_newly` with an entry \
+         of `NEWLY_ACCEPTED`\n{src}"
+    );
 }
 
-/// The first error the analysis reports for `src`.
+/// Asserts that the borrow check accepts `src` and that the old
+/// whole-value mode rejects it: `name` must be in [`NEWLY_ACCEPTED`], with
+/// why accepting it is sound.
+fn accepts_newly(name: &str, src: &str) {
+    assert!(
+        NEWLY_ACCEPTED.iter().any(|(listed, _)| *listed == name),
+        "`{name}` is not in `NEWLY_ACCEPTED`"
+    );
+    let mut program = built(src);
+    if let Err(errors) = analyze_program(&mut program, &TARGET) {
+        panic!("expected no error in `{name}`\n{src}\nfound {errors}");
+    }
+    assert!(
+        !accepted_in(src, BorrowMode::Whole),
+        "`{name}` is accepted by the old mode too: use `accepts`\n{src}"
+    );
+}
+
+/// The first error the analysis reports for `src`. The old whole-value
+/// mode must reject it too: the precise check only accepts more.
 fn first_error(src: &str) -> AnalysisError {
     let mut program = built(src);
     let errors =
         analyze_program(&mut program, &TARGET).expect_err(&format!("expected an error in\n{src}"));
+    assert_old_errors_too(&built(src), &errors, src);
     errors.0.into_iter().next().expect("at least one error")
 }
 
@@ -1426,5 +1553,259 @@ fn references_to_function_storage_may_not_be_stored_through_parameters() {
             "{src}: {:?}",
             error.labels
         );
+    }
+}
+
+// ── Per-field loans of views ──────────────────────────────────────────────────
+
+/// Views for the per-field cases, and functions that use them whole.
+const VIEWS: &str = "struct Pair { &mut i32 a; &mut i32 b; }\n\
+    struct MV { &mut i32 r; }\n\
+    struct Two { &i32 a; &i32 b; }\n\
+    struct Outer2 { V a; V b; }\n\
+    fn use_v(V v) {}\n\
+    fn use_p(Pair p) {}\n\
+    fn use_m(&mut i32 r) {}\n\
+    fn use_o(Outer2 o) {}\n\
+    fn use_t((&i32, &i32) t) {}\n\
+    fn use_arr([2]V a) {}\n";
+
+/// `body` as the body of `main`, with [`VIEWS`].
+fn views(body: &str) -> String {
+    format!("{VIEWS}{}", main_with(body))
+}
+
+const WRITTEN_HERE: &str = "so it can't be written here";
+
+/// Asserts that `body` fails writing `place`, borrowed shared or not.
+fn rejects_write(body: &str, place: &str, exclusive: bool) {
+    let how = if exclusive {
+        " exclusively (`&mut`)"
+    } else {
+        ""
+    };
+    rejects(
+        &views(body),
+        &format!("cannot write `{place}` while it is borrowed{how}"),
+        &[
+            &format!("`{place}` is borrowed{how} here"),
+            WRITTEN_HERE,
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_field_keeps_only_its_own_loans() {
+    accepts_newly(
+        "pair_other_field_unused",
+        &views("var Pair p = Pair(a = @x, b = @y); p.a = 1; y = 5; p.a = 2;"),
+    );
+    // `p.b` is used after `y` is written.
+    rejects_write(
+        "var Pair p = Pair(a = @x, b = @y); p.a = 1; y = 5; p.b = 2;",
+        "y",
+        true,
+    );
+    // Copying or passing all of `p` uses every field.
+    rejects_write(
+        "var Pair p = Pair(a = @x, b = @y); p.a = 1; y = 5; let Pair q = p; q.a = 2;",
+        "y",
+        true,
+    );
+    rejects_write(
+        "var Pair p = Pair(a = @x, b = @y); x = 5; use_p(p);",
+        "x",
+        true,
+    );
+}
+
+#[test]
+fn reading_one_field_keeps_only_its_loans() {
+    accepts_newly(
+        "one_field_of_a_view_read",
+        &views("var Two s = Two(a = @x, b = @y); let i32 m = s.a; y = 5; let i32 k = s.a;"),
+    );
+    rejects_write(
+        "var Two s = Two(a = @x, b = @y); let i32 m = s.a; y = 5; let i32 k = s.b;",
+        "y",
+        false,
+    );
+}
+
+#[test]
+fn assigning_a_reference_field_ends_the_loan_of_its_old_value() {
+    accepts_newly(
+        "reference_field_replaced",
+        &views("var V v = V(r = @x); v.r = @y; x = 3; use_v(v);"),
+    );
+    // Still pointing to `x`.
+    rejects_write("var V v = V(r = @x); x = 3; use_v(v);", "x", false);
+}
+
+#[test]
+fn a_copy_taken_before_a_field_is_replaced_keeps_its_loans() {
+    // The reborrow of `v.r` is dropped with it, but `q` still carries the
+    // loan on `x` it was made from.
+    rejects_write(
+        "var MV v = MV(r = @x); var &mut i32 q = v.r; var i32 z = 0; v.r = @z; x = 1; use_m(q);",
+        "x",
+        true,
+    );
+    rejects_write(
+        "var V v = V(r = @x); let V w = v; v.r = @y; x = 1; use_v(w);",
+        "x",
+        false,
+    );
+}
+
+#[test]
+fn a_loan_ends_only_when_every_path_ends_it() {
+    accepts_newly(
+        "reference_field_replaced_on_both_branches",
+        &views(
+            "var i32 z = 3; var V v = V(r = @x); if c { v.r = @y; } else { v.r = @z; } x = 1; use_v(v);",
+        ),
+    );
+    rejects_write(
+        "var V v = V(r = @x); if c { v.r = @y; } x = 1; use_v(v);",
+        "x",
+        false,
+    );
+    // The loop may not run.
+    rejects_write(
+        "var V v = V(r = @x); var u32 k = 0; while k < 3 { v.r = @y; k += 1; } x = 1; use_v(v);",
+        "x",
+        false,
+    );
+    // The `break` path does not replace it.
+    rejects_write(
+        "var V v = V(r = @x); var u32 k = 0; \
+         while k < 3 { k += 1; if c { v.r = @y; continue; } break; } x = 1; use_v(v);",
+        "x",
+        false,
+    );
+}
+
+#[test]
+fn nested_tuple_and_array_fields_are_replaced_alone() {
+    accepts_newly(
+        "nested_reference_field_replaced",
+        &views(
+            "var i32 z = 3; var Outer2 o = Outer2(a = V(r = @x), b = V(r = @y)); o.a.r = @z; x = 1; use_o(o);",
+        ),
+    );
+    rejects_write(
+        "var i32 z = 3; var Outer2 o = Outer2(a = V(r = @x), b = V(r = @y)); o.a.r = @z; y = 1; use_o(o);",
+        "y",
+        false,
+    );
+    accepts_newly(
+        "tuple_reference_field_replaced",
+        &views("var i32 z = 3; var (&i32, &i32) t = (@x, @y); t.0 = @z; x = 1; use_t(t);"),
+    );
+    rejects_write(
+        "var i32 z = 3; var (&i32, &i32) t = (@x, @y); t.0 = @z; y = 1; use_t(t);",
+        "y",
+        false,
+    );
+    accepts_newly(
+        "constant_element_reference_field_replaced",
+        &views(
+            "var i32 z = 3; var [2]V arr = [V(r = @x), V(r = @y)]; arr[0].r = @z; x = 1; use_arr(arr);",
+        ),
+    );
+    rejects_write(
+        "var i32 z = 3; var [2]V arr = [V(r = @x), V(r = @y)]; arr[0].r = @z; y = 1; use_arr(arr);",
+        "y",
+        false,
+    );
+    // A runtime index may be either element: nothing is replaced.
+    rejects_write(
+        "var i32 z = 3; var [2]V arr = [V(r = @x), V(r = @y)]; arr[i].r = @z; x = 1; use_arr(arr);",
+        "x",
+        false,
+    );
+}
+
+#[test]
+fn a_field_loaded_through_a_reference_carries_only_its_loans() {
+    accepts_newly(
+        "field_loaded_through_a_reference",
+        &views(
+            "var Two s = Two(a = @x, b = @y); let &Two rs = @s; let &i32 q = rs.a; y = 5; let i32 k = q;",
+        ),
+    );
+    rejects_write(
+        "var Two s = Two(a = @x, b = @y); let &Two rs = @s; let &i32 q = rs.b; y = 5; let i32 k = q;",
+        "y",
+        false,
+    );
+}
+
+// ── Monotonicity ──────────────────────────────────────────────────────────────
+
+/// Every probe of `tests/borrowck_probes`, in both modes: the precise
+/// check reports no error the old one does not, and accepts what the old
+/// one rejects only for the probes in [`NEWLY_ACCEPTED`].
+#[test]
+fn probes_only_gain_in_precision() {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/borrowck_probes");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(&dir).expect("probe directory") {
+        let path = entry.expect("probe entry").path();
+        if path.is_dir() {
+            for inner in std::fs::read_dir(&path).expect("probe directory") {
+                files.push(inner.expect("probe entry").path());
+            }
+        } else {
+            files.push(path);
+        }
+    }
+    files.sort();
+    let mut newly = Vec::new();
+    for path in files
+        .iter()
+        .filter(|path| path.extension().is_some_and(|e| e == "xe"))
+    {
+        let name = path
+            .file_stem()
+            .and_then(|n| n.to_str())
+            .expect("probe name");
+        let src = std::fs::read_to_string(path).expect("probe source");
+        let tokens = lex(&src).expect("lexing should succeed");
+        let ast = Parser::new(&tokens)
+            .parse_program()
+            .expect("parsing should succeed");
+        let Ok(thir) = check_program(&ast, &TARGET) else {
+            panic!("probe `{name}` should type-check");
+        };
+        let program = build_mir(&thir).expect("MIR construction should succeed");
+        let mut precise = program.clone();
+        let mut old = program.clone();
+        let old_result = analyze_program_with_mode(&mut old, &TARGET, BorrowMode::Whole);
+        match analyze_program_with_mode(&mut precise, &TARGET, BorrowMode::Places) {
+            Err(errors) => assert_old_errors_too(&program, &errors, name),
+            Ok(()) if old_result.is_err() => {
+                assert!(
+                    NEWLY_ACCEPTED.iter().any(|(listed, _)| *listed == name),
+                    "probe `{name}` is newly accepted but not in `NEWLY_ACCEPTED`"
+                );
+                newly.push(name.to_owned());
+            }
+            Ok(()) => {}
+        }
+    }
+    // Every listed probe is still one.
+    for (name, _) in NEWLY_ACCEPTED {
+        if files
+            .iter()
+            .any(|path| path.file_stem().and_then(|n| n.to_str()) == Some(name))
+        {
+            assert!(
+                newly.iter().any(|found| found == name),
+                "probe `{name}` is listed in `NEWLY_ACCEPTED` but not newly accepted"
+            );
+        }
     }
 }

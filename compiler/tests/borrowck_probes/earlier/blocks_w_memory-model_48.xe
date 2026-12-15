@@ -1,0 +1,7 @@
+#[entry]
+fn main() {
+var u32 x = 0;
+let *mut u32 p = @x;
+*p = 5;
+let *u32 device_register = @0xFFFFFFFF;
+}

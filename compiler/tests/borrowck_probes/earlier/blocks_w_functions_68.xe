@@ -1,0 +1,8 @@
+fn divmod(i32 n, i32 d) -> i32 q, i32 r {
+    q = n / d;
+    r = n % d;
+    return;            // returns (q, r)
+}
+
+#[entry]
+fn __doc_main() {}

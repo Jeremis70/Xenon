@@ -1,0 +1,35 @@
+struct List
+{
+    [4]i32 items;
+    u32 length;
+}
+
+impl List
+{
+    fn push(&mut self, u32 v)
+    {
+        self.length = v;
+    }
+}
+
+fn first(&mut List l) -> &i32
+{
+    if l.length > 0 { return @l.items[0]; }
+    l.length = 3;
+    return @l.items[1];
+}
+
+#[entry]
+fn main() -> u8
+{
+    var List list = List(items = [1,2,3,4], length = 0);
+    list.push(list.length);
+    let &i32 r = first(@list);
+    for v in list.items { list.length = 1; }
+    if list.length > 7
+    {
+        var i32 inner = 3;
+        let &i32 q = @inner;
+    }
+    return 0;
+}
