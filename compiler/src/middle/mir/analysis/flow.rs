@@ -28,7 +28,7 @@ use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
 use crate::middle::target::TargetSpec;
 use crate::source::Span;
 
-use super::borrowck::{self, BorrowConflict, RefOrigin};
+use super::borrowck::{self, BorrowConflict, BorrowMode, RefOrigin};
 use super::edge_definition;
 
 /// A source-level flow error or an invalid-MIR precondition.
@@ -216,14 +216,28 @@ pub fn analyze_program(
     program: &mut MirProgram,
     target: &TargetSpec,
 ) -> Result<(), AnalysisErrors> {
+    analyze_program_with_mode(program, target, BorrowMode::default())
+}
+
+/// [`analyze_program`] with the borrow check in `mode`. Internal: the
+/// old whole-value mode is kept to compare with, and behind
+/// `-Z borrowck=whole`.
+#[doc(hidden)]
+pub fn analyze_program_with_mode(
+    program: &mut MirProgram,
+    target: &TargetSpec,
+    mode: BorrowMode,
+) -> Result<(), AnalysisErrors> {
     verify_program(program, target).map_err(|errors| invalid_mir(program, errors))?;
 
     let mut errors = Vec::new();
-    let summaries = borrowck::summaries(program);
+    let summaries = borrowck::summaries(program, mode);
     for body in program.bodies() {
         if body.phase() == MirPhase::Built {
             errors.extend(check_body(program, body));
-            errors.extend(borrowck::check_body(program, body, &summaries, target));
+            errors.extend(borrowck::check_body(
+                program, body, &summaries, target, mode,
+            ));
         } else {
             let kind = AnalysisErrorKind::InvalidPhase(body.phase());
             errors.push(AnalysisError::new(

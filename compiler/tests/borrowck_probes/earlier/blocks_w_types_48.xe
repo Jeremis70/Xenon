@@ -1,0 +1,7 @@
+#[entry]
+fn main() {
+var u32 x = 0;
+let *u32 p = @x;
+let *mut u32 w = @x;  // needs `x` to be `var`
+let **u32 p_2 = @p;
+}

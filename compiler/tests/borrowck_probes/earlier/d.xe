@@ -1,0 +1,3 @@
+fn g() -> i32 { return 1; }
+fn f(bool c) -> i32 { let i32 x; let i32 a, b; if c { x = g(); } else { x = 2; } a, b = x, 3; return x + a + b; }
+#[entry] fn main() -> u8 { return 0; }

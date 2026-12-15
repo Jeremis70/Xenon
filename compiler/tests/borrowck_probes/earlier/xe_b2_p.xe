@@ -1,0 +1,32 @@
+struct C { &i32 cur; }
+struct Item { i32 v; }
+struct Bag { [2]Item items; u32 count; }
+struct Box2 { &mut i32 r; i32 n; }
+fn pick(&i32 a, &i32 b) -> &i32 { return a; }
+fn keep(&mut C c, &i32 a, &i32 b) { c.cur = a; }
+fn pick_n(&i32 a, &i32 b, u32 n) -> &i32 { if n == 0 { return a; } return pick_n(a, b, n - 1); }
+fn ping(&i32 a, &i32 b, u32 n) -> &i32 { if n == 0 { return a; } return pong(a, b, n - 1); }
+fn pong(&i32 a, &i32 b, u32 n) -> &i32 { return ping(a, b, n); }
+fn swap_ping(&i32 a, &i32 b, u32 n) -> &i32 { if n == 0 { return a; } return swap_pong(a, b, n - 1); }
+fn swap_pong(&i32 a, &i32 b, u32 n) -> &i32 { return swap_ping(b, a, n); }
+fn keep_n(&mut C c, &i32 a, &i32 b, u32 n) { if n == 0 { c.cur = a; return; } keep_n(c, a, b, n - 1); }
+fn keep_swap(&mut C c, &i32 a, &i32 b, u32 n) { if n == 0 { c.cur = a; return; } keep_swap(c, b, a, n - 1); }
+fn set_count(&mut Bag b) { b.count = 1; }
+impl Bag
+{
+    fn bump_count(&mut self) { self.count += 1; }
+    fn add(&mut self) { self.items[0] = Item(v = 1); }
+    fn first(&mut self) -> i32 { return self.items[0].v; }
+    fn read_count(&mut self) -> u32 { return self.count; }
+    fn bump_n(&mut self, u32 n) { if n > 0 { self.bump_n(n - 1); } self.count += 1; }
+    fn even(&mut self, u32 n) { if n > 0 { self.odd(n - 1); } }
+    fn odd(&mut self, u32 n) { if n > 0 { self.even(n - 1); } else { self.items[0] = Item(v = 0); } }
+    fn even_count(&mut self, u32 n) { if n > 0 { self.odd_count(n - 1); } }
+    fn odd_count(&mut self, u32 n) { if n > 0 { self.even_count(n - 1); } else { self.count = 0; } }
+    fn through(&mut self) { var &mut Bag other = self; other.count = 2; }
+}
+impl Box2 { fn poke(&mut self) { self.r = 5; } fn bump(&mut self) { self.n += 1; } }
+
+fn walk(&mut Bag b) { for Item it in b.items { b.through(); } }
+#[entry] fn main() -> u8 { return 0; }
+

@@ -260,17 +260,53 @@ fn program(lines: &[&Line]) -> Program {
     Program { source, doc_lines }
 }
 
+/// The examples the borrow check accepts and its old whole-value mode
+/// (`-Z borrowck=whole`) rejects: a line unique to each, and why accepting
+/// it is sound. Any other example the two modes disagree on fails.
+const NEWLY_ACCEPTED: &[(&str, &str)] = &[
+    (
+        "y = 5;   // fine: `p.b`, which borrows `y`, is not used again",
+        "`p.b` carries the loan on `y` and is never read again",
+    ),
+    (
+        "v.r = @y;   // `v` no longer borrows `x`",
+        "after `v.r = @y`, no part of `v` holds `@x`",
+    ),
+];
+
 /// Runs `xenonc check` on `program`: `Ok` if it compiles, otherwise its
-/// first error.
+/// first error. Also runs it with the old whole-value borrow check, which
+/// must reject whatever the precise one rejects, and accept the same
+/// programs but those of [`NEWLY_ACCEPTED`].
 fn check(program: &Program, dir: &Path, name: &str) -> Result<(), Failure> {
     let path = dir.join(name);
     fs::write(&path, &program.source).expect("temporary source is writable");
-    let output = Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
-        .args(["check", "--error-format", "json", "--color", "never"])
-        .arg(&path)
-        .output()
-        .expect("xenonc runs");
+    let run = |extra: &[&str]| {
+        Command::cargo_bin("xenonc")
+            .expect("cargo_bin xenonc")
+            .args(["check", "--error-format", "json", "--color", "never"])
+            .args(extra)
+            .arg(&path)
+            .output()
+            .expect("xenonc runs")
+    };
+    let output = run(&[]);
+    let old = run(&["-Z", "borrowck=whole"]);
+    let newly = NEWLY_ACCEPTED
+        .iter()
+        .any(|(line, _)| program.source.contains(line));
+    match (output.status.success(), old.status.success()) {
+        (false, true) => panic!(
+            "rejected by the borrow check, accepted by its old mode:\n{}",
+            program.source
+        ),
+        (true, false) if !newly => panic!(
+            "accepted by the borrow check, rejected by its old mode, and not in \
+             `NEWLY_ACCEPTED`:\n{}",
+            program.source
+        ),
+        _ => {}
+    }
     if output.status.success() {
         return Ok(());
     }

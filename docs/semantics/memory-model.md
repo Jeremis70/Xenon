@@ -400,6 +400,63 @@ The borrow ends at its last use like any other: after an unconditional
 `break`, no element is read again, and a loop without a variable
 (`for _ in a`) reads none, so their bodies may write the array.
 
+### Views
+
+A struct, tuple or array holding references is a *view*. Each part of a
+view carries its own loans: using `p.a` keeps only the loans of `p.a`
+live, while copying, passing or returning all of `p` keeps all of them.
+
+```xe
+struct Pair { &mut i32 a; &mut i32 b; }
+
+var i32 x = 1;
+var i32 y = 2;
+var Pair p = Pair(a = @x, b = @y);
+p.a = 3;
+y = 5;   // fine: `p.b`, which borrows `y`, is not used again
+x = 6;   // error: cannot write `x` while it is borrowed exclusively (`&mut`)
+p.a = 4;
+```
+
+Assigning a reference field ends the loan of the reference it replaces:
+no part of the view holds it any more. A copy of the view, or of the
+field, taken before keeps it:
+
+```xe
+struct View { &i32 r; }
+
+fn show(View v) {}
+
+var i32 x = 1;
+var i32 y = 2;
+var View v = View(r = @x);
+v.r = @y;   // `v` no longer borrows `x`
+x = 3;      // fine
+show(v);
+```
+
+```xe fails
+struct View { &i32 r; }
+
+fn show(View v) {}
+
+var i32 x = 1;
+var i32 y = 2;
+var View v = View(r = @x);
+let View before = v;
+v.r = @y;
+x = 3;   // error: cannot write `x` while it is borrowed
+show(before);
+```
+
+This holds for nested fields, tuple elements and array elements at
+constant indices. An element at a runtime index may be any of them, so
+assigning it ends nothing. A loan ends only if every path to a point ends
+it: a field assigned in one branch of an `if`, or in a loop that may not
+run, still holds its old loan after it. A part of a view stops at a
+reference: what a reference field points to is covered by that field's
+loans, whatever part of it is used.
+
 ### Calls
 
 The check looks at one function at a time. At a call, it knows what the

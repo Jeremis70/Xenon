@@ -13,10 +13,11 @@
 //! `&`, then uses parts of both. Peak memory is the process's (`VmHWM`, so
 //! Linux only). Measured on x86-64, analysis only:
 //!
-//! | version                          | views_300       | views_600        |
-//! |----------------------------------|-----------------|------------------|
-//! | 2b: every state of every point   | 1.55 s, 732 MB  | 5.8 s, 2.9 GB    |
-//! | 2c: sparse states, one at a time | 0.50 s, 39 MB   | 1.9 s, 130 MB    |
+//! | version                           | views_300      | views_600      |
+//! |-----------------------------------|----------------|----------------|
+//! | 2b: every state of every point    | 1.55 s, 732 MB | 5.8 s, 2.9 GB  |
+//! | 2c: sparse states, one at a time  | 0.50 s, 39 MB  | 1.9 s, 130 MB  |
+//! | 2c: per-field loans, shared trees | 0.28 s, 41 MB  | 1.1 s, 134 MB  |
 
 use std::time::Instant;
 

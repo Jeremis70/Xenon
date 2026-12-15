@@ -25,6 +25,7 @@ use crate::middle::mir::syntax::{
 use crate::types::{StructTable, Type};
 
 use super::super::dataflow::iterate_to_fixpoint;
+use super::BorrowMode;
 use super::access::accesses;
 use super::holds::{Cx, HoldsAnalysis, LoanSet};
 use super::loans::Loans;
@@ -137,6 +138,7 @@ fn is_public(_def_id: DefId) -> bool {
 /// The summary of every function of `program`.
 pub(in crate::middle::mir::analysis) fn summaries(
     program: &MirProgram,
+    mode: BorrowMode,
 ) -> BTreeMap<DefId, FnSummary> {
     let structs = program.structs();
     let inferred = |def_id: DefId| program.body(def_id).filter(|_| !is_public(def_id));
@@ -159,7 +161,7 @@ pub(in crate::middle::mir::analysis) fn summaries(
             let Some(body) = inferred(def_id) else {
                 continue;
             };
-            let found = infer(program, body, &summaries);
+            let found = infer(program, body, &summaries, mode);
             if let Some(summary) = summaries.get_mut(&def_id) {
                 changed |= summary.join(&found);
             }
@@ -171,7 +173,12 @@ pub(in crate::middle::mir::analysis) fn summaries(
 }
 
 /// The summary of `body`, calls in it understood through `summaries`.
-fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummary>) -> FnSummary {
+fn infer(
+    program: &MirProgram,
+    body: &Body,
+    summaries: &BTreeMap<DefId, FnSummary>,
+    mode: BorrowMode,
+) -> FnSummary {
     let structs = program.structs();
     let loans = Loans::collect(body, structs);
     let cx = Cx {
@@ -179,6 +186,7 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
         structs,
         loans: &loans,
         summaries,
+        mode,
     };
     let holds = iterate_to_fixpoint(body, HoldsAnalysis { cx: &cx });
     let params: Vec<Local> = body.args_iter().collect();
@@ -256,7 +264,7 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
         if let TerminatorKind::Return = data.terminator.kind {
             summary
                 .returns_from
-                .extend(params_in(state.local(RETURN_PLACE)));
+                .extend(params_in(&state.all(RETURN_PLACE)));
             for (index, param) in params.iter().enumerate() {
                 if let Some(stored) = state.callers.get(param) {
                     summary.stores_into[index].extend(params_in(stored));

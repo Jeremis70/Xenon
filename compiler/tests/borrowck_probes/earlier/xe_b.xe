@@ -1,0 +1,14 @@
+struct Item { i32 v; }
+struct Bag { [2]Item items; u32 count; }
+impl Bag
+{
+    fn bump_count(&mut self) { self.count += 1; }
+    fn walk(&mut self)
+    {
+        for Item it in self.items
+        {
+            self.bump_count();
+        }
+    }
+}
+#[entry] fn main() -> u8 { var Bag b = Bag(items = [Item(v = 1), Item(v = 2)], count = 0); b.walk(); b.bump_count(); return 0; }

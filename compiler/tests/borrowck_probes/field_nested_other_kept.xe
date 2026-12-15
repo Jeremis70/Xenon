@@ -1,0 +1,26 @@
+struct Pair { &mut i32 a; &mut i32 b; }
+struct View { &i32 r; }
+struct MView { &mut i32 r; }
+struct Shared { &i32 a; &i32 b; }
+struct Outer { View a; View b; }
+fn use_v(View v) {}
+fn use_p(Pair p) {}
+fn use_m(&mut i32 r) {}
+fn use_r(&i32 r) {}
+fn use_o(Outer o) {}
+fn use_t((&i32, &i32) t) {}
+fn use_arr([2]View a) {}
+fn cond() -> bool { return true; }
+#[entry]
+fn main() -> u8
+{
+    var i32 x = 1;
+    var i32 y = 2;
+    var i32 z = 3;
+    var i32 i = 0;
+    var Outer o = Outer(a = View(r = @x), b = View(r = @y));
+    o.a.r = @z;
+    y = 1;
+    use_o(o);
+    return 0;
+}

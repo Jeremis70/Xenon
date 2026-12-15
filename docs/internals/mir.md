@@ -205,23 +205,41 @@ Built MIR, one body at a time:
   share: shared if it is only read through, two-phase if it is written
   through (`temp_use`). A compiler temporary is not copied again to index
   through it (`as_stable_place`): nothing can change it.
-- `holds` is a forward analysis of which loans each local's value may
-  carry, and which are stored in the caller's memory through each
-  parameter. Its state is sparse: a local carrying nothing has no entry.
-  Only the states at block entries are kept; the check and `infer` walk a
-  block again from its entry, one state at a time, so memory grows with
-  the number of blocks, not of statements (`tests/borrowck_stress.rs`
-  measures a long function). Assigning a whole local replaces its set, writing a part adds
-  to it, and writing through a reference adds to whatever the reference's
-  loans point into. A reference made through other references carries
-  their loans too. Assigning a whole local also drops the loans taken
-  through the references it held (`kill_through`): they can no longer be
-  reached through it, and what they depend on is carried with them.
-- Local liveness (`liveness::LocalLiveness`, per statement) gives the
-  locals used later. The loans live at a point are those the live locals
-  carry, those stored in the caller's memory, and, to a fixed point, those
-  stored in a local a live loan borrows. A loan is therefore live only
-  along paths that reach a use of it.
+- `holds` is a forward analysis of which loans each part of each local's
+  value may carry (`holds::Tree`: loans by `places::Path`, a list of
+  fields and indices that stops at a reference), and which are stored in
+  the caller's memory through each parameter. Its state is sparse: a
+  local carrying nothing has no entry. Only the states at block entries
+  are kept; the check and `infer` walk a block again from its entry, one
+  state at a time, so memory grows with the number of blocks, not of
+  statements (`tests/borrowck_stress.rs` measures a long function).
+  Aggregates put each operand's tree under its field or constant index,
+  and a copy keeps the paths of what it copies (a reborrow sits at the
+  path of the `&mut` it reborrows). Assigning a whole local replaces its
+  tree; assigning a part known exactly (fields, constant indices) splits
+  an entry around it into the fields of its struct or tuple, then
+  replaces what is at and below it; a part at a runtime index only adds.
+  Writing through a reference adds at the path it points to. A
+  reference made through other references carries their loans too.
+  Assigning a local or a part also drops the loans taken through the
+  references it held (`kill_through`): they can no longer be reached
+  through it, and what they depend on is carried with them. Reading
+  through a reference reads only the part of the memory it points into:
+  a loan of `x.p` reaches the entries of `x` overlapping `p`.
+- `live::PlaceLiveness` is liveness per part: the paths of each local a
+  later statement may read. Reading `v.q`, or through the reference at
+  `v.q`, reads `v.q`; reading, copying or taking the address of `v`
+  reads all of it. Assigning `v.q` kills it (splitting a live part around
+  it into fields). The loans live at a point are those the live parts
+  carry, those stored in the caller's memory, and, to a fixed point,
+  those stored in the parts of locals a live loan borrows. A loan is
+  therefore live only along paths that reach a use of it.
+- `BorrowMode::Whole` (`-Z borrowck=whole`, `analyze_program_with_mode`)
+  makes every path empty: the check before per-field loans, kept to
+  compare with. `tests/borrowck.rs` runs every case in both modes, and the
+  probes of `tests/borrowck_probes` and the doc examples too: the precise
+  mode reports no error the old one does not, and accepts more only for
+  the programs listed, each with why it is sound.
 - The check walks every statement and terminator, classifies each access
   (read, write, shallow or deep, borrow, reservation and activation of a
   two-phase loan), and compares it with the live loans. A shallow write

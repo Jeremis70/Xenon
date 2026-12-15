@@ -1,0 +1,9 @@
+struct Node { i32 value; }
+fn both(&mut Node a, &mut Node b) -> i32 { return a.value + b.value; }
+#[entry]
+fn main() -> u8
+{
+    var Node n = Node(value = 1);
+    let i32 s = both(@n, @n);
+    return 0;
+}
