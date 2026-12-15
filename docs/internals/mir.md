@@ -218,6 +218,16 @@ Built MIR, one body at a time:
   copied into a local assigned once) are narrowed to that part, to a fixed
   point (`narrow_results`). Storage errors are reported once per root
   loan.
+
+  Every loan also has a *deep twin* (`Loan::deep`, `Loans::deep`): the
+  same borrow, for a reference that points somewhere at or below its
+  place, or behind the references there. A reference made through others
+  carries the deep twins of their loans (`Cx::chain`), except the loan of
+  the parameter its place goes through, behind no other reference,
+  narrowed to exactly that place. A call's result and what it stores, and
+  where, are deep too. `Cx::memories` follows deep loans to everything
+  they reach (only through `&mut` when writing); `store` adds at the root
+  of each such part, and `load` reads all of it.
 - `holds` is a forward analysis of which loans each part of each local's
   value may carry (`holds::Tree`: loans by `places::Path`, a list of
   fields and indices that stops at a reference), and which are stored in

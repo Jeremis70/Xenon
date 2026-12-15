@@ -105,6 +105,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `let i32 a, b = 0, 1;`. Either every name has its own type or only the
   first one does; mixing the two is an error.
 
+### Fixed
+
+- The borrow check followed a reference stored by a call one level short:
+  after `link(@pc, @x)` where `link(&mut &mut C cc, &i32 r)` stores `r`
+  in `cc.cur`, `x` was not kept borrowed by the `C` that `pc` points to.
+  What a call stores, and where, now covers everything its arguments
+  reach through `&mut` references.
+
 ### Changed
 
 - The borrow check keeps far less state: one state per block instead of

@@ -1,24 +1,21 @@
-//! Red-team cases for the borrow check: programs it accepts today that
-//! break its rule. Each test is ignored and asserts the rejection that a
-//! sound check must report; remove `#[ignore]` once the hole is closed.
+//! Red-team cases for the borrow check: programs it once accepted though
+//! they break its rule, now rejected. Two roots, each with several
+//! programs:
 //!
-//! Two roots, each with several programs:
-//!
-//! - **A store lands at the wrong path** (per-part loans only, the old
-//!   whole-value mode rejects these): a reference made through another
-//!   reference (`@ps.v`) carries the loan of the whole of what that
-//!   reference points to (`s2`). `Cx::store` and `Cx::load` in
-//!   `holds.rs` add the path below the reference (`.r`) to the root of
-//!   that loan's target, so a write through `r.r` is recorded at `s2.r`,
-//!   that is field 0 of `s2`, `s2.w`, not at `s2.v.r`. Reading `s2.v`
-//!   afterwards does not see the loan.
+//! - **A store or load at the wrong path** (per-part loans only, the old
+//!   whole-value mode rejected these): a reference made through another
+//!   reference (`@ps.v`) carried the loan of what that reference points to
+//!   (`s2`) as if it pointed there exactly, so a write through `r.r` was
+//!   recorded at field 0 of `s2`, `s2.w`, not at `s2.v.r`. It now carries
+//!   that loan's deep twin, which says only that it points somewhere in
+//!   `s2`.
 //! - **A reference two levels behind an argument** (both modes): a callee
-//!   that stores through `cc.cur` with `cc: &mut &mut C`, or through
-//!   `h.c.cur` with `h: &mut H`, records the store in its summary as
-//!   `stores_into`, and `Cx::call` adds the stored loans to what the
-//!   argument's own loans point into: the local `pc` or `hh`, not the `C`
-//!   behind it. Once `pc` is dead the loan is gone. A result two levels
-//!   behind an argument, written through, misplaces the store the same way.
+//!   storing through `cc.cur` with `cc: &mut &mut C`, or through `h.c.cur`
+//!   with `h: &mut H`, had its store recorded in what the argument's own
+//!   loans point into, `pc` or `hh`, not in the `C` behind it. What a call
+//!   stores, and where, and what its result carries, are now deep loans:
+//!   stored at the root of what they borrow and behind the `&mut`
+//!   references there.
 
 use xenonc::middle::mir::analysis::{BorrowMode, analyze_program, analyze_program_with_mode};
 use xenonc::middle::mir::{MirProgram, build_mir};
@@ -86,7 +83,6 @@ fn main_with(items: &str, body: &str) -> String {
 /// `r` points to `s2.v`; the store of `@x` into `r.r` is recorded at
 /// `s2.w`, so writing `x` is allowed while `s2.v.r` still refers to it.
 #[test]
-#[ignore = "hole: a store through `@ps.v` lands at the wrong field"]
 fn store_through_a_reference_made_through_another() {
     rejects_as_old_mode_does(
         &main_with(
@@ -105,7 +101,6 @@ fn store_through_a_reference_made_through_another() {
 
 /// The same with a local whose block ends: `s2.v.r` dangles.
 #[test]
-#[ignore = "hole: a store through `@ps.v` lands at the wrong field"]
 fn store_through_a_reference_made_through_another_dangles() {
     rejects_as_old_mode_does(
         &main_with(
@@ -123,7 +118,6 @@ fn store_through_a_reference_made_through_another_dangles() {
 /// A `&mut` stored the same way: `x` is read while `s.m.r`, a `&mut` to
 /// it, is used again.
 #[test]
-#[ignore = "hole: a store through `@ps.m` lands at the wrong field"]
 fn mut_stored_through_a_reference_made_through_another() {
     rejects_as_old_mode_does(
         &main_with(
@@ -143,7 +137,6 @@ fn mut_stored_through_a_reference_made_through_another() {
 
 /// A nested field: the store is recorded at `o.w`, not `o.inn.v.r`.
 #[test]
-#[ignore = "hole: a store through `@po.inn.v` lands at the wrong field"]
 fn store_through_a_reference_to_a_nested_field() {
     rejects_as_old_mode_does(
         &main_with(
@@ -163,7 +156,6 @@ fn store_through_a_reference_to_a_nested_field() {
 /// A call result carrying a loan of all of `s2`, as `ps` is assigned
 /// twice and its loans are not narrowed: the store lands at `s2.w`.
 #[test]
-#[ignore = "hole: a store through a call result lands at the wrong field"]
 fn store_through_a_call_result_carrying_a_whole_loan() {
     rejects_as_old_mode_does(
         &main_with(
@@ -184,7 +176,6 @@ fn store_through_a_call_result_carrying_a_whole_loan() {
 /// The load side: `q = r.r` reads what `s2.w` carries, the loan on `z`,
 /// not the one on `y` that `s2.v.r` holds.
 #[test]
-#[ignore = "hole: a load through `@ps.v` reads the wrong field"]
 fn load_through_a_reference_made_through_another() {
     rejects_as_old_mode_does(
         &main_with(
@@ -203,7 +194,6 @@ fn load_through_a_reference_made_through_another() {
 
 /// The same through `&` only: the most ordinary way to write it.
 #[test]
-#[ignore = "hole: a load through `@ps.v` reads the wrong field"]
 fn load_through_a_shared_reference_made_through_another() {
     rejects_as_old_mode_does(
         &main_with(
@@ -225,7 +215,6 @@ fn load_through_a_shared_reference_made_through_another() {
 /// `link` stores `@x` into `cobj.cur`, behind `pc`; the caller records it
 /// in `pc`, dead after the call.
 #[test]
-#[ignore = "hole: a store two levels behind an argument is recorded one level up"]
 fn callee_stores_behind_a_reference_to_a_reference() {
     rejects(
         &main_with(
@@ -243,7 +232,6 @@ fn callee_stores_behind_a_reference_to_a_reference() {
 
 /// The same through a struct field: recorded in `hh`, not `cobj`.
 #[test]
-#[ignore = "hole: a store two levels behind an argument is recorded one level up"]
 fn callee_stores_behind_a_reference_field() {
     rejects(
         &main_with(
@@ -261,7 +249,6 @@ fn callee_stores_behind_a_reference_field() {
 
 /// `cobj.cur` is left pointing to `inner` after its block.
 #[test]
-#[ignore = "hole: a store two levels behind an argument is recorded one level up"]
 fn callee_stores_a_block_local_behind_a_reference_to_a_reference() {
     rejects(
         &main_with(
@@ -277,7 +264,6 @@ fn callee_stores_a_block_local_behind_a_reference_to_a_reference() {
 
 /// A local escapes into the caller's `C` through `out`.
 #[test]
-#[ignore = "hole: a store two levels behind an argument is recorded one level up"]
 fn callee_stores_a_local_into_the_caller_two_levels_down() {
     rejects(
         &main_with(
@@ -291,7 +277,6 @@ fn callee_stores_a_local_into_the_caller_two_levels_down() {
 
 /// A `&mut` to `x` stored in `cobj.cur`: `x` is read while it is used.
 #[test]
-#[ignore = "hole: a store two levels behind an argument is recorded one level up"]
 fn callee_stores_a_mut_behind_a_reference_to_a_reference() {
     rejects(
         &main_with(
@@ -311,7 +296,6 @@ fn callee_stores_a_mut_behind_a_reference_to_a_reference() {
 /// A result two levels behind its argument carries only the loan of `ps`:
 /// the store through it is recorded in `ps`, not `s2`.
 #[test]
-#[ignore = "hole: a store through a result two levels behind its argument is recorded one level up"]
 fn store_through_a_result_two_levels_behind_its_argument() {
     rejects(
         &main_with(
