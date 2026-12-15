@@ -1,0 +1,2 @@
+fn f(([1]&mut i32,) t) -> &mut i32 { return t.0[0]; }
+#[entry] fn main() -> u8 { return 0; }

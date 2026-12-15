@@ -168,6 +168,38 @@ fn check_body(
     Ok(found)
 }
 
+/// The value of each local fixed by its only definition, when the
+/// constants it is computed from give it: the values this pass propagates.
+pub(super) fn constant_locals(
+    body: &Body,
+    structs: &StructTable,
+    target: &TargetSpec,
+) -> IndexVec<Local, Option<Constant>> {
+    let propagatable = propagatable_locals(body);
+    let mut known: IndexVec<Local, Option<Constant>> =
+        IndexVec::from_elem_n(None, body.local_decls().len());
+    // As in `check_body`, a definition comes before its uses.
+    for block in reverse_postorder(body) {
+        for statement in &body.basic_blocks()[block].statements {
+            let StatementKind::Assign(assign) = &statement.kind else {
+                continue;
+            };
+            let (place, rvalue) = &**assign;
+            let Some(local) = place.as_local().filter(|local| propagatable[*local]) else {
+                continue;
+            };
+            let value_of =
+                |operand: &_| known_operand(operand, body, structs, |local| known[local].clone());
+            if let Ok(EvalResult::Value(constant)) =
+                eval_rvalue(rvalue, body, structs, target, value_of)
+            {
+                known[local] = Some(constant);
+            }
+        }
+    }
+    known
+}
+
 fn mark_live(live: &mut IndexVec<BasicBlock, bool>, block: BasicBlock) {
     if let Some(slot) = live.get_mut(block) {
         *slot = true;

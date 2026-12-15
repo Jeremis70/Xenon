@@ -1,0 +1,4 @@
+struct Item { i32 v; }
+struct Bag { [2]Item items; u32 count; }
+impl Bag { fn add(&mut self) { self.items[0] = Item(v = 1); } }
+#[entry] fn main() -> u8 { return 0; }

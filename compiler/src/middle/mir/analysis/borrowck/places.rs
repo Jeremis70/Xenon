@@ -1,16 +1,23 @@
 //! Places as the borrow check compares them, and their source names.
 //!
-//! A [`LoanPlace`] is a MIR place with every array index folded into
-//! [`Elem::AnyIndex`]: the elements of an array count as one place, so a
-//! borrow of `a[i]` conflicts with any use of `a[j]`. Distinct fields of a
-//! tuple or struct are disjoint, at every depth.
+//! A [`LoanPlace`] is a MIR place with every array index known only at
+//! runtime folded into [`Elem::AnyIndex`], so a borrow of `a[i]` conflicts
+//! with any use of `a[j]`. An index known at compile time stays
+//! ([`Elem::Index`]): `a[0]` and `a[1]` are disjoint, as distinct fields of
+//! a tuple or struct are, at every depth. [`constant_indices`] finds them.
 
 use std::fmt;
 
 use crate::index::IndexVec;
-use crate::middle::mir::body::{Body, Local, LocalKind};
-use crate::middle::mir::syntax::{Operand, Place, ProjectionElem, Rvalue, StatementKind};
+use crate::middle::mir::body::{Body, Local, LocalKind, Location};
+use crate::middle::mir::syntax::{
+    ConstValue, Operand, Place, ProjectionElem, Rvalue, StatementKind,
+};
+use crate::middle::mir::visit::MutVisitor;
+use crate::middle::target::TargetSpec;
 use crate::types::{StructTable, Type};
+
+use super::super::known_panics::constant_locals;
 
 /// One step of a [`LoanPlace`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -21,6 +28,8 @@ pub(super) enum Elem {
     Field(u32),
     /// Some element of an array, whichever it is.
     AnyIndex,
+    /// The element of an array at an index known at compile time.
+    Index(u32),
 }
 
 /// A place with array indices folded together.
@@ -43,7 +52,8 @@ impl LoanPlace {
                 .map(|elem| match elem {
                     ProjectionElem::Deref => Elem::Deref,
                     ProjectionElem::Field(index) => Elem::Field(*index),
-                    ProjectionElem::Index(_) | ProjectionElem::ConstantIndex(_) => Elem::AnyIndex,
+                    ProjectionElem::Index(_) => Elem::AnyIndex,
+                    ProjectionElem::ConstantIndex(index) => Elem::Index(*index),
                 })
                 .collect(),
         }
@@ -83,17 +93,48 @@ pub(super) enum Depth {
     Shallow,
 }
 
+/// A path inside the storage of a local, or of what a reference points
+/// to: fields and array elements, never a [`Elem::Deref`]. A path stops at
+/// a reference: what lies behind it belongs to the reference's own loans.
+pub(super) type Path = Vec<Elem>;
+
+/// Whether two steps taken from the same place reach provably different
+/// storage. Every overlap decision of the borrow check comes down to this
+/// function: it may say "disjoint" only when the two steps cannot share a
+/// byte, and anything it does not know overlaps.
+///
+/// - Two distinct fields of a tuple or struct are disjoint, and so are two
+///   distinct constant indices of an array.
+/// - A runtime index (`[_]`) overlaps every index, constant or not. A
+///   summary keeps `[_]`, so it overlaps a caller's constants.
+/// - A field and an index cannot both apply to one place; if they ever
+///   did, they overlap.
+///
+/// TODO(enums): when enums land, paths into different variants of one
+/// enum share storage and must overlap; only fields of one variant are
+/// disjoint.
+///
+/// TODO(packed): if structs get a `#[packed]` layout, any two fields of a
+/// packed struct may share bytes and must overlap. Structs carry no
+/// attributes yet, so every field is its own storage.
+pub(super) fn disjoint(a: Elem, b: Elem) -> bool {
+    match (a, b) {
+        (Elem::Field(a), Elem::Field(b)) | (Elem::Index(a), Elem::Index(b)) => a != b,
+        _ => false,
+    }
+}
+
+/// Whether two paths from the same place may reach the same storage: one
+/// is inside the other, as far as [`disjoint`] can tell.
+pub(super) fn paths_overlap(a: &[Elem], b: &[Elem]) -> bool {
+    !a.iter().zip(b).any(|(a, b)| disjoint(*a, *b))
+}
+
 /// Whether an access of `access` at `depth` touches memory that `loan`
 /// borrows.
 pub(super) fn overlaps(loan: &LoanPlace, access: &LoanPlace, depth: Depth) -> bool {
-    if loan.local != access.local {
+    if loan.local != access.local || !paths_overlap(&loan.elems, &access.elems) {
         return false;
-    }
-    for (loan_elem, access_elem) in loan.elems.iter().zip(&access.elems) {
-        match (loan_elem, access_elem) {
-            (Elem::Field(a), Elem::Field(b)) if a != b => return false,
-            _ => {}
-        }
     }
     if access.elems.len() >= loan.elems.len() {
         // The access is inside the borrowed place.
@@ -104,6 +145,66 @@ pub(super) fn overlaps(loan: &LoanPlace, access: &LoanPlace, depth: Depth) -> bo
         Depth::Deep => true,
         Depth::Shallow => !loan.elems[access.elems.len()..].contains(&Elem::Deref),
     }
+}
+
+/// The type at `path` inside a value of type `ty`, if it is well formed.
+pub(super) fn path_ty(ty: &Type, path: &[Elem], structs: &StructTable) -> Option<Type> {
+    let mut ty = ty.clone();
+    for elem in path {
+        ty = match (elem, &ty) {
+            (Elem::Field(index), _) => structs.field_ty(&ty, *index)?.clone(),
+            (Elem::AnyIndex | Elem::Index(_), Type::Array(inner, _)) => (**inner).clone(),
+            _ => return None,
+        };
+    }
+    Some(ty)
+}
+
+/// The number of fields of a struct or tuple type, which a path into it
+/// may be split into; `None` for any other type.
+pub(super) fn field_count(ty: &Type, structs: &StructTable) -> Option<u32> {
+    match ty {
+        Type::Tuple(_) | Type::Struct(_) => u32::try_from(structs.field_tys(ty)?.len()).ok(),
+        _ => None,
+    }
+}
+
+/// `body` with each array index known at compile time written as a
+/// constant index, if it has any. Only indices held by a local defined
+/// once, from constants, are known: see `known_panics::constant_locals`.
+pub(super) fn constant_indices(
+    body: &Body,
+    structs: &StructTable,
+    target: &TargetSpec,
+) -> Option<Body> {
+    struct Rewrite {
+        known: IndexVec<Local, Option<u32>>,
+        changed: bool,
+    }
+    impl MutVisitor for Rewrite {
+        fn visit_projection_elem(&mut self, elem: &mut ProjectionElem, _location: Location) {
+            if let ProjectionElem::Index(local) = *elem
+                && let Some(index) = self.known[local]
+            {
+                *elem = ProjectionElem::ConstantIndex(index);
+                self.changed = true;
+            }
+        }
+    }
+    let known = constant_locals(body, structs, target)
+        .into_iter()
+        .map(|constant| match constant?.value {
+            ConstValue::Int(value) => u32::try_from(value).ok(),
+            _ => None,
+        })
+        .collect();
+    let mut rewrite = Rewrite {
+        known,
+        changed: false,
+    };
+    let mut precise = body.clone();
+    rewrite.visit_body(&mut precise);
+    rewrite.changed.then_some(precise)
 }
 
 /// The paths, through fields and array elements but not through
@@ -258,8 +359,11 @@ impl<'a> Namer<'a> {
                     text = format!("{text}.{}", name.unwrap_or_else(|| index.to_string()));
                     ty = self.structs.field_ty(ty, *index)?;
                 }
-                Elem::AnyIndex => {
-                    text = format!("{text}[_]");
+                Elem::AnyIndex | Elem::Index(_) => {
+                    text = match elem {
+                        Elem::Index(index) => format!("{text}[{index}]"),
+                        _ => format!("{text}[_]"),
+                    };
                     match ty {
                         Type::Array(elem, _) => ty = elem,
                         _ => return Some(text),
@@ -279,6 +383,7 @@ impl fmt::Display for LoanPlace {
                 Elem::Deref => format!("(*{text})"),
                 Elem::Field(index) => format!("{text}.{index}"),
                 Elem::AnyIndex => format!("{text}[_]"),
+                Elem::Index(index) => format!("{text}[{index}]"),
             };
         }
         f.write_str(&text)

@@ -1,0 +1,6 @@
+#[entry]
+fn main() {
+var u32 x = 42;
+let &mut u32 r = @x;
+r = 10; // modifies x
+}

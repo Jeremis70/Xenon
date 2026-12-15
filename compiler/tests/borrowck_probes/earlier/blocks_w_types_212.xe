@@ -1,0 +1,6 @@
+#[entry]
+fn main() {
+let [5]u8 values = [10, 20, 30, 40, 50];
+let [2][3]i32 grid = [[1, 2, 3], [4, 5, 6]];
+let [0]bool empty = [];
+}

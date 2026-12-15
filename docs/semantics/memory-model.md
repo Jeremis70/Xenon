@@ -262,11 +262,13 @@ fn read(&Cell c) -> i32
 }
 ```
 
-### Method receivers
+### Two-phase borrows
 
-The `&mut` a method call takes of its receiver is only reserved while the
-other arguments are evaluated, and takes effect at the call. Until then
-the receiver may be read, not written:
+The `&mut` a call takes of an argument is only reserved while the other
+arguments are evaluated, and takes effect when the call starts. This holds
+for a method's receiver, for `@place` passed to a `&mut` parameter, and for
+a `&mut` variable passed on. Until the call the place may be read, and
+borrowed `&T`, but not written:
 
 ```xe
 struct List { [4]u32 items; u32 length; }
@@ -291,6 +293,51 @@ list.push(list.length);    // fine: `list` is only read before the call
 list.push(reset(@list));   // error: cannot borrow `list` exclusively (`&mut`) while it is borrowed
 ```
 
+A call among the arguments may read the reserved place through a `&T`,
+not take it `&mut`, even to read it:
+
+```xe fails
+struct List { [4]u32 items; u32 length; }
+
+fn add(&mut List l, u32 v) { l.length += v; }
+fn peek(&mut List l) -> u32 { return l.length; }
+
+fn twice(&mut List a)
+{
+    add(a, peek(a));   // error: cannot borrow `a` exclusively (`&mut`) while it is borrowed
+}
+```
+
+```xe
+struct List { [4]u32 items; u32 length; }
+
+fn add(&mut List l, u32 v) { l.length += v; }
+fn size(&List l) -> u32 { return l.length; }
+
+fn twice(&mut List a)
+{
+    var List list = List(items = [0, 0, 0, 0], length = 0);
+    add(@list, list.length);   // fine
+    add(a, a.length);          // fine: `a` is passed on, reserved too
+    add(a, size(a));           // fine: a call among the arguments may read it
+}
+```
+
+When the call starts, all its `&mut` arguments take effect together, so
+two of them may not overlap, and neither may a `&T` argument and a `&mut`
+one, even if the callee only reads them:
+
+```xe fails
+struct Node { i32 value; }
+
+fn copy(&mut Node dst, &Node src) { dst.value = src.value; }
+
+fn same(&mut Node n)
+{
+    copy(n, n);   // error: cannot borrow `n` exclusively (`&mut`) while it is borrowed
+}
+```
+
 An assignment is alike: its target is located first, and only reserved
 while the value is evaluated, so the value may read it:
 
@@ -305,9 +352,13 @@ fn rotate(&mut [3]i32 a)
 ### Places
 
 Distinct fields of a struct or tuple are separate places, at any depth, so
-`&mut` loans of `r.width` and `r.height` may be live together. The elements
-of an array count as one place: a loan of `a[i]` conflicts with any use of
-`a[j]`. A parallel assignment reads values and takes no loans.
+`&mut` loans of `r.width` and `r.height` may be live together. Elements of
+an array are separate places when both indices are known at compile time
+and differ: `a[0]` and `a[1]`, `m[0][1]` and `m[0][2]`. An index is known
+when it is a literal, an expression of known values, or a `let` given one.
+Otherwise the elements of an array count as one place: a loan of `a[i]`
+conflicts with any use of `a[j]`, or of `a[0]`. A parallel assignment
+reads values and takes no loans.
 
 ```xe
 struct Rect { i32 width; i32 height; }
@@ -320,10 +371,26 @@ h = 4;
 
 var [2]i32 a = [1, 2];
 let &mut i32 first = @a[0];
-let &mut i32 second = @a[1];  // error: cannot borrow `a[_]` exclusively (`&mut`) while it is already borrowed exclusively
+let &mut i32 second = @a[1];  // fine: another element
 first = 3;
+second = 4;
 a[0], a[1] = a[1], a[0];      // fine: no loans
 ```
+
+```xe fails
+fn pick(u32 i) -> i32
+{
+    var [2]i32 a = [1, 2];
+    let &mut i32 some = @a[i];
+    let &mut i32 first = @a[0];   // error: cannot borrow `a[0]` exclusively (`&mut`) while `a[_]` is already borrowed exclusively
+    first = 3;
+    return some;
+}
+```
+
+What a function does to an element is not told apart this way: a call
+that writes `a[1]` through a `&mut` to `a` conflicts with a loan of
+`a[0]`.
 
 A `for` loop over an array that is a place borrows it (`&T`), and reads an
 element through that borrow at the start of every iteration, so the body
@@ -336,7 +403,7 @@ var u8 sum = 0;
 for x in a
 {
     sum += x;
-    a[0] = 0;   // error: cannot write `a[_]` while `a` is borrowed
+    a[0] = 0;   // error: cannot write `a[0]` while `a` is borrowed
 }
 for u32 i in 0 until 3
 {
@@ -348,22 +415,83 @@ The borrow ends at its last use like any other: after an unconditional
 `break`, no element is read again, and a loop without a variable
 (`for _ in a`) reads none, so their bodies may write the array.
 
+### Views
+
+A struct, tuple or array holding references is a *view*. Each part of a
+view carries its own loans: using `p.a` keeps only the loans of `p.a`
+live, while copying, passing or returning all of `p` keeps all of them.
+
+```xe
+struct Pair { &mut i32 a; &mut i32 b; }
+
+var i32 x = 1;
+var i32 y = 2;
+var Pair p = Pair(a = @x, b = @y);
+p.a = 3;
+y = 5;   // fine: `p.b`, which borrows `y`, is not used again
+x = 6;   // error: cannot write `x` while it is borrowed exclusively (`&mut`)
+p.a = 4;
+```
+
+Assigning a reference field ends the loan of the reference it replaces:
+no part of the view holds it any more. A copy of the view, or of the
+field, taken before keeps it:
+
+```xe
+struct View { &i32 r; }
+
+fn show(View v) {}
+
+var i32 x = 1;
+var i32 y = 2;
+var View v = View(r = @x);
+v.r = @y;   // `v` no longer borrows `x`
+x = 3;      // fine
+show(v);
+```
+
+```xe fails
+struct View { &i32 r; }
+
+fn show(View v) {}
+
+var i32 x = 1;
+var i32 y = 2;
+var View v = View(r = @x);
+let View before = v;
+v.r = @y;
+x = 3;   // error: cannot write `x` while it is borrowed
+show(before);
+```
+
+This holds for nested fields, tuple elements and array elements at
+constant indices. An element at a runtime index may be any of them, so
+assigning it ends nothing. A loan ends only if every path to a point ends
+it: a field assigned in one branch of an `if`, or in a loop that may not
+run, still holds its old loan after it. A part of a view stops at a
+reference: what a reference field points to is covered by that field's
+loans, whatever part of it is used.
+
 ### Calls
 
 The check looks at one function at a time. At a call, it knows what the
 callee does with its arguments from the callee's *summary*:
 
-- which arguments a returned reference or view may point into: it keeps
-  their loans live while it is used;
+- which arguments a returned reference or view may point into, and, for a
+  reference argument, which part of what it refers to: the result keeps
+  the loans of those parts live while it is used;
 - which arguments' references the callee may store in what each `&mut`
   argument refers to: they stay borrowed while that is used;
-- which parts of what a `&mut` argument refers to the callee reads or
-  writes: the call conflicts only with loans of those parts.
+- which parts of what a reference argument refers to the callee reads or
+  writes: the call conflicts only with loans of those parts. Through a
+  `&mut` argument, those parts are taken exclusively when the call starts,
+  even the ones the callee only reads; through a `&T`, they are only read.
 
 The summary of a function is worked out from its body, through the calls
 it makes, recursive ones too. A function without a body gets the summary
 that assumes the worst of its signature: the result may point into every
-reference argument, every `&mut` argument may receive every other
+reference argument, all of what it refers to, every `&mut` argument may
+receive every other
 argument's references, and the callee may write all of what its `&mut`
 arguments refer to. When `pub` exists, public functions will get that
 summary too, so that their bodies are not part of their interface.
@@ -375,12 +503,43 @@ var [2]i32 arr = [1, 2];
 var [2]i32 other = [3, 4];
 let &i32 r = first(@arr, @other);
 other[1] = 5;   // fine: the result does not point into `other`
-arr[1] = 5;     // error: cannot write `arr[_]` while `arr` is borrowed
+arr[1] = 5;     // error: cannot write `arr[1]` while `arr[_]` is borrowed
 let i32 v = r;
 ```
 
-A method that only touches some fields of `self` conflicts with loans of
-those fields only:
+A result borrows only the part of an argument it may point into. Taking
+`@b.count` counts, even if nothing is read; so do copies of the
+parameter, local variables holding such a reference, nested calls, struct
+fields of the result and every path that returns. An element at any
+index is `[_]`, all the elements:
+
+```xe
+struct Bag { [4]u32 items; u32 count; }
+
+impl Bag
+{
+    fn count_ref(&self) -> &u32 { return @self.count; }
+}
+
+fn use_count(&u32 c) {}
+
+fn reset(&mut Bag b, [4]u32 other)
+{
+    let &u32 c = b.count_ref();
+    b.items = other;   // fine: `c` only points into `b.count`
+    b.count = 5;       // error: cannot write `b.count` while it is borrowed
+    use_count(c);
+}
+```
+
+A reference read from a reference field of an argument, like `return
+h.r;`, covers that field and everything behind it.
+
+A method that only touches some fields of `self`, through `&mut self` or
+`&self`, conflicts with loans of those fields only. Through `&mut self`,
+a field it only reads is still taken exclusively: a `&mut` is the only
+way to reach what it refers to while it is used, even if it only reads,
+and code may rely on that.
 
 ```xe
 struct Bag { [2]i32 items; u32 count; }
@@ -389,21 +548,43 @@ impl Bag
 {
     fn bump(&mut self) { self.count += 1; }
     fn clear(&mut self) { self.items[0] = 0; }
+    fn first(&mut self) -> i32 { return self.items[0]; }
 }
 
 fn walk(&mut Bag b)
 {
     for i32 item in b.items
     {
-        b.bump();    // fine: `bump` only writes `b.count`
-        b.clear();   // error: cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed
+        b.bump();                // fine: `bump` only touches `b.count`
+        b.clear();               // error: cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed
+        let i32 f = b.first();   // error: cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed
     }
 }
 ```
 
-Only the `&mut` the call itself takes is narrowed this way: a method's
-receiver, or a `&mut` variable passed on. `f(@b)` borrows all of `b`
-before the call.
+A function's reference parameters are narrowed the same way:
+
+```xe
+struct List { [4]u32 items; u32 length; }
+struct Bag { List items; u32 count; }
+
+fn count_of(&Bag b) -> u32 { return b.count; }
+fn size_of(&Bag b) -> u32 { return b.items.length; }
+
+fn fill(&mut Bag b)
+{
+    var &mut List items = @b.items;
+    var u32 n = count_of(b);   // fine: `count_of` only reads `b.count`
+    n += size_of(b);           // error: cannot borrow `b` while `b.items` is borrowed exclusively (`&mut`)
+    items.length = n;
+}
+```
+
+Only the reference the call itself takes is narrowed this way: a method's
+receiver, an `@place` argument, or a reference variable passed on. The
+result is narrowed the same way: a loan of what the argument refers to
+becomes a loan of the part the result points into, and the loans of other
+references, followed to reach the argument, are kept whole.
 
 A view passed by value carries its loans the same way. A function may not
 store into what a parameter refers to a reference into that same place:

@@ -11,20 +11,50 @@
 //! Each parameter carrying references also gets a *parameter loan*, which
 //! stands for whatever the caller lent through it. Parameter loans never
 //! conflict: they only say where a reference may point.
+//!
+//! A loan may also be *narrowed* to a part of its place, a path below it:
+//!
+//! - at a call whose summary says the result points into part of what an
+//!   argument refers to (`return @self.count;`), each loan of the argument
+//!   that borrows exactly what it refers to is narrowed to that part, and
+//!   the result carries the narrowed loan instead;
+//! - a reference loaded from the caller's memory through a reference
+//!   parameter (`return b.r;`) carries the parameter loan narrowed to the
+//!   part it was loaded from, so the summary records that path.
+//!
+//! Every loan also has a *deep twin*: the same borrow, for a reference
+//! known only to point somewhere at or below the loan's place, or behind
+//! the references stored there. A reference made through other references
+//! carries the deep twins of their loans: `@ps.v` points into what `ps`
+//! does, at a path the loans of `ps` do not say. So do the references a
+//! call returns or stores, which the callee may have made from anything
+//! its arguments reach. A store through a deep loan goes to the root of its
+//! place, and to what the references there point to; a load reads all of
+//! that.
+//!
+//! Narrowed loans are made here, ahead of the analysis: for every call,
+//! every argument, and every part the callee's result may point into; and
+//! for every parameter loan and every path below a reference in the body.
+//! A narrowed loan is the same borrow as its base, made by the same
+//! expression: only its place is smaller.
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::index::{IndexVec, newtype_index};
-use crate::middle::mir::body::{Body, Local, Location, START_BLOCK};
+use crate::index::{Idx, IndexVec, newtype_index};
+use crate::middle::ids::DefId;
+use crate::middle::mir::body::{Body, Local, LocalKind, Location, START_BLOCK};
 use crate::middle::mir::syntax::{
-    IndirectionKind, Operand, Place, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
+    CastKind, IndirectionKind, Operand, Place, ProjectionElem, Rvalue, StatementKind,
+    TerminatorKind,
 };
 use crate::middle::mir::typing::place_ty;
 use crate::middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
 use crate::source::Span;
 use crate::types::{Mutability, StructTable, Type};
 
-use super::places::{Elem, LoanPlace, mut_reference_paths};
+use super::BorrowMode;
+use super::places::{Elem, LoanPlace, Path, mut_reference_paths, path_ty};
+use super::summary::{self, FnSummary};
 
 newtype_index! {
     /// A loan of one body.
@@ -51,12 +81,29 @@ pub(super) struct Loan {
     pub location: Location,
     /// The source of the expression that creates it.
     pub span: Span,
-    /// For the `&mut` a method call takes of its receiver: the temporary
-    /// holding it. The loan is only reserved, and allows reads of the
-    /// place, until the call using that temporary activates it.
-    pub two_phase: Option<Local>,
+    /// For a two-phase `&mut`, like the one a call takes of an argument:
+    /// what holds it until the call. The loan is only reserved, and allows
+    /// reads of the place, until it is activated.
+    pub two_phase: Option<TwoPhase>,
     /// Whether this is a parameter loan, see the module documentation.
     pub param: bool,
+    /// For a narrowed loan, the loan it narrows.
+    pub narrows: Option<LoanId>,
+    /// Whether this is the deep twin of the loan it narrows, see the
+    /// module documentation.
+    pub deep: bool,
+}
+
+/// What holds a two-phase loan while it is reserved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TwoPhase {
+    /// A temporary, like the one holding the `@place` given as an
+    /// argument, or as a method receiver. The call it is passed to, or the
+    /// first assignment through it, activates the loan.
+    Temp(Local),
+    /// Nothing: the reborrow a call makes of a `&mut` local passed on as
+    /// its argument at this position. The call activates it.
+    Arg(u32),
 }
 
 /// Where in a statement or terminator a loan is created.
@@ -82,16 +129,48 @@ pub(super) struct Loans {
     pub params: BTreeMap<Local, LoanId>,
     /// Two-phase loans, by the location of the call that activates them.
     pub activations: BTreeMap<Location, Vec<LoanId>>,
+    /// The compiler temporaries assigned once and then only passed to a
+    /// call, like the `@place` given as an argument: the call, and the
+    /// argument's position.
+    pub arg_temps: BTreeMap<Local, (Location, usize)>,
+    /// The narrowed loans, by the loan they narrow and the path below its
+    /// place.
+    narrowed: BTreeMap<(LoanId, Path), LoanId>,
+    /// The narrowed loans, by the loan they come from and their place.
+    by_place: BTreeMap<(LoanId, LoanPlace), LoanId>,
+    /// The deep twin of each loan.
+    deep: BTreeMap<LoanId, LoanId>,
+    /// The locals assigned exactly once, and then `@place`: the place.
+    addresses: BTreeMap<Local, LoanPlace>,
+    /// The locals that only hold a reference into the target of a
+    /// reference parameter, see [`summary::aliases`].
+    pub aliases: BTreeMap<Local, summary::Into>,
 }
 
 impl Loans {
-    /// Collects the loans of `body`.
-    pub fn collect(body: &Body, structs: &StructTable) -> Self {
+    /// Collects the loans of `body`, with the narrowed loans its calls
+    /// need, as `summaries` describe the callees.
+    pub fn collect(
+        body: &Body,
+        structs: &StructTable,
+        summaries: &BTreeMap<DefId, FnSummary>,
+        mode: BorrowMode,
+    ) -> Self {
         let mut loans = Loans {
             loans: IndexVec::new(),
             sites: BTreeMap::new(),
             params: BTreeMap::new(),
             activations: BTreeMap::new(),
+            arg_temps: arg_temps(body),
+            narrowed: BTreeMap::new(),
+            by_place: BTreeMap::new(),
+            deep: BTreeMap::new(),
+            addresses: addresses(body),
+            aliases: summary::aliases(body, |local| {
+                (body.local_kind(local) == LocalKind::Argument
+                    && matches!(body.local_decls()[local].ty, Type::Reference(..)))
+                .then(|| local.index() - 1)
+            }),
         };
         for arg in body.args_iter() {
             if body.local_decls()[arg].ty.contains_reference(structs) {
@@ -105,6 +184,8 @@ impl Loans {
                     span: body.local_decls()[arg].source_info.span,
                     two_phase: None,
                     param: true,
+                    narrows: None,
+                    deep: false,
                 });
                 loans.params.insert(arg, id);
             }
@@ -123,7 +204,7 @@ impl Loans {
                 let (destination, rvalue) = &**assign;
                 let span = statement.source_info.span;
                 if let Rvalue::AddressOf(IndirectionKind::Reference, mutability, place) = rvalue {
-                    let two_phase = destination
+                    let temp = destination
                         .as_local()
                         .filter(|local| body.local_decls()[*local].two_phase_borrow);
                     let kind = if mutability.is_mut() {
@@ -136,8 +217,10 @@ impl Loans {
                         kind,
                         location,
                         span,
-                        two_phase,
+                        two_phase: temp.map(TwoPhase::Temp),
                         param: false,
+                        narrows: None,
+                        deep: false,
                     });
                     let site = LoanSite {
                         location,
@@ -145,7 +228,7 @@ impl Loans {
                         path: 0,
                     };
                     loans.sites.insert(site, id);
-                    if let Some(temp) = two_phase {
+                    if let Some(temp) = temp {
                         two_phase_temps.insert(temp, id);
                     }
                 }
@@ -156,22 +239,45 @@ impl Loans {
                     Rvalue::Use(_) => temp_use(body, structs, destination),
                     _ => None,
                 };
+                // The copy of a `&mut` argument made before a later
+                // argument is evaluated is reserved until the call, like
+                // the argument itself.
+                let snapshot = match rvalue {
+                    Rvalue::Use(_) => destination.as_local().filter(|local| {
+                        loans.arg_temps.contains_key(local)
+                            && matches!(
+                                body.local_decls()[*local].ty,
+                                Type::Reference(_, Mutability::Mut)
+                            )
+                    }),
+                    _ => None,
+                };
                 for (index, (operand, cast)) in rvalue_operands(rvalue).into_iter().enumerate() {
                     let at = (location, index as u32, span);
-                    let whole = temp.as_ref().map(|(below, through)| Whole {
-                        below: below.clone(),
-                        kind: match through {
-                            Through::Read => LoanKind::Shared,
-                            Through::Written => LoanKind::Mut,
-                        },
-                        two_phase: destination
-                            .as_local()
-                            .filter(|_| *through == Through::Written),
-                    });
+                    let whole = temp
+                        .as_ref()
+                        .map(|(below, through)| Whole {
+                            below: below.clone(),
+                            kind: match through {
+                                Through::Read => LoanKind::Shared,
+                                Through::Written => LoanKind::Mut,
+                            },
+                            two_phase: destination
+                                .as_local()
+                                .filter(|_| *through == Through::Written)
+                                .map(TwoPhase::Temp),
+                        })
+                        .or_else(|| {
+                            snapshot.map(|temp| Whole {
+                                below: Vec::new(),
+                                kind: LoanKind::Mut,
+                                two_phase: Some(TwoPhase::Temp(temp)),
+                            })
+                        });
                     for (id, two_phase) in
                         loans.add_reborrows(body, structs, at, operand, cast, whole)
                     {
-                        if let Some(temp) = two_phase {
+                        if let Some(TwoPhase::Temp(temp)) = two_phase {
                             two_phase_temps.insert(temp, id);
                         }
                     }
@@ -182,7 +288,24 @@ impl Loans {
                 let span = data.terminator.source_info.span;
                 for (index, arg) in args.iter().enumerate() {
                     let at = (location, index as u32, span);
-                    loans.add_reborrows(body, structs, at, arg, None, None);
+                    // A `&mut` local passed on is reborrowed two-phase.
+                    let passed_on = arg.place().and_then(Place::as_local).filter(|local| {
+                        matches!(
+                            body.local_decls()[*local].ty,
+                            Type::Reference(_, Mutability::Mut)
+                        )
+                    });
+                    let whole = passed_on.map(|_| Whole {
+                        below: Vec::new(),
+                        kind: LoanKind::Mut,
+                        two_phase: Some(TwoPhase::Arg(index as u32)),
+                    });
+                    for (id, two_phase) in loans.add_reborrows(body, structs, at, arg, None, whole)
+                    {
+                        if two_phase.is_some() {
+                            loans.activations.entry(location).or_default().push(id);
+                        }
+                    }
                 }
             }
         }
@@ -219,7 +342,191 @@ impl Loans {
                 }
             }
         }
+        if mode == BorrowMode::Places {
+            loans.narrow_params(body, structs);
+            loans.narrow_results(body, summaries);
+        }
+        for id in loans.loans.indices() {
+            let twin = Loan {
+                narrows: Some(id),
+                deep: true,
+                ..loans.loans[id].clone()
+            };
+            let twin = loans.loans.push(twin);
+            loans.deep.insert(id, twin);
+        }
         loans
+    }
+
+    /// Narrows each parameter loan to every path below a reference in the
+    /// body: what a load from the caller's memory may read.
+    fn narrow_params(&mut self, body: &Body, structs: &StructTable) {
+        let mut paths = BTreeSet::new();
+        for data in body.basic_blocks().iter() {
+            for statement in &data.statements {
+                if let StatementKind::Assign(assign) = &statement.kind {
+                    collect_paths(&assign.0, &mut paths);
+                    match &assign.1 {
+                        Rvalue::AddressOf(_, _, place) => collect_paths(place, &mut paths),
+                        rvalue => {
+                            for (operand, _) in rvalue_operands(rvalue) {
+                                if let Some(place) = operand.place() {
+                                    collect_paths(place, &mut paths);
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let TerminatorKind::Call { args, .. } = &data.terminator.kind {
+                for place in args.iter().filter_map(Operand::place) {
+                    collect_paths(place, &mut paths);
+                }
+            }
+        }
+        let params: Vec<(Local, LoanId)> = self.params.iter().map(|(l, id)| (*l, *id)).collect();
+        for (local, param) in params {
+            // A reference parameter's loan is only narrowed to paths its
+            // target's type has; a parameter passed by value has no one
+            // target type, so it keeps them all.
+            let pointee = match &body.local_decls()[local].ty {
+                Type::Reference(inner, _) => Some((**inner).clone()),
+                _ => None,
+            };
+            for path in &paths {
+                let fits = pointee
+                    .as_ref()
+                    .is_none_or(|ty| path_ty(ty, path, structs).is_some());
+                if fits {
+                    self.narrow(param, path);
+                }
+            }
+        }
+    }
+
+    /// Narrows, at each call, the loans of each argument that borrow
+    /// exactly what it refers to, to each part of it the callee's result
+    /// may point into; to a fixed point, as a narrowed loan may borrow
+    /// exactly what another argument refers to.
+    fn narrow_results(&mut self, body: &Body, summaries: &BTreeMap<DefId, FnSummary>) {
+        let mut wanted: Vec<(LoanPlace, Path)> = Vec::new();
+        for data in body.basic_blocks().iter() {
+            let TerminatorKind::Call { func, args, .. } = &data.terminator.kind else {
+                continue;
+            };
+            let Some(summary) = summaries.get(func) else {
+                continue;
+            };
+            for returned in &summary.returns_from {
+                let Some(arg) = args.get(returned.param) else {
+                    continue;
+                };
+                if returned.target.is_empty() {
+                    continue;
+                }
+                for pointee in self.pointees(arg) {
+                    wanted.push((pointee, returned.target.clone()));
+                }
+            }
+        }
+        loop {
+            let mut added = false;
+            for (pointee, target) in &wanted {
+                let bases: Vec<LoanId> = self
+                    .loans
+                    .iter_enumerated()
+                    .filter(|(_, loan)| loan.place == *pointee)
+                    .map(|(id, _)| id)
+                    .collect();
+                for base in bases {
+                    added |= self.narrow(base, target).1;
+                }
+            }
+            if !added {
+                return;
+            }
+        }
+    }
+
+    /// The loan `base` narrowed to `path` below its place, made if it does
+    /// not exist yet; and whether it was made.
+    fn narrow(&mut self, base: LoanId, path: &[Elem]) -> (LoanId, bool) {
+        if path.is_empty() {
+            return (base, false);
+        }
+        if let Some(id) = self.narrowed.get(&(base, path.to_vec())) {
+            return (*id, false);
+        }
+        let loan = &self.loans[base];
+        let place = loan.place.join(path);
+        // One loan per root and place, however it is reached: narrowing
+        // `.inner` twice and `.inner.inner` once give the same loan, so
+        // nested narrowings do not multiply.
+        let canonical = (self.root(base), place.clone());
+        if let Some(id) = self.by_place.get(&canonical).copied() {
+            self.narrowed.insert((base, path.to_vec()), id);
+            return (id, false);
+        }
+        let narrowed = Loan {
+            place,
+            two_phase: None,
+            narrows: Some(base),
+            ..loan.clone()
+        };
+        let id = self.loans.push(narrowed);
+        self.narrowed.insert((base, path.to_vec()), id);
+        self.by_place.insert(canonical, id);
+        (id, true)
+    }
+
+    /// The loan `base` narrowed to `path` below its place, if it was made;
+    /// `base` itself for the empty path.
+    pub fn narrowed(&self, base: LoanId, path: &[Elem]) -> Option<LoanId> {
+        if path.is_empty() {
+            return Some(base);
+        }
+        self.narrowed.get(&(base, path.to_vec())).copied()
+    }
+
+    /// The loan `base` narrowed to the longest prefix of `path` it was
+    /// narrowed to: what covers that part, and maybe more.
+    pub fn narrowest(&self, base: LoanId, path: &[Elem]) -> LoanId {
+        (0..=path.len())
+            .rev()
+            .find_map(|len| self.narrowed(base, &path[..len]))
+            .unwrap_or(base)
+    }
+
+    /// The deep twin of loan `id`: `id` itself if it is one.
+    pub fn deep(&self, id: LoanId) -> LoanId {
+        self.deep.get(&id).copied().unwrap_or(id)
+    }
+
+    /// The loan a narrowed loan comes from, through every narrowing; the
+    /// loan itself for any other.
+    pub fn root(&self, mut id: LoanId) -> LoanId {
+        while let Some(base) = self.loans[id].narrows {
+            id = base;
+        }
+        id
+    }
+
+    /// The places a call argument refers to: a loan the argument carries
+    /// borrows exactly what the callee is given only if its place is one
+    /// of them. That is `*arg`, and, for a local assigned once with
+    /// `@place`, that place too.
+    pub fn pointees(&self, arg: &Operand) -> Vec<LoanPlace> {
+        let Operand::Copy(place) = arg else {
+            return Vec::new();
+        };
+        let mut pointees = vec![LoanPlace::of(place).join(&[Elem::Deref])];
+        if let Some(address) = place
+            .as_local()
+            .and_then(|local| self.addresses.get(&local))
+        {
+            pointees.push(address.clone());
+        }
+        pointees
     }
 
     /// The loan created at `site`, if any.
@@ -254,7 +561,7 @@ impl Loans {
         operand: &Operand,
         cast: Option<&Type>,
         whole: Option<Whole>,
-    ) -> Vec<(LoanId, Option<Local>)> {
+    ) -> Vec<(LoanId, Option<TwoPhase>)> {
         let Operand::Copy(place) = operand else {
             return Vec::new();
         };
@@ -279,6 +586,8 @@ impl Loans {
                 span,
                 two_phase,
                 param: false,
+                narrows: None,
+                deep: false,
             });
             let site = LoanSite {
                 location,
@@ -297,7 +606,7 @@ struct Whole {
     /// The path below the reference the temporary is used under.
     below: Vec<Elem>,
     kind: LoanKind,
-    two_phase: Option<Local>,
+    two_phase: Option<TwoPhase>,
 }
 
 /// How a compiler temporary holding a `&mut` is used.
@@ -393,6 +702,114 @@ fn temp_use(
         Through::Read
     };
     Some((uses.below?, through))
+}
+
+/// The compiler temporaries assigned once, whole, and otherwise only
+/// passed whole as an argument of one call: the call and the position.
+fn arg_temps(body: &Body) -> BTreeMap<Local, (Location, usize)> {
+    #[derive(Default)]
+    struct Mentions {
+        stores: BTreeMap<Local, usize>,
+        others: BTreeMap<Local, usize>,
+    }
+    impl Visitor for Mentions {
+        fn visit_local(&mut self, local: &Local, context: PlaceContext, _location: Location) {
+            // A store to part of a local is a projection of it.
+            let count = match context {
+                PlaceContext::NonUse(_) => return,
+                PlaceContext::MutatingUse(MutatingUseContext::Store) => &mut self.stores,
+                _ => &mut self.others,
+            };
+            *count.entry(*local).or_default() += 1;
+        }
+    }
+    let mut mentions = Mentions::default();
+    mentions.visit_body(body);
+    let mut temps = BTreeMap::new();
+    for (block, data) in body.basic_blocks().iter_enumerated() {
+        let TerminatorKind::Call { args, .. } = &data.terminator.kind else {
+            continue;
+        };
+        for (index, arg) in args.iter().enumerate() {
+            let Some(temp) = arg.place().and_then(Place::as_local) else {
+                continue;
+            };
+            let once = |counts: &BTreeMap<Local, usize>| counts.get(&temp) == Some(&1);
+            if body.local_decls()[temp].debug_name.is_none()
+                && once(&mentions.stores)
+                && once(&mentions.others)
+            {
+                temps.insert(temp, (data.terminator_location(block), index));
+            }
+        }
+    }
+    temps
+}
+
+/// Adds to `paths` each path of `place` below a reference: the parts of
+/// what references point to that it reaches.
+fn collect_paths(place: &Place, paths: &mut BTreeSet<Path>) {
+    let elems = LoanPlace::of(place).elems;
+    for segment in elems.split(|elem| *elem == Elem::Deref).skip(1) {
+        if !segment.is_empty() {
+            paths.insert(segment.to_vec());
+        }
+    }
+}
+
+/// The locals assigned exactly once, by `@place` making a reference, or by
+/// copying a reference `r`, with the place they refer to: `place`, `*r`. A call's destination counts as an assignment, and so does a
+/// write to a part of the local.
+fn addresses(body: &Body) -> BTreeMap<Local, LoanPlace> {
+    let mut assigned: BTreeMap<Local, Option<LoanPlace>> = BTreeMap::new();
+    let mut assign = |local: Local, place: Option<LoanPlace>| {
+        assigned
+            .entry(local)
+            .and_modify(|seen| *seen = None)
+            .or_insert(place);
+    };
+    for data in body.basic_blocks().iter() {
+        for statement in &data.statements {
+            let StatementKind::Assign(assign_kind) = &statement.kind else {
+                continue;
+            };
+            let (destination, rvalue) = &**assign_kind;
+            let Some(local) = destination.as_local() else {
+                // A write to a part is an assignment too.
+                if destination.projection.first() != Some(&ProjectionElem::Deref) {
+                    assign(destination.local, None);
+                }
+                continue;
+            };
+            let place = match rvalue {
+                Rvalue::AddressOf(IndirectionKind::Reference, _, place) => {
+                    Some(LoanPlace::of(place))
+                }
+                // A copy of a reference, maybe made shared, refers to what
+                // the reference refers to.
+                Rvalue::Use(Operand::Copy(source))
+                | Rvalue::Cast(CastKind::PtrToPtr, Operand::Copy(source), _)
+                    if source.projection.is_empty()
+                        && matches!(body.local_decls()[source.local].ty, Type::Reference(..)) =>
+                {
+                    Some(LoanPlace::of(source).join(&[Elem::Deref]))
+                }
+                _ => None,
+            };
+            assign(local, place);
+        }
+        if let TerminatorKind::Call { destination, .. } = &data.terminator.kind
+            && destination.projection.first() != Some(&ProjectionElem::Deref)
+        {
+            assign(destination.local, None);
+        }
+    }
+    // A parameter refers to the caller's memory until it is assigned.
+    assigned
+        .into_iter()
+        .filter(|(local, _)| body.local_kind(*local) != LocalKind::Argument)
+        .filter_map(|(local, place)| Some((local, place?)))
+        .collect()
 }
 
 /// The operands of an rvalue, each with the type it is cast to, if any.

@@ -22,13 +22,14 @@ use crate::middle::mir::program::{FnSig, MirProgram};
 use crate::middle::mir::syntax::{
     IndirectionKind, Operand, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
 };
-use crate::types::{Mutability, StructTable, Type};
+use crate::types::{StructTable, Type};
 
 use super::super::dataflow::iterate_to_fixpoint;
+use super::BorrowMode;
 use super::access::accesses;
 use super::holds::{Cx, HoldsAnalysis, LoanSet};
 use super::loans::Loans;
-use super::places::{Elem, LoanPlace, may_receive_references};
+use super::places::{Depth, Elem, LoanPlace, Path, may_receive_references};
 
 /// How a function uses part of what a parameter refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -41,17 +42,34 @@ pub(super) enum Use {
 /// below the reference, the empty path being the whole target.
 pub(super) type Uses = BTreeMap<Vec<Elem>, Use>;
 
+/// A reference a function's result may hold, and where it may point.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Returned {
+    /// The part of the result that may hold it: the empty path for a
+    /// returned reference, a field's path for a returned view.
+    pub result: Path,
+    /// The parameter, by position, whose loans it may carry.
+    pub param: usize,
+    /// For a reference parameter, the part of its target the reference
+    /// may point into: everything below that path, behind references too.
+    /// Empty for the whole target, or for a parameter of another type,
+    /// whose loans are all carried.
+    pub target: Path,
+}
+
 /// What a function may do with the references its arguments carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::middle::mir::analysis) struct FnSummary {
-    /// The parameters, by position, a returned reference or view may point
-    /// into: it keeps their loans live while it is used.
-    pub(super) returns_from: BTreeSet<usize>,
+    /// The references a result may hold: it keeps the loans of those
+    /// parameters live while it is used, narrowed to the part of each
+    /// target it may point into.
+    pub(super) returns_from: BTreeSet<Returned>,
     /// For each parameter, by position, the parameters whose references
     /// the callee may store in what that parameter refers to.
     pub(super) stores_into: Vec<BTreeSet<usize>>,
     /// For each parameter, by position, the parts of its target the callee
-    /// may read or write. A call narrows a `&mut` argument to them.
+    /// may read or write: only read, for a `&T`. A call narrows a reference
+    /// argument to them.
     pub(super) uses: Vec<Uses>,
 }
 
@@ -83,7 +101,14 @@ impl FnSummary {
             .map(|(index, _)| index)
             .collect();
         let returns_from = if sig.output.contains_reference(structs) {
-            views.clone()
+            views
+                .iter()
+                .map(|param| Returned {
+                    result: Path::new(),
+                    param: *param,
+                    target: Path::new(),
+                })
+                .collect()
         } else {
             BTreeSet::new()
         };
@@ -113,7 +138,7 @@ impl FnSummary {
     /// Adds `other` to this summary; returns whether it changed.
     fn join(&mut self, other: &Self) -> bool {
         let before = self.clone();
-        self.returns_from.extend(other.returns_from.iter().copied());
+        self.returns_from.extend(other.returns_from.iter().cloned());
         for (into, from) in self.stores_into.iter_mut().zip(&other.stores_into) {
             into.extend(from.iter().copied());
         }
@@ -136,6 +161,7 @@ fn is_public(_def_id: DefId) -> bool {
 /// The summary of every function of `program`.
 pub(in crate::middle::mir::analysis) fn summaries(
     program: &MirProgram,
+    mode: BorrowMode,
 ) -> BTreeMap<DefId, FnSummary> {
     let structs = program.structs();
     let inferred = |def_id: DefId| program.body(def_id).filter(|_| !is_public(def_id));
@@ -158,7 +184,7 @@ pub(in crate::middle::mir::analysis) fn summaries(
             let Some(body) = inferred(def_id) else {
                 continue;
             };
-            let found = infer(program, body, &summaries);
+            let found = infer(program, body, &summaries, mode);
             if let Some(summary) = summaries.get_mut(&def_id) {
                 changed |= summary.join(&found);
             }
@@ -170,27 +196,28 @@ pub(in crate::middle::mir::analysis) fn summaries(
 }
 
 /// The summary of `body`, calls in it understood through `summaries`.
-fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummary>) -> FnSummary {
+fn infer(
+    program: &MirProgram,
+    body: &Body,
+    summaries: &BTreeMap<DefId, FnSummary>,
+    mode: BorrowMode,
+) -> FnSummary {
     let structs = program.structs();
-    let loans = Loans::collect(body, structs);
+    let loans = Loans::collect(body, structs, summaries, mode);
     let cx = Cx {
         body,
         structs,
         loans: &loans,
         summaries,
+        mode,
     };
     let holds = iterate_to_fixpoint(body, HoldsAnalysis { cx: &cx });
     let params: Vec<Local> = body.args_iter().collect();
     let position = |local: Local| params.iter().position(|param| *param == local);
-    let mut_param = |local: Local| {
-        position(local).filter(|_| {
-            matches!(
-                body.local_decls()[local].ty,
-                Type::Reference(_, Mutability::Mut)
-            )
-        })
+    let ref_param = |local: Local| {
+        position(local).filter(|_| matches!(body.local_decls()[local].ty, Type::Reference(..)))
     };
-    let aliases = aliases(body, mut_param);
+    let aliases = &loans.aliases;
     // The parameters whose memory the loans of `set` point into.
     let params_in = |set: &LoanSet| -> Vec<usize> {
         set.iter()
@@ -203,7 +230,8 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
     };
     let mut summary = FnSummary::empty(params.len());
     for (block, data) in body.basic_blocks().iter_enumerated() {
-        let Some(states) = holds.states_in_block(body, block) else {
+        // One state at a time: a block may be long.
+        let Some(mut state) = holds.boundary(block).cloned() else {
             continue;
         };
         for statement_index in 0..=data.statements.len() {
@@ -211,6 +239,13 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
                 block,
                 statement_index,
             };
+            if let Some(previous) = statement_index.checked_sub(1) {
+                let previous = Location {
+                    block,
+                    statement_index: previous,
+                };
+                holds.apply_at(body, &mut state, previous);
+            }
             let accesses = accesses(&cx, location);
             // Making an alias is not a use: what is done through it is.
             let makes_alias = data
@@ -226,8 +261,11 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
                 &accesses.before[..]
             };
             for access in before.iter().chain(&accesses.after) {
-                for (place, write) in access.parts() {
-                    let (index, base) = match (mut_param(place.local), aliases.get(&place.local)) {
+                for (place, write, callee) in access.parts() {
+                    // A part handed to a callee is used as the callee
+                    // uses it: handing it over exclusively does not write.
+                    let write = callee.map_or(write, |used| used == Use::Write);
+                    let (index, base) = match (ref_param(place.local), aliases.get(&place.local)) {
                         (Some(index), _) => (index, &[][..]),
                         (None, Some((index, base))) => (*index, &base[..]),
                         (None, None) => continue,
@@ -238,10 +276,10 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
                             let path = base.iter().chain(below).copied().collect();
                             (path, if write { Use::Write } else { Use::Read })
                         }
-                        // Copying an alias out lets its copy read the target.
-                        None if !write && mut_param(place.local).is_none() => {
-                            (base.to_vec(), Use::Read)
-                        }
+                        // Copying a `&T` parameter or an alias out lets the
+                        // copy read the target. A `&mut` copied out is
+                        // reborrowed, which the reborrow records.
+                        None if !write && access.depth == Depth::Deep => (base.to_vec(), Use::Read),
                         _ => continue,
                     };
                     let entry = summary.uses[index].entry(path).or_insert(used);
@@ -250,10 +288,41 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
             }
         }
         if let TerminatorKind::Return = data.terminator.kind {
-            let state = &states.before[data.statements.len()];
-            summary
-                .returns_from
-                .extend(params_in(&state.locals[RETURN_PLACE]));
+            for (result, set) in state.tree(RETURN_PLACE).iter() {
+                for id in set {
+                    let loan = &loans.loans[*id];
+                    let into_target = loan.param || !loan.place.is_direct();
+                    // A loan made through an alias of a reference parameter,
+                    // like the copy indexing makes, borrows its target too.
+                    let alias = aliases.get(&loan.place.local);
+                    let Some(param) = position(loan.place.local)
+                        .filter(|_| into_target)
+                        .or(alias.map(|(index, _)| *index))
+                    else {
+                        continue;
+                    };
+                    // The part of a reference parameter's target the loan
+                    // borrows, up to the next reference: taking `@b.items`
+                    // touches `b.items`, and `@b.items[0]` its elements.
+                    let base = alias.map_or(&[][..], |(_, base)| &base[..]);
+                    let target = match loan.place.elems.split_first() {
+                        Some((Elem::Deref, rest))
+                            if ref_param(loan.place.local).is_some() || alias.is_some() =>
+                        {
+                            base.iter()
+                                .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
+                                .copied()
+                                .collect()
+                        }
+                        _ => Path::new(),
+                    };
+                    summary.returns_from.insert(Returned {
+                        result: cx.key(result),
+                        param,
+                        target: cx.key(&target),
+                    });
+                }
+            }
             for (index, param) in params.iter().enumerate() {
                 if let Some(stored) = state.callers.get(param) {
                     summary.stores_into[index].extend(params_in(stored));
@@ -261,12 +330,9 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
             }
         }
     }
-    // Only a `&mut` argument is narrowed: any other is used whole.
+    // Only a reference argument is narrowed: any other is used whole.
     for (index, param) in params.iter().enumerate() {
-        if !matches!(
-            body.local_decls()[*param].ty,
-            Type::Reference(_, Mutability::Mut)
-        ) {
+        if !matches!(body.local_decls()[*param].ty, Type::Reference(..)) {
             summary.uses[index] = Uses::from([(Vec::new(), Use::Write)]);
         }
     }
@@ -275,32 +341,46 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
 
 /// A reference into the target of a parameter: the parameter's position,
 /// and the path below the reference.
-type Into = (usize, Vec<Elem>);
+pub(super) type Into = (usize, Vec<Elem>);
 
-/// The locals that only ever hold a reference into the target of a `&mut`
-/// parameter (`mut_param` gives its position), made by copying it or by
-/// borrowing through it, like the copy of its base that indexing makes.
-/// What is done through such a local is done to that target.
+/// The locals that only ever hold a reference into the target of a
+/// reference parameter (`ref_param` gives its position), made by copying
+/// it or by borrowing through it, like the copy of its base that indexing
+/// makes. What is done through such a local is done to that target.
 ///
 /// The return place is not one: what it holds is used by the caller. Nor
 /// is a local whose address is taken: it can be used through that address.
-fn aliases(body: &Body, mut_param: impl Fn(Local) -> Option<usize>) -> BTreeMap<Local, Into> {
+/// A parameter assigned another reference has no aliases: a copy of it may
+/// point anywhere.
+pub(super) fn aliases(
+    body: &Body,
+    ref_param: impl Fn(Local) -> Option<usize>,
+) -> BTreeMap<Local, Into> {
     let mut excluded = BTreeSet::from([RETURN_PLACE]);
+    let mut rebound = BTreeSet::new();
     for data in body.basic_blocks().iter() {
         for statement in &data.statements {
-            if let StatementKind::Assign(assign) = &statement.kind
-                && let Rvalue::AddressOf(_, _, source) = &assign.1
-                && source.projection.first() != Some(&ProjectionElem::Deref)
-            {
-                excluded.insert(source.local);
+            if let StatementKind::Assign(assign) = &statement.kind {
+                if let Rvalue::AddressOf(_, _, source) = &assign.1
+                    && source.projection.first() != Some(&ProjectionElem::Deref)
+                {
+                    excluded.insert(source.local);
+                }
+                if assign.0.projection.first() != Some(&ProjectionElem::Deref) {
+                    rebound.insert(assign.0.local);
+                }
             }
         }
+        if let TerminatorKind::Call { destination, .. } = &data.terminator.kind {
+            rebound.insert(destination.local);
+        }
     }
+    let ref_param = |local: Local| ref_param(local).filter(|_| !rebound.contains(&local));
     let mut found: BTreeMap<Local, Option<Into>> = BTreeMap::new();
     // An alias of an alias is found a round after it.
     for _ in 0..=body.local_decls().len() {
         let resolve = |local: Local, path: &[Elem]| -> Option<Into> {
-            if let Some(index) = mut_param(local) {
+            if let Some(index) = ref_param(local) {
                 return Some((index, path.to_vec()));
             }
             let (index, base) = found.get(&local)?.as_ref()?;

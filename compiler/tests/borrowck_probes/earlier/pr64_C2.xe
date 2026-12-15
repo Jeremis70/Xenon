@@ -1,0 +1,13 @@
+struct Bag { i32 items; u32 count; }
+struct W { &Bag r; }
+fn first(&Bag b) -> &i32 { return @b.items; }
+fn p1(&Bag b) -> &i32 { let &Bag c = b; return @c.items; }
+fn p2(&Bag b) -> &i32 { return first(b); }
+fn p3(&Bag b) -> &i32 { let W w = W(r = b); return @w.r.items; }
+fn p4(&Bag b) -> &i32 { if b.count > 0 { return @b.items; } return @b.items; }
+fn t1(&mut Bag b) -> i32 { let &mut i32 items = @b.items; let &i32 n = p1(b); items = 2; return n; }
+fn t2(&mut Bag b) -> i32 { let &mut i32 items = @b.items; let &i32 n = p2(b); items = 2; return n; }
+fn t3(&mut Bag b) -> i32 { let &mut i32 items = @b.items; let &i32 n = p3(b); items = 2; return n; }
+fn t4(&mut Bag b) -> i32 { let &mut i32 items = @b.items; let &i32 n = p4(b); items = 2; return n; }
+#[entry]
+fn main() -> u8 { return 0; }

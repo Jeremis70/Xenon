@@ -76,18 +76,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `&mut T` loan, never both. A `&mut` is exclusive: while it is live, the
   place is not read or written any other way; while a `&T` is live, the
   place is not written. Borrows end at their last use, path by path.
-  Copying a `&mut` reborrows it, and the `&mut` a method call takes of its
-  receiver only takes effect at the call (`list.push(list.length)`); so
-  does the target of an assignment, which its value may read
-  (`a[0] = a[2]`). Assigning a new reference to a variable ends the
+  Copying a `&mut` reborrows it, and the `&mut` a call takes of its
+  receiver or of an argument only takes effect at the call
+  (`list.push(list.length)`, `add(@list, list.length)`, `add(a, size(a))`); so does the
+  target of an assignment, which its value may read (`a[0] = a[2]`). Assigning a new reference to a variable ends the
   reborrows taken through its old one. A `&mut` cannot be copied out
   through a `&`, so an array of `&mut` cannot be walked by a `for` loop
-  with a variable. Distinct fields are separate places; the elements of an
-  array are one.
+  with a variable. Distinct fields are separate places, and so are the
+  elements of an array at distinct indices known at compile time
+  (`@a[0]` and `@a[1]`); other elements of an array count as one. The
+  parts of a view (a struct, tuple or array holding references) carry
+  their own loans: using `p.a` keeps only the loans of `p.a` live, and
+  assigning a reference field ends the loan of the reference it replaces
+  (`v.r = @y` stops borrowing `x`).
   A call is understood from what the callee's body does, recursion
-  included: a returned reference keeps borrowed only the arguments it may
-  point into, and a method conflicts only with loans of the fields of
-  `self` it reads or writes. Functions without a body are understood from
+  included: a returned reference or view keeps borrowed only the parts of
+  the arguments it may point into (after `let &u32 c = b.count_ref();`,
+  `b.items` may be written while `c` is used), and a method conflicts only with loans of the fields of
+  `self` it reads or writes; so does a function with those of the
+  reference arguments it is given. Through a `&mut`, the parts the callee
+  touches are taken exclusively, even those it only reads. Functions without a body are understood from
   their signature. A reference may not outlive what it refers
   to: returning or storing a reference to a local, a by-value parameter or
   a temporary is an error, and so is using a reference to a local after
@@ -98,8 +106,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   `let i32 a, b = 0, 1;`. Either every name has its own type or only the
   first one does; mixing the two is an error.
 
+### Fixed
+
+- The borrow check followed a reference stored by a call one level short:
+  after `link(@pc, @x)` where `link(&mut &mut C cc, &i32 r)` stores `r`
+  in `cc.cur`, `x` was not kept borrowed by the `C` that `pc` points to.
+  What a call stores, and where, now covers everything its arguments
+  reach through `&mut` references.
+- The borrow check lost a store made behind a `&mut` held by a parameter
+  passed by value: in `fn f(H h, &i32 r) { var &mut C pc = h.c; link(@pc,
+  r); }`, with `H` holding a `&mut C`, neither `f`'s caller nor the check
+  of `f` saw `r` stored into the caller's `C`, so the caller could write
+  what `r` borrows while the `C` still referred to it, or `f` could leave
+  it pointing to a local. A parameter whose type holds a `&mut` anywhere,
+  in a field, tuple or array element, now counts as written through.
+
 ### Changed
 
+- The borrow check keeps far less state: one state per block instead of
+  one per statement, without entries for locals that carry no reference.
+  A 4.8k-line function is checked in a third of the time and in 130 MB
+  instead of 2.9 GB.
 - A `for` loop over an array that is a variable borrows it, like any
   other place: the body cannot write it while another element may be read.
   Loop over a range of indexes to write it.

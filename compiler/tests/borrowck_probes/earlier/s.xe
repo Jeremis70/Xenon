@@ -1,0 +1,1 @@
+#[entry] fn m() { let (i32, i32, i32) triple = (1, 2, 3); let i32 a, _, c = triple; }

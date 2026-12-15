@@ -194,25 +194,83 @@ Built MIR, one body at a time:
   holds), each `&mut T` cast to a `&T` (a shared reborrow), and one
   *parameter loan* per parameter carrying references, which stands for
   whatever the caller lent and never conflicts. A loan's place folds array
-  indices into one element (`places::LoanPlace`). The copy of a `&mut`
+  indices into one element (`places::LoanPlace`), except constant ones
+  (`Elem::Index`): before the check, `places::constant_indices` rewrites
+  each index whose local `known_panics::constant_locals` gives a value
+  (defined once, from constants, address never taken) into a
+  `ConstantIndex`, in a copy of the body. Summaries are inferred from the
+  bodies as built, so they keep `[_]`. The copy of a `&mut`
   into a compiler temporary assigned once and only used through, like the
   copy of a base reference indexing makes, borrows only the path its uses
   share: shared if it is only read through, two-phase if it is written
   through (`temp_use`). A compiler temporary is not copied again to index
   through it (`as_stable_place`): nothing can change it.
-- `holds` is a forward analysis of which loans each local's value may
-  carry, and which are stored in the caller's memory through each
-  parameter. Assigning a whole local replaces its set, writing a part adds
-  to it, and writing through a reference adds to whatever the reference's
-  loans point into. A reference made through other references carries
-  their loans too. Assigning a whole local also drops the loans taken
-  through the references it held (`kill_through`): they can no longer be
-  reached through it, and what they depend on is carried with them.
-- Local liveness (`liveness::LocalLiveness`, per statement) gives the
-  locals used later. The loans live at a point are those the live locals
-  carry, those stored in the caller's memory, and, to a fixed point, those
-  stored in a local a live loan borrows. A loan is therefore live only
-  along paths that reach a use of it.
+
+  A loan may be *narrowed* to a path below its place (`Loan::narrows`,
+  `Loans::narrowed`, `Loans::root`): the same borrow, made by the same
+  expression, of a smaller place. They are all made before the analysis.
+  Each parameter loan is narrowed to every path below a reference in the
+  body (`narrow_params`), for loads from the caller's memory and for the
+  chain of a reference made through the parameter. At each call whose
+  summary says the result points into part of an argument's target, the
+  loans whose place is exactly what the argument refers to
+  (`Loans::pointees`: `*arg`, and the place of the `@place` or reference
+  copied into a local assigned once) are narrowed to that part, to a fixed
+  point (`narrow_results`). Storage errors are reported once per root
+  loan.
+
+  Every loan also has a *deep twin* (`Loan::deep`, `Loans::deep`): the
+  same borrow, for a reference that points somewhere at or below its
+  place, or behind the references there. A reference made through others
+  carries the deep twins of their loans (`Cx::chain`), except the loan of
+  the parameter its place goes through, behind no other reference,
+  narrowed to exactly that place. A call's result and what it stores, and
+  where, are deep too. `Cx::memories` follows deep loans to everything
+  they reach (only through `&mut` when writing); `store` adds at the root
+  of each such part, and `load` reads all of it.
+- `holds` is a forward analysis of which loans each part of each local's
+  value may carry (`holds::Tree`: loans by `places::Path`, a list of
+  fields and indices that stops at a reference), and which are stored in
+  the caller's memory through each parameter. Its state is sparse: a
+  local carrying nothing has no entry. Only the states at block entries
+  are kept; the check and `infer` walk a block again from its entry, one
+  state at a time, so memory grows with the number of blocks, not of
+  statements (`tests/borrowck_stress.rs` measures a long function).
+  Aggregates put each operand's tree under its field or constant index,
+  and a copy keeps the paths of what it copies (a reborrow sits at the
+  path of the `&mut` it reborrows). Assigning a whole local replaces its
+  tree; assigning a part known exactly (fields, constant indices) splits
+  an entry around it into the fields of its struct or tuple, then
+  replaces what is at and below it; a part at a runtime index only adds.
+  Writing through a reference adds at the path it points to. A
+  reference made through other references carries their loans too.
+  Assigning a local or a part also drops the loans taken through the
+  references it held (`kill_through`): they can no longer be reached
+  through it, and what they depend on is carried with them. Reading
+  through a reference reads only the part of the memory it points into:
+  a loan of `x.p` reaches the entries of `x` overlapping `p`. A reference
+  made through a reference parameter, or an alias of one, carries that
+  parameter's loan narrowed to the part it is made in (`@b.count` carries
+  it for `b.count`), and a reference loaded from the caller's memory
+  carries it narrowed to the part loaded from, or to the longest prefix
+  narrowed (`Memory::Caller` keeps the path). At a call, the result's tree
+  is built from `returns_from`: under each result path, the loans of the
+  argument, those borrowing exactly what it refers to narrowed to the
+  target path.
+- `live::PlaceLiveness` is liveness per part: the paths of each local a
+  later statement may read. Reading `v.q`, or through the reference at
+  `v.q`, reads `v.q`; reading, copying or taking the address of `v`
+  reads all of it. Assigning `v.q` kills it (splitting a live part around
+  it into fields). The loans live at a point are those the live parts
+  carry, those stored in the caller's memory, and, to a fixed point,
+  those stored in the parts of locals a live loan borrows. A loan is
+  therefore live only along paths that reach a use of it.
+- `BorrowMode::Whole` (`-Z borrowck=whole`, `analyze_program_with_mode`)
+  makes every path empty: the check before per-field loans, kept to
+  compare with. `tests/borrowck.rs` runs every case in both modes, and the
+  probes of `tests/borrowck_probes` and the doc examples too: the precise
+  mode reports no error the old one does not, and accepts more only for
+  the programs listed, each with why it is sound.
 - The check walks every statement and terminator, classifies each access
   (read, write, shallow or deep, borrow, reservation and activation of a
   two-phase loan), and compares it with the live loans. A shallow write
@@ -227,10 +285,14 @@ Built MIR, one body at a time:
   a parameter's target a reference into that same target is checked like
   the assignment would be (`SelfReference`).
 - `summary::FnSummary` says what a call does with its arguments: the
-  parameters the result may point into (`returns_from`), the parameters
+  references the result may hold (`returns_from`, a set of
+  `summary::Returned`: the result path that holds it, the parameter, and
+  for a reference parameter the path in its target it points into,
+  everything below that path included, behind references too), the parameters
   whose references may be stored in each parameter's target
-  (`stores_into`), and the parts of each `&mut` parameter's target the
-  callee reads or writes (`uses`, paths below the reference). A function
+  (`stores_into`), and the parts of each reference parameter's target
+  the callee reads or writes (`uses`, paths below the reference; only
+  reads for a `&T`). A function
   without a body, or a public one (`is_public`, false until `pub`
   exists), gets the conservative summary of its signature: the result
   carries every reference argument's loans, each `&mut` argument leading
@@ -244,9 +306,14 @@ Built MIR, one body at a time:
   result, until a round changes nothing: the least fixed point, recursion
   included. `infer` reads `returns_from` and `stores_into` off the holds
   state at each `return` (the parameter loans in `_0` and in each
-  parameter's caller memory), and `uses` off the accesses of every
+  parameter's caller memory; for `returns_from`, also the loans made
+  through a reference parameter or an alias of one, with the path of
+  each entry of `_0` and the path below the parameter's reference, cut at
+  the next deref), and `uses` off the accesses of every
   statement (`access::accesses`, the same the check uses) to places
-  behind a `&mut` parameter, cut at the next deref. A local only ever
+  behind a reference parameter, cut at the next deref. Reading such a
+  parameter, or an alias of one, whole (a deep read of the local) uses
+  its target whole. A local only ever
   assigned a copy of such a parameter, or a reference made through one
   (the base copy indexing makes, a receiver's temporary, `var &mut T o =
   self;`), is an alias: making it is not a use, and what is done through
@@ -255,17 +322,31 @@ Built MIR, one body at a time:
   whole target, so a function returning or storing a `&mut` parameter
   uses its target whole.
 
-  At a call, the access that hands a `&mut` argument to the callee is
-  narrowed to its `uses` (`access::Narrow`): the reborrow of a `&mut`
-  variable passed on, and the reservation (reads only) and activation of
-  a receiver's two-phase loan. The loan itself still covers the whole
-  target.
-- The two-phase `&mut` of a method receiver, or of the array a
-  multi-index assignment writes, is marked on its temporary
-  (`LocalDecl::two_phase_borrow`). It is reserved (a read) while, of the
-  live locals, only that temporary carries it, and activated (a write) by
-  the call that uses it, or after the value of the first assignment
-  through it is read.
+  At a call, the access that hands a reference argument to the callee is
+  narrowed to its `uses` (`access::Narrow`): the reservation (reads only)
+  and activation of a two-phase argument, the read through a `&T`
+  passed on, and any access that makes a compiler temporary only passed
+  to the call (`Loans::arg_temps`): the borrow of `@place`, or the
+  conversion of a `&mut` to a `&T`. The loan itself still covers the
+  whole target. A `&mut` handed over (borrowed, or activated) takes every
+  part in its `uses` exclusively, read or written (`Access::parts`): only
+  a `&T` is narrowed to reads, so a `&mut` never sits beside a live `&T`.
+- A two-phase `&mut` (`loans::TwoPhase`) is reserved (a read) until it is
+  activated (a write). The `&mut` of a method receiver, of an `@place`
+  passed to a `&mut` parameter, or of the array a multi-index assignment
+  writes is marked on its temporary (`LocalDecl::two_phase_borrow`, set
+  by type checking on `AddressOf`). It is reserved while, of the live
+  locals, only that temporary carries it, and activated by the call that
+  uses it, or after the value of the first assignment through it is read.
+  The reborrow a call makes of a `&mut` local passed on as an argument has
+  no temporary: it is reserved while no live local carries it, and
+  activated by that call. When a later argument has side effects, that
+  `&mut` is first copied to a temporary only passed to the call
+  (`Loans::arg_temps`); the copy's reborrow is two-phase on that
+  temporary. A call activates all its arguments together, after
+  evaluating them, so two of them conflict: an activation conflicts with
+  any overlapping loan passed to the same call, whatever the callee's
+  `uses`.
 - Local liveness, like the holds analysis, ignores branches a constant
   condition rules out.
 

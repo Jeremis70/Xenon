@@ -1,0 +1,6 @@
+#[entry] fn main() -> u8 {
+    let u8 c;
+    c = 1;
+    c = 2;
+    return c;
+}

@@ -1,0 +1,7 @@
+struct Rect {
+    f64 width;
+    f64 height;
+}
+
+#[entry]
+fn __doc_main() {}

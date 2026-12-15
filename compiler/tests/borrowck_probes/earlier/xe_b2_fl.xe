@@ -1,0 +1,7 @@
+fn f() -> i32 {
+ var [4]i32 a = [1, 2, 3, 4];
+ for i32 v in a {
+ a[0] = v;
+ }
+ return 0; }
+#[entry] fn main() -> u8 { return 0; }

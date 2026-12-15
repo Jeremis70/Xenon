@@ -1,0 +1,9 @@
+#[entry]
+fn main() {
+let usize address = 0xFFFFFFFF;
+let *u32 p = address as *u32; // the address stored in `address`
+let *usize q = @address;      // the address of the variable `address`
+let usize back = p as usize;
+let *u8 bytes = p as *u8;     // pointer to pointer
+let *mut u8 raw = bytes as *mut u8;   // casts may add `mut`
+}

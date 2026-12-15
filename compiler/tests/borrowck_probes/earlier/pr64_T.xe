@@ -1,0 +1,9 @@
+struct Bag { i32 items; u32 count; }
+struct Arr { [2]i32 items; u32 count; }
+fn first(&Bag b) -> &i32 { return @b.items; }
+fn elem(&Arr b) -> &i32 { return @b.items[0]; }
+fn t1(&mut Bag b) -> i32 { let &mut i32 items = @b.items; let &i32 n = first(b); items = 2; return n; }
+fn t2(&mut Arr b) -> i32 { let &mut [2]i32 items = @b.items; let &i32 n = elem(b); items[0] = 2; return n; }
+fn t3(&mut Bag b) -> i32 { let &mut i32 items = @b.items; let &i32 n = first(@b); items = 2; return n; }
+#[entry]
+fn main() -> u8 { var Arr a = Arr(items = [1, 2], count = 0); let &mut [2]i32 items = @a.items; let &i32 n = elem(@a); items[0] = 2; let i32 k = n; return 0; }

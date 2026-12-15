@@ -1,0 +1,395 @@
+//! Red-team cases for the borrow check: programs it once accepted though
+//! they break its rule, now rejected. Two roots, each with several
+//! programs:
+//!
+//! - **A store or load at the wrong path** (per-part loans only, the old
+//!   whole-value mode rejected these): a reference made through another
+//!   reference (`@ps.v`) carried the loan of what that reference points to
+//!   (`s2`) as if it pointed there exactly, so a write through `r.r` was
+//!   recorded at field 0 of `s2`, `s2.w`, not at `s2.v.r`. It now carries
+//!   that loan's deep twin, which says only that it points somewhere in
+//!   `s2`.
+//! - **A reference two levels behind an argument** (both modes): a callee
+//!   storing through `cc.cur` with `cc: &mut &mut C`, or through `h.c.cur`
+//!   with `h: &mut H`, had its store recorded in what the argument's own
+//!   loans point into, `pc` or `hh`, not in the `C` behind it. What a call
+//!   stores, and where, and what its result carries, are now deep loans:
+//!   stored at the root of what they borrow and behind the `&mut`
+//!   references there.
+//!
+//! A third root, also closed: a deep store found the loan of a parameter
+//! passed by value that holds a `&mut` (`H h` with `&mut C c`, `[1]&mut
+//! C a`) and did not follow it, as only a `&mut` parameter's loan counted
+//! as one written through.
+
+use xenonc::middle::mir::analysis::{BorrowMode, analyze_program_with_mode};
+use xenonc::middle::mir::{MirProgram, build_mir};
+use xenonc::middle::target::TargetSpec;
+use xenonc::middle::typecheck::check_program;
+use xenonc::{frontend::lexer::lex, frontend::parser::Parser};
+
+const TARGET: TargetSpec = TargetSpec::new(64);
+
+const PRELUDE: &str = "struct V { &i32 r; }\n\
+    struct M { &mut i32 r; }\n\
+    struct C { &i32 cur; }\n\
+    struct S2 { V w; V v; }\n\
+    fn use_v(V v) {}\n\
+    fn use_i(i32 v) {}\n\
+    fn cond() -> bool { return true; }\n";
+
+fn built(src: &str) -> MirProgram {
+    let src = format!("{PRELUDE}{src}");
+    let tokens = lex(&src).expect("lexing should succeed");
+    let ast = Parser::new(&tokens)
+        .parse_program()
+        .expect("parsing should succeed");
+    let thir = check_program(&ast, &TARGET)
+        .unwrap_or_else(|error| panic!("type checking should succeed: {error:?}\n{src}"));
+    build_mir(&thir).expect("MIR construction should succeed")
+}
+
+/// Asserts that the borrow check rejects `src` with an error whose
+/// message contains `needle`, in both modes: the fixes for these holes
+/// are shared by the old whole-value mode, so it must report it too.
+fn rejects(src: &str, needle: &str) {
+    for mode in [BorrowMode::Places, BorrowMode::Whole] {
+        let mut program = built(src);
+        let errors = match analyze_program_with_mode(&mut program, &TARGET, mode) {
+            Ok(()) => {
+                panic!("accepted in {mode:?}, expected an error containing `{needle}`\n{src}")
+            }
+            Err(errors) => errors,
+        };
+        assert!(
+            errors
+                .0
+                .iter()
+                .any(|error| error.kind.to_string().contains(needle)),
+            "no error in {mode:?} contains `{needle}`: {errors}\n{src}"
+        );
+    }
+}
+
+/// `body` as the body of the entry function.
+fn main_with(items: &str, body: &str) -> String {
+    format!("{items}\n#[entry]\nfn main() -> u8 {{ {body} return 0; }}")
+}
+
+// ── A store or load through a reference made through another one ─────────────
+
+/// `r` points to `s2.v`; the store of `@x` into `r.r` is recorded at
+/// `s2.w`, so writing `x` is allowed while `s2.v.r` still refers to it.
+#[test]
+fn store_through_a_reference_made_through_another() {
+    rejects(
+        &main_with(
+            "",
+            "var i32 x = 1; var i32 y = 2; var i32 z = 3; \
+             var S2 s2 = S2(w = V(r = @z), v = V(r = @y)); \
+             var &mut S2 ps = @s2; \
+             let &mut V r = @ps.v; \
+             r.r = @x; \
+             x = 5; \
+             use_v(s2.v);",
+        ),
+        "cannot write `x`",
+    );
+}
+
+/// The same with a local whose block ends: `s2.v.r` dangles.
+#[test]
+fn store_through_a_reference_made_through_another_dangles() {
+    rejects(
+        &main_with(
+            "",
+            "var i32 y = 2; var i32 z = 3; \
+             var S2 s2 = S2(w = V(r = @z), v = V(r = @y)); \
+             var &mut S2 ps = @s2; \
+             if cond() { let i32 inner = 4; let &mut V r = @ps.v; r.r = @inner; } \
+             use_v(s2.v);",
+        ),
+        "`inner` is used after its block ends",
+    );
+}
+
+/// A `&mut` stored the same way: `x` is read while `s.m.r`, a `&mut` to
+/// it, is used again.
+#[test]
+fn mut_stored_through_a_reference_made_through_another() {
+    rejects(
+        &main_with(
+            "struct PM { i32 k; M m; }",
+            "var i32 x = 1; var i32 y = 2; \
+             var PM s = PM(k = 0, m = M(r = @y)); \
+             var &mut PM ps = @s; \
+             let &mut M r = @ps.m; \
+             r.r = @x; \
+             let i32 seen = x; \
+             s.m.r = 7; \
+             use_i(seen);",
+        ),
+        "cannot read `x`",
+    );
+}
+
+/// A nested field: the store is recorded at `o.w`, not `o.inn.v.r`.
+#[test]
+fn store_through_a_reference_to_a_nested_field() {
+    rejects(
+        &main_with(
+            "struct In { i32 pad; V v; } struct Out { V w; In inn; }",
+            "var i32 x = 1; var i32 y = 2; var i32 z = 3; \
+             var Out o = Out(w = V(r = @z), inn = In(pad = 0, v = V(r = @y))); \
+             var &mut Out po = @o; \
+             let &mut V r = @po.inn.v; \
+             r.r = @x; \
+             x = 5; \
+             use_v(o.inn.v);",
+        ),
+        "cannot write `x`",
+    );
+}
+
+/// A call result carrying a loan of all of `s2`, as `ps` is assigned
+/// twice and its loans are not narrowed: the store lands at `s2.w`.
+#[test]
+fn store_through_a_call_result_carrying_a_whole_loan() {
+    rejects(
+        &main_with(
+            "fn get_v(&mut S2 s) -> &mut V { return @s.v; }",
+            "var i32 x = 1; var i32 y = 2; var i32 z = 3; \
+             var S2 s2 = S2(w = V(r = @z), v = V(r = @y)); \
+             var &mut S2 ps = @s2; \
+             if cond() { ps = @s2; } \
+             let &mut V r = get_v(ps); \
+             r.r = @x; \
+             x = 5; \
+             use_v(s2.v);",
+        ),
+        "cannot write `x`",
+    );
+}
+
+/// The load side: `q = r.r` reads what `s2.w` carries, the loan on `z`,
+/// not the one on `y` that `s2.v.r` holds.
+#[test]
+fn load_through_a_reference_made_through_another() {
+    rejects(
+        &main_with(
+            "",
+            "var i32 x = 1; var i32 y = 2; var i32 z = 3; \
+             var S2 s2 = S2(w = V(r = @z), v = V(r = @y)); \
+             var &mut S2 ps = @s2; \
+             let &mut V r = @ps.v; \
+             let &i32 q = r.r; \
+             y = 5; \
+             use_i(q);",
+        ),
+        "cannot write `y`",
+    );
+}
+
+/// The same through `&` only: the most ordinary way to write it.
+#[test]
+fn load_through_a_shared_reference_made_through_another() {
+    rejects(
+        &main_with(
+            "",
+            "var i32 y = 2; var i32 z = 3; \
+             var S2 s2 = S2(w = V(r = @z), v = V(r = @y)); \
+             let &S2 ps = @s2; \
+             let &V r = @ps.v; \
+             let &i32 q = r.r; \
+             y = 5; \
+             use_i(q);",
+        ),
+        "cannot write `y`",
+    );
+}
+
+// ── A reference two levels behind an argument ──────────────────────────────────
+
+/// `link` stores `@x` into `cobj.cur`, behind `pc`; the caller records it
+/// in `pc`, dead after the call.
+#[test]
+fn callee_stores_behind_a_reference_to_a_reference() {
+    rejects(
+        &main_with(
+            "fn link(&mut &mut C cc, &i32 r) { cc.cur = r; }",
+            "var i32 x = 1; var i32 y = 2; \
+             var C cobj = C(cur = @y); \
+             var &mut C pc = @cobj; \
+             link(@pc, @x); \
+             x = 5; \
+             use_i(cobj.cur);",
+        ),
+        "cannot write `x`",
+    );
+}
+
+/// The same through a struct field: recorded in `hh`, not `cobj`.
+#[test]
+fn callee_stores_behind_a_reference_field() {
+    rejects(
+        &main_with(
+            "struct H { &mut C c; } fn link(&mut H h, &i32 r) { h.c.cur = r; }",
+            "var i32 x = 1; var i32 y = 2; \
+             var C cobj = C(cur = @y); \
+             var H hh = H(c = @cobj); \
+             link(@hh, @x); \
+             x = 5; \
+             use_i(cobj.cur);",
+        ),
+        "cannot write `x`",
+    );
+}
+
+/// `cobj.cur` is left pointing to `inner` after its block.
+#[test]
+fn callee_stores_a_block_local_behind_a_reference_to_a_reference() {
+    rejects(
+        &main_with(
+            "fn link(&mut &mut C cc, &i32 r) { cc.cur = r; }",
+            "var i32 y = 2; \
+             var C cobj = C(cur = @y); \
+             if y > 0 { let i32 inner = 3; var &mut C pc = @cobj; link(@pc, @inner); } \
+             use_i(cobj.cur);",
+        ),
+        "`inner` is used after its block ends",
+    );
+}
+
+/// A local escapes into the caller's `C` through `out`.
+#[test]
+fn callee_stores_a_local_into_the_caller_two_levels_down() {
+    rejects(
+        &main_with(
+            "fn link(&mut &mut C cc, &i32 r) { cc.cur = r; } \
+             fn g(&mut C out) { let i32 local = 1; var &mut C pc = out; link(@pc, @local); }",
+            "",
+        ),
+        "`local` is a local variable and ends with the function",
+    );
+}
+
+/// A `&mut` to `x` stored in `cobj.cur`: `x` is read while it is used.
+#[test]
+fn callee_stores_a_mut_behind_a_reference_to_a_reference() {
+    rejects(
+        &main_with(
+            "fn link(&mut &mut M cc, &mut i32 r) { cc.r = r; }",
+            "var i32 x = 1; var i32 y = 2; \
+             var M cobj = M(r = @y); \
+             var &mut M pc = @cobj; \
+             link(@pc, @x); \
+             let i32 seen = x; \
+             cobj.r = 7; \
+             use_i(seen);",
+        ),
+        "cannot read `x`",
+    );
+}
+
+/// A result two levels behind its argument carries only the loan of `ps`:
+/// the store through it is recorded in `ps`, not `s2`.
+#[test]
+fn store_through_a_result_two_levels_behind_its_argument() {
+    rejects(
+        &main_with(
+            "fn get_v(&mut &mut S2 pp) -> &mut V { return @pp.v; }",
+            "var i32 x = 1; var i32 y = 2; var i32 z = 3; \
+             var S2 s2 = S2(w = V(r = @z), v = V(r = @y)); \
+             var &mut S2 ps = @s2; \
+             let &mut V r = get_v(@ps); \
+             r.r = @x; \
+             x = 5; \
+             use_v(s2.v);",
+        ),
+        "cannot write `x`",
+    );
+}
+
+// ── A `&mut` behind a parameter passed by value (closed) ───────────────────────
+//
+// `Cx::memories`, when writing, follows a reference stored in memory only if
+// it can write through it (`writes_through`). For a parameter loan, that
+// asked whether the parameter's own type was `&mut`, so the loan of a
+// parameter passed by value holding a `&mut` (`H h` with `&mut C c`,
+// `[1]&mut C a`) was skipped: a deep store reaching memory that held it
+// (`pc = h.c`, then a store behind `pc`) was never recorded in the caller's
+// memory, nor seen by the escape check at `return` or the callee's summary
+// (`stores_into`). Both modes accepted these. `writes_through` now asks
+// whether the parameter's type holds a `&mut` anywhere.
+
+/// `link` stores `@x` behind `pc`, which holds `h.c`, the caller's `cobj`:
+/// `f`'s summary says it stores nothing, so `x` is written while
+/// `cobj.cur` still refers to it.
+#[test]
+fn callee_stores_behind_a_by_value_parameter() {
+    rejects(
+        &main_with(
+            "struct H { &mut C c; i32 k; } \
+             fn link(&mut &mut C cc, &i32 r) { cc.cur = r; } \
+             fn f(H h, &i32 r) { var &mut C pc = h.c; link(@pc, r); }",
+            "var i32 x = 1; var i32 y = 2; \
+             var C cobj = C(cur = @y); \
+             f(H(c = @cobj, k = 0), @x); \
+             x = 5; \
+             use_i(cobj.cur);",
+        ),
+        "cannot write `x`",
+    );
+}
+
+/// The same through an array passed by value: `a[0]` is the caller's
+/// `cobj`.
+#[test]
+fn callee_stores_behind_a_by_value_array_parameter() {
+    rejects(
+        &main_with(
+            "fn link(&mut &mut C cc, &i32 r) { cc.cur = r; } \
+             fn f([1]&mut C a, &i32 r) { var &mut C pc = a[0]; link(@pc, r); }",
+            "var i32 x = 1; var i32 y = 2; \
+             var C cobj = C(cur = @y); \
+             f([@cobj], @x); \
+             x = 5; \
+             use_i(cobj.cur);",
+        ),
+        "cannot write `x`",
+    );
+}
+
+/// The same with a local of `f`: the caller's `cobj.cur` is left pointing
+/// to `local` after `f` returns.
+#[test]
+fn callee_stores_a_local_behind_a_by_value_parameter() {
+    rejects(
+        &main_with(
+            "struct H { &mut C c; i32 k; } \
+             fn link(&mut &mut C cc, &i32 r) { cc.cur = r; } \
+             fn f(H h) { let i32 local = 1; var &mut C pc = h.c; link(@pc, @local); }",
+            "",
+        ),
+        "`local` is a local variable and ends with the function",
+    );
+}
+
+/// Without a store in a callee: `q`, the result of `getc`, points behind
+/// `w.pc`, which holds `h.c`. The store through `q` goes to the root of
+/// `w` and behind the `&mut` there, but not behind the parameter loan of
+/// `h` it finds, so `local` escapes into the caller's `C`.
+#[test]
+fn store_through_a_result_behind_a_by_value_parameter() {
+    rejects(
+        &main_with(
+            "struct H { &mut C c; i32 k; } \
+             struct PC { &mut C pc; i32 k; } \
+             fn getc(&mut PC w) -> &mut C { return w.pc; } \
+             fn f(H h) { let i32 local = 3; var PC w = PC(pc = h.c, k = 0); \
+             let &mut C q = getc(@w); q.cur = @local; }",
+            "",
+        ),
+        "`local` is a local variable and ends with the function",
+    );
+}

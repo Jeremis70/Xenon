@@ -32,9 +32,10 @@ mod liveness;
 mod runtime;
 mod zero_sized;
 
-pub use borrowck::{AccessDesc, BorrowConflict, RefOrigin};
+pub use borrowck::{AccessDesc, BorrowConflict, BorrowMode, RefOrigin};
 pub use flow::{
-    AnalysisError, AnalysisErrorKind, AnalysisErrors, ErrorLabel, analyze_program, reachable_blocks,
+    AnalysisError, AnalysisErrorKind, AnalysisErrors, ErrorLabel, analyze_program,
+    analyze_program_with_mode, reachable_blocks,
 };
 pub use known_panics::{KnownPanic, KnownPanicsError, check_known_panics};
 pub use liveness::{Liveness, LocalLiveness, analyze_liveness};

@@ -10,7 +10,8 @@ use crate::frontend::lexer::lex;
 use crate::frontend::parser::Parser;
 use crate::middle::mir::MirProgram;
 use crate::middle::mir::analysis::{
-    OverflowMode, RuntimeCheckPolicy, analyze_program, check_known_panics, normalize_runtime_checks,
+    BorrowMode, OverflowMode, RuntimeCheckPolicy, analyze_program_with_mode, check_known_panics,
+    normalize_runtime_checks,
 };
 use crate::middle::mir::build::build_mir;
 use crate::middle::mir::pretty::mir_program_to_string;
@@ -247,6 +248,29 @@ fn parse_source(session: &Session) -> Result<ParsedSource, Failure> {
     })
 }
 
+/// The borrow check's mode from the `-Z` options: `-Z borrowck=whole`
+/// keeps whole-value loans, as before per-field loans, so a program that
+/// the precise check gets wrong can still be built without a revert.
+fn borrow_mode(unstable: &[String]) -> Result<BorrowMode, Failure> {
+    let mut mode = BorrowMode::default();
+    for flag in unstable {
+        let Some(value) = flag.strip_prefix("borrowck=") else {
+            continue;
+        };
+        mode = match value {
+            "places" => BorrowMode::Places,
+            "whole" => BorrowMode::Whole,
+            _ => {
+                return Err(internal(
+                    "usage",
+                    format!("unknown borrow check mode `{value}`: expected `places` or `whole`"),
+                ));
+            }
+        };
+    }
+    Ok(mode)
+}
+
 /// Runs the frontend and the MIR pipeline up to Runtime MIR, reporting any
 /// error.
 fn lower_to_runtime_mir(session: &Session, target: &TargetSpec) -> Result<MirProgram, Failure> {
@@ -263,7 +287,8 @@ fn lower_to_runtime_mir(session: &Session, target: &TargetSpec) -> Result<MirPro
     })?;
     let mut mir = build_mir(&thir)
         .map_err(|error| internal("compiler", format!("MIR lowering failed: {error}")))?;
-    analyze_program(&mut mir, target).map_err(|errors| {
+    let mode = borrow_mode(&session.unstable)?;
+    analyze_program_with_mode(&mut mir, target, mode).map_err(|errors| {
         emitter.analysis_errors(&errors);
         Failure::Reported
     })?;

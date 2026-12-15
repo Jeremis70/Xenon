@@ -1,0 +1,2 @@
+fn f() -> i32 { var [3]i32 a = [1, 2, 3]; let &i32 r = @a[2]; a[0, 1] = 5; return r; }
+#[entry] fn main() -> u8 { return 0; }

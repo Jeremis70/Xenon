@@ -1,0 +1,6 @@
+#[entry]
+fn main() {
+let u64 x = 42;
+var u64 total = 0;
+total += x;
+}

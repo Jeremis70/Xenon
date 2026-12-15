@@ -11,22 +11,135 @@
 //! are used later), so borrows end at their last use, path by path.
 //! Copying a `&mut` is a reborrow through the original: while the copy is
 //! live the original cannot be used, and after its last use it can again.
-//! The `&mut` a method call takes of its receiver is two-phase: reserved,
-//! allowing reads, until the call activates it.
+//! The `&mut` a call takes of its receiver or of an argument, written
+//! `@place` or a `&mut` local passed on, is two-phase: reserved, allowing
+//! reads, until the call activates it.
 //!
 //! A call is understood through its callee's [`FnSummary`]. Raw pointers
 //! are not tracked: creating one is an access at that moment, nothing more.
+//!
+//! # Invariants
+//!
+//! Reviewers: every acceptance below rests on these. A change that breaks
+//! one is unsound even if the tests pass.
+//!
+//! - **Paths.** A path ([`places::Path`]) is a list of fields and array
+//!   elements from a local, or from what a reference points to, never
+//!   through a reference: a path stops at a reference, and what lies behind
+//!   it is covered by that reference's loans as a whole.
+//!
+//! - **Carriers.** The holds state maps each local to entries `(p, s)`: the
+//!   part of the local at path `p` *may* carry the loans `s`. A loan is in
+//!   the value of a part if it is in some entry whose path overlaps that
+//!   part. Sound means: if the value at a part can hold a reference made
+//!   by a loan, or derived from one, that loan is in an overlapping entry.
+//!   Assigning a part known exactly (fields and constant indices) replaces
+//!   the entries at and below it, after splitting an entry around it into
+//!   the struct's or tuple's fields, which is equivalent. Assigning a whole
+//!   local replaces all of them. Assigning a part at a runtime index only
+//!   adds. Nothing else removes a loan from an entry except `kill_through`:
+//!   a loan taken *through* a reference held at a part that is reassigned
+//!   names a place that no longer exists, and every value made from it
+//!   also carries the loans of what that reference pointed to, which stay.
+//!   Assigning a part removes loans from that part's entries only: a copy
+//!   made before (`q = v.r`, `w = v`) keeps its own.
+//!
+//! - **Joins are unions.** At every merge of control flow (an `if`, a loop's
+//!   back edge, a `break` or `continue`), each entry is the union of the
+//!   incoming ones. A loan leaves a part only if every incoming path
+//!   removed it.
+//!
+//! - **Live loans.** The liveness state maps each local to the parts that a
+//!   later statement may read on some path ([`live`]). A read of `v.q`, or
+//!   of anything reached through the reference at `v.q`, reads `v.q`; a
+//!   read, copy or address of `v` reads all of it. A loan is *live* at a
+//!   point if a live part carries it, if the caller's memory holds it, or,
+//!   to a fixed point, if it is stored in a part of a local that a live
+//!   loan borrows (a loan of `x.p` reaches only the parts of `x`
+//!   overlapping `p`). Sound because a loan in a part that is never read
+//!   again can never be used: a reference to the part would carry a loan
+//!   of it, which is live and reaches it, and raw pointers are not
+//!   tracked anywhere.
+//!
+//! - **Overlap is by memory.** Two places overlap unless
+//!   [`places::disjoint`] proves two of their steps reach different
+//!   storage: distinct fields, or distinct constant indices. A runtime
+//!   index overlaps every index. Every overlap decision (conflicts, reads
+//!   of entries, liveness) goes through it.
+//!
+//! - **Narrowed loans.** A narrowed loan ([`loans`]) is its base loan with
+//!   a longer place: the same reference, known to point into a part. A
+//!   loan is narrowed only where that part is certain: a parameter loan to
+//!   the place a reference is made at through that parameter (or an alias
+//!   only ever holding it) or loaded from; at a call, a loan whose place is
+//!   exactly what the argument refers to, to the part the callee's summary
+//!   says its result points into. Any other loan the argument carries,
+//!   like those of references followed to reach it, stays whole. A
+//!   narrowed place covers everything below it, behind references too.
+//!
+//! - **Deep loans.** A loan says exactly where a reference points only if
+//!   the reference was made by it. A reference made through others
+//!   (`@ps.v`) carries their loans as *deep twins* ([`loans`]), and so do
+//!   the references a call returns or stores: a deep loan points
+//!   somewhere at or below its place, or behind the references stored
+//!   there. A store through one adds at the root of every such part (behind
+//!   `&mut` references only: nothing writes through a `&T`), and a load
+//!   reads all of them, so no path is ever made up below a loan that does
+//!   not point exactly at its place. The one exact chain loan is a
+//!   parameter's, narrowed to the exact path of a place behind that
+//!   parameter alone.
+//!
+//! - **Result summaries.** [`summary::Returned`] records every reference a
+//!   result may hold, joined over every `return` of the body and every
+//!   round of the least fixed point: a loan of a parameter's target at the
+//!   path it was made or loaded at. Every way a reference into the target
+//!   is made reaches `_0` through the holds state with that path: an
+//!   address taken (`@b.items`, no read needed), a copy or alias of the
+//!   parameter, a local holding it, a nested call (through that callee's
+//!   summary), a struct field of the result, any path through branches and
+//!   loops, recursion. Uncertain ones are whole: a path through another
+//!   reference ends at it, a by-value parameter is whole, a function
+//!   without a body returns into all of each argument.
+//!
+//! - **`&mut` arguments are exclusive.** At a call, the access handing a
+//!   reference argument over is narrowed to the parts the callee's summary
+//!   says it touches ([`access::Access::parts`]); a part it never touches
+//!   is not accessed. Through a `&mut`, every part it touches is taken
+//!   exclusively, read or written, when the call starts: a live `&T` or
+//!   `&mut` overlapping it is an error, so a `&mut` is always the only way
+//!   to reach what it refers to while it is used, and code may rely on
+//!   that (a lock skipped by `get_mut`, `noalias`). Only a `&T` argument is
+//!   narrowed to reads. A two-phase `&mut` is still only read while it is
+//!   reserved.
+//!
+//! - **Old mode.** [`BorrowMode::Whole`] makes every path empty: one entry
+//!   per local, writing a part only adds, assigning a part reads the whole
+//!   local. That is the check as it was before per-field loans; it accepts
+//!   a subset of what [`BorrowMode::Places`] accepts, which the tests
+//!   check on every case, probe and doc example.
+//!
+//! Why each newly accepted program is sound: with the invariants above, a
+//! loan the precise check considers dead is one that no later read can
+//! reach (no live part carries it, no live loan's memory holds it), and a
+//! loan it drops on assignment is one no part holds any more. The old
+//! check differs only in counting more parts as carrying or live, so its
+//! live loans are a superset, and its errors too. A result narrowed to
+//! `b.count` conflicts with every access the callee's result could see: the
+//! summary covers every reference the callee may return into `b`, and the
+//! narrowed loan covers everything below `b.count`.
 //!
 //! # Module map
 //!
 //! - `places`: places with folded indices, conflict rules, source names.
 //! - `loans`: the loans of a body.
-//! - `holds`: the forward analysis of what each value may carry.
+//! - `holds`: the forward analysis of what each part of each value may carry.
+//! - `live`: which parts of which locals may still be read.
 //! - `access`: what each statement and terminator does to places.
 //! - `summary`: what a call may do with the references it is given.
 
 mod access;
 mod holds;
+mod live;
 mod loans;
 mod places;
 mod summary;
@@ -34,56 +147,77 @@ mod summary;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::index::IndexVec;
 use crate::middle::ids::DefId;
-use crate::middle::mir::body::{BasicBlock, Body, Local, LocalKind, Location, RETURN_PLACE};
+use crate::middle::mir::body::{Body, Local, LocalKind, Location, RETURN_PLACE};
 use crate::middle::mir::program::MirProgram;
 use crate::middle::mir::syntax::{Operand, Place, Rvalue, StatementKind, TerminatorKind};
 use crate::middle::mir::verify::ErrorSite;
-use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
+use crate::middle::mir::visit::Visitor;
+use crate::middle::target::TargetSpec;
 use crate::source::Span;
 use crate::types::Type;
 
-use super::dataflow::{BlockStates, iterate_to_fixpoint};
+use super::dataflow::{Results, iterate_to_fixpoint};
 use super::flow::{AnalysisError, AnalysisErrorKind, ErrorLabel, executable_successors};
-use super::liveness::LocalLiveness;
 use access::{Access, AccessKind, accesses};
 use holds::{Cx, Holds, HoldsAnalysis, LoanSet, Memory, Source};
-use loans::{LoanId, LoanKind, Loans};
-use places::{Depth, Elem, LoanPlace, Namer, overlaps};
+use live::{LivePaths, PlaceLiveness, PlaceUses};
+use loans::{LoanId, LoanKind, Loans, TwoPhase};
+use places::{Depth, Elem, LoanPlace, Namer, constant_indices, overlaps};
+use summary::Use;
 
 pub(super) use summary::{FnSummary, summaries};
+
+/// How precisely the borrow check tells parts of a value apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BorrowMode {
+    /// Loans are carried, live, and returned per path: a field of a view,
+    /// the part of an argument a result points into.
+    #[default]
+    Places,
+    /// Each local carries its loans as one set, and a result keeps whole
+    /// every argument it may point into: the check before per-field loans,
+    /// kept to compare with (`-Z borrowck=whole`). It accepts a subset of
+    /// what [`BorrowMode::Places`] accepts.
+    Whole,
+}
 
 /// Reports every borrow error of `body`.
 pub(super) fn check_body(
     program: &MirProgram,
     body: &Body,
     summaries: &BTreeMap<DefId, FnSummary>,
+    target: &TargetSpec,
+    mode: BorrowMode,
 ) -> Vec<AnalysisError> {
     let structs = program.structs();
-    let loans = Loans::collect(body, structs);
+    // Constant indices are told apart here, not in summaries: a summary
+    // keeps `[_]`.
+    let precise = constant_indices(body, structs, target);
+    let body = precise.as_ref().unwrap_or(body);
+    let loans = Loans::collect(body, structs, summaries, mode);
     let cx = Cx {
         body,
         structs,
         loans: &loans,
         summaries,
+        mode,
     };
     let holds = iterate_to_fixpoint(body, HoldsAnalysis { cx: &cx });
-    let liveness = iterate_to_fixpoint(body, LocalLiveness);
+    let liveness = iterate_to_fixpoint(
+        body,
+        PlaceLiveness {
+            body,
+            structs,
+            mode,
+        },
+    );
     let checker = Checker {
         program,
         cx: &cx,
         namer: Namer::new(body, structs),
-        holds: body
-            .basic_blocks()
-            .indices()
-            .map(|block| holds.states_in_block(body, block))
-            .collect(),
-        live: body
-            .basic_blocks()
-            .indices()
-            .map(|block| liveness.states_in_block(body, block))
-            .collect(),
+        holds,
+        live: liveness,
         errors: RefCell::new(Vec::new()),
         reported: RefCell::new(BTreeSet::new()),
         reserve_conflicts: RefCell::new(BTreeSet::new()),
@@ -233,8 +367,8 @@ impl AccessKind {
     }
 }
 
-/// The state at a point: what each value carries, and the live locals.
-type At<'s> = (&'s Holds, &'s BTreeSet<Local>);
+/// The state at a point: what each value carries, and the live parts.
+type At<'s> = (&'s Holds, &'s LivePaths);
 
 /// Where the use that keeps a loan live is.
 enum LaterUse {
@@ -249,10 +383,14 @@ struct Checker<'a, 'cx> {
     program: &'a MirProgram,
     cx: &'cx Cx<'a>,
     namer: Namer<'a>,
-    holds: IndexVec<BasicBlock, Option<BlockStates<Holds>>>,
-    live: IndexVec<BasicBlock, Option<BlockStates<BTreeSet<Local>>>>,
+    /// The states at block boundaries only: a block is walked again with
+    /// one state at a time when its points are needed, so memory grows
+    /// with blocks, not with statements.
+    holds: Results<HoldsAnalysis<'a, 'cx>>,
+    live: Results<PlaceLiveness<'a>>,
     errors: RefCell<Vec<AnalysisError>>,
-    /// Loans whose storage error is reported already.
+    /// Loans whose storage error is reported already, by the loan they
+    /// narrow: a narrowed loan is the same borrow.
     reported: RefCell<BTreeSet<LoanId>>,
     /// Loans a reservation was reported to conflict with.
     reserve_conflicts: RefCell<BTreeSet<LoanId>>,
@@ -267,21 +405,28 @@ impl Checker<'_, '_> {
         let body = self.body();
         self.check_mut_behind_shared();
         for (block, data) in body.basic_blocks().iter_enumerated() {
-            let (Some(holds), Some(live)) = (&self.holds[block], &self.live[block]) else {
+            let (Some(entry), Some(live)) = (
+                self.holds.boundary(block),
+                self.live.states_in_block(body, block),
+            ) else {
                 continue;
             };
             let count = data.statements.len();
+            let mut holds = entry.clone();
             for index in 0..=count {
                 let location = Location {
                     block,
                     statement_index: index,
                 };
-                let after = if index < count {
-                    (&holds.before[index + 1], &live.before[index + 1])
-                } else {
-                    (&holds.after_terminator, &live.after_terminator)
-                };
-                self.check_location(location, (&holds.before[index], &live.before[index]), after);
+                let mut after = holds.clone();
+                self.holds.apply_at(body, &mut after, location);
+                let live_after = live.before.get(index + 1).unwrap_or(&live.after_terminator);
+                self.check_location(
+                    location,
+                    (&holds, &live.before[index]),
+                    (&after, live_after),
+                );
+                holds = after;
             }
         }
     }
@@ -291,8 +436,8 @@ impl Checker<'_, '_> {
     fn check_location(
         &self,
         location: Location,
-        (holds, live): (&Holds, &BTreeSet<Local>),
-        (holds_after, live_after): (&Holds, &BTreeSet<Local>),
+        (holds, live): (&Holds, &LivePaths),
+        (holds_after, live_after): (&Holds, &LivePaths),
     ) {
         let body = self.body();
         let data = &body.basic_blocks()[location.block];
@@ -360,7 +505,7 @@ impl Checker<'_, '_> {
         let Some(loan_id) = live
             .iter()
             .copied()
-            .find(|loan| self.conflicts(*loan, access, at))
+            .find(|loan| self.conflicts(location, *loan, access, at))
         else {
             return false;
         };
@@ -376,7 +521,10 @@ impl Checker<'_, '_> {
         }
         let loan = &self.cx.loans.loans[loan_id];
         let reserved = self.is_reserved(loan_id, at);
-        let exclusive = loan.kind == LoanKind::Mut && !reserved;
+        // Two arguments of one call are activated together.
+        let passed = matches!(access.kind, AccessKind::Activate(_))
+            && self.passed_to(location, loan_id, at.0);
+        let exclusive = loan.kind == LoanKind::Mut && (!reserved || passed);
         let conflict = BorrowConflict {
             access: access.kind.desc(),
             place: self.namer.describe(&access.place),
@@ -406,45 +554,88 @@ impl Checker<'_, '_> {
         let whole_loop = later
             .as_ref()
             .is_some_and(|(span, _, looped)| *looped && *span == loan.span);
-        let loan_label = format!(
-            "{} is borrowed{} here{}",
-            conflict.borrowed,
-            if exclusive {
-                " exclusively (`&mut`)"
-            } else {
-                ""
-            },
-            if whole_loop {
-                ", for the whole loop"
-            } else {
-                ""
-            }
-        );
+        let loan_label = if passed {
+            // An argument of the call activating another.
+            format!(
+                "{} is also passed{} here",
+                conflict.borrowed,
+                if loan.kind == LoanKind::Mut {
+                    " exclusively (`&mut`)"
+                } else {
+                    ""
+                }
+            )
+        } else if reserved {
+            format!(
+                "{} is reserved here for {}",
+                conflict.borrowed,
+                self.activated_by(loan_id)
+            )
+        } else {
+            format!(
+                "{} is borrowed{} here{}",
+                conflict.borrowed,
+                if exclusive {
+                    " exclusively (`&mut`)"
+                } else {
+                    ""
+                },
+                if whole_loop {
+                    ", for the whole loop"
+                } else {
+                    ""
+                }
+            )
+        };
         let span = self.span(location);
         let mut access_label = conflict.access_label();
         // A call that uses part of its argument says which.
         if let Some(narrow) = &access.narrow
-            && let Some((part, write)) = self.conflicting_part(loan_id, access, at)
+            && let Some((part, _, Some(used))) =
+                self.conflicting_part(location, loan_id, access, at)
         {
             access_label = format!(
                 "{access_label}: `{}` {} {}",
                 self.program.fn_name(narrow.callee),
-                if write { "writes" } else { "reads" },
+                match used {
+                    Use::Write => "writes",
+                    Use::Read => "reads",
+                },
                 self.namer.describe(&part),
             );
         }
-        let mut labels = vec![
-            ErrorLabel {
-                span: loan.span,
-                message: loan_label,
-            },
-            ErrorLabel {
-                span,
-                message: access_label,
-            },
-        ];
-        if let Some((span, message, _)) = later.filter(|_| !whole_loop) {
-            labels.push(ErrorLabel { span, message });
+        let mut labels = vec![ErrorLabel {
+            span: loan.span,
+            message: loan_label,
+        }];
+        // Of two arguments, the one activated is named too.
+        if let AccessKind::Activate(activated) = access.kind
+            && passed
+            && self.cx.loans.loans[activated].span != loan.span
+        {
+            let activated = &self.cx.loans.loans[activated];
+            labels.insert(
+                0,
+                ErrorLabel {
+                    span: activated.span,
+                    message: format!(
+                        "{} is passed exclusively (`&mut`) here",
+                        self.namer.describe(&activated.place)
+                    ),
+                },
+            );
+        }
+        labels.push(ErrorLabel {
+            span,
+            message: access_label,
+        });
+        if let Some((later, message, _)) =
+            later.filter(|(later, _, _)| !whole_loop && *later != span)
+        {
+            labels.push(ErrorLabel {
+                span: later,
+                message,
+            });
         }
         let kind = AnalysisErrorKind::BorrowConflict { conflict };
         self.push(location, kind, labels);
@@ -452,39 +643,99 @@ impl Checker<'_, '_> {
     }
 
     /// Whether `access` conflicts with `loan`.
-    fn conflicts(&self, loan_id: LoanId, access: &Access, at: At<'_>) -> bool {
-        self.conflicting_part(loan_id, access, at).is_some()
+    fn conflicts(&self, location: Location, loan_id: LoanId, access: &Access, at: At<'_>) -> bool {
+        self.conflicting_part(location, loan_id, access, at)
+            .is_some()
     }
 
-    /// The first part of `access` that conflicts with `loan`, and whether
-    /// it writes it.
+    /// The first part of `access` that conflicts with `loan`, see
+    /// [`Access::parts`].
     fn conflicting_part(
         &self,
+        location: Location,
         loan_id: LoanId,
         access: &Access,
         at: At<'_>,
-    ) -> Option<(LoanPlace, bool)> {
+    ) -> Option<(LoanPlace, bool, Option<Use>)> {
         let loan = &self.cx.loans.loans[loan_id];
         if loan.param || access.kind == AccessKind::Activate(loan_id) {
             return None;
         }
         let exclusive = loan.kind == LoanKind::Mut && !self.is_reserved(loan_id, at);
-        access.parts().into_iter().find(|(place, write)| {
+        let part = access.parts().into_iter().find(|(place, write, _)| {
             overlaps(&loan.place, place, access.depth) && (*write || exclusive)
-        })
+        });
+        if part.is_some() {
+            return part;
+        }
+        // Two arguments of one call must not overlap if one is `&mut`,
+        // whatever the callee does with them.
+        let AccessKind::Activate(activated) = access.kind else {
+            return None;
+        };
+        let activated = &self.cx.loans.loans[activated].place;
+        (overlaps(&loan.place, activated, Depth::Deep) && self.passed_to(location, loan_id, at.0))
+            .then(|| (activated.clone(), true, None))
+    }
+
+    /// Whether `loan_id` is passed to the call at `location`, by one of
+    /// its arguments.
+    fn passed_to(&self, location: Location, loan_id: LoanId, holds: &Holds) -> bool {
+        let data = &self.body().basic_blocks()[location.block];
+        if location.statement_index != data.statements.len() {
+            return false;
+        }
+        let TerminatorKind::Call { args, .. } = &data.terminator.kind else {
+            return false;
+        };
+        self.cx
+            .call_args(holds, args, location)
+            .iter()
+            .any(|value| value.contains(&loan_id))
+    }
+
+    /// What activates the two-phase loan `loan_id`: a call, by its callee,
+    /// or an assignment.
+    fn activated_by(&self, loan_id: LoanId) -> String {
+        let at = self
+            .cx
+            .loans
+            .activations
+            .iter()
+            .find(|(_, loans)| loans.contains(&loan_id))
+            .map(|(location, _)| *location);
+        let call = at.and_then(|location| {
+            let data = &self.body().basic_blocks()[location.block];
+            match &data.terminator.kind {
+                TerminatorKind::Call { func, .. }
+                    if location.statement_index == data.statements.len() =>
+                {
+                    Some(*func)
+                }
+                _ => None,
+            }
+        });
+        match call {
+            Some(func) => format!(
+                "`{}`, which borrows it exclusively (`&mut`)",
+                self.program.fn_name(func)
+            ),
+            None => "an assignment through it".to_owned(),
+        }
     }
 
     /// Whether `loan` is a two-phase loan not activated yet: of the live
-    /// locals, only its temporary carries it.
+    /// locals, only its temporary carries it, if it has one.
     fn is_reserved(&self, loan_id: LoanId, (holds, live): At<'_>) -> bool {
         let loan = &self.cx.loans.loans[loan_id];
-        let Some(temp) = loan.two_phase else {
-            return false;
+        let temp = match loan.two_phase {
+            None => return false,
+            Some(TwoPhase::Temp(temp)) => Some(temp),
+            Some(TwoPhase::Arg(_)) => None,
         };
-        let elsewhere = live
-            .iter()
-            .any(|local| *local != temp && holds.locals[*local].contains(&loan_id))
-            || holds.callers.values().any(|set| set.contains(&loan_id));
+        let elsewhere = live.iter().any(|(local, path)| {
+            Some(local) != temp && self.cx.read(holds, local, path).contains(&loan_id)
+        }) || holds.callers.values().any(|set| set.contains(&loan_id));
         !elsewhere
     }
 
@@ -495,7 +746,10 @@ impl Checker<'_, '_> {
         for loan_id in live.clone() {
             let loan = &self.cx.loans.loans[loan_id];
             if loan.param
-                || self.reported.borrow().contains(&loan_id)
+                || self
+                    .reported
+                    .borrow()
+                    .contains(&self.cx.loans.root(loan_id))
                 || !overlaps(&loan.place, &ending, Depth::Shallow)
             {
                 continue;
@@ -508,12 +762,18 @@ impl Checker<'_, '_> {
     /// Reports the loans of locals that a `return` lets escape: storage of
     /// every local ends with the function.
     fn check_return(&self, location: Location, holds: &Holds) {
-        let escaping = self.cx.live_loans(holds, &[RETURN_PLACE]);
-        let returned = self.cx.close(holds, holds.locals[RETURN_PLACE].clone());
+        let escaping = self.cx.live_loans(holds, &LivePaths::whole(RETURN_PLACE));
+        let returned = self.cx.close(holds, holds.all(RETURN_PLACE));
         let span = self.span(location);
         for loan_id in escaping {
             let loan = &self.cx.loans.loans[loan_id];
-            if loan.param || self.reported.borrow().contains(&loan_id) || !loan.place.is_direct() {
+            if loan.param
+                || self
+                    .reported
+                    .borrow()
+                    .contains(&self.cx.loans.root(loan_id))
+                || !loan.place.is_direct()
+            {
                 continue;
             }
             let local = loan.place.local;
@@ -534,7 +794,9 @@ impl Checker<'_, '_> {
         holds: &Holds,
         later: Option<LaterUse>,
     ) {
-        self.reported.borrow_mut().insert(loan_id);
+        self.reported
+            .borrow_mut()
+            .insert(self.cx.loans.root(loan_id));
         let loan = &self.cx.loans.loans[loan_id];
         let origin = self.origin(local);
         let borrowed = ErrorLabel {
@@ -614,8 +876,8 @@ impl Checker<'_, '_> {
             return;
         };
         let value = self.cx.rvalue(holds, rvalue, location);
-        for memory in self.cx.targets(&last) {
-            let Memory::Caller(param) = memory else {
+        for (memory, _) in self.cx.memories(holds, &last, true) {
+            let Memory::Caller(param, _) = memory else {
                 continue;
             };
             let into_itself = value.iter().any(|id| {
@@ -689,7 +951,7 @@ impl Checker<'_, '_> {
                 }
                 (Elem::Deref, Type::Reference(inner, _)) => *inner,
                 (Elem::Field(field), ty) => structs.field_tys(&ty)?.get(*field as usize)?.clone(),
-                (Elem::AnyIndex, Type::Array(inner, _)) => *inner,
+                (Elem::AnyIndex | Elem::Index(_), Type::Array(inner, _)) => *inner,
                 _ => return None,
             };
         }
@@ -713,8 +975,9 @@ impl Checker<'_, '_> {
             let Some(into) = values.get(into) else {
                 continue;
             };
-            for memory in self.cx.targets(into) {
-                let Memory::Caller(param) = memory else {
+            // The callee may store anywhere its argument reaches.
+            for (memory, _) in self.cx.memories(holds, &self.cx.deep_set(into), true) {
+                let Memory::Caller(param, _) = memory else {
                     continue;
                 };
                 let into_itself = sources
@@ -741,47 +1004,79 @@ impl Checker<'_, '_> {
     fn later_use(&self, loan_id: LoanId, start: Vec<Location>) -> Option<LaterUse> {
         let body = self.body();
         // Each location with whether the path to it went back to an
-        // earlier block, around a loop.
+        // earlier block, around a loop. A block is walked from its entry
+        // state, one state at a time.
         let mut pending: VecDeque<(Location, bool)> = start
             .into_iter()
             .map(|location| (location, false))
             .collect();
         let mut seen = BTreeSet::new();
-        while let Some((location, looped)) = pending.pop_front() {
-            if !seen.insert(location) {
-                continue;
-            }
-            let Some(holds) = &self.holds[location.block] else {
+        while let Some((first, looped)) = pending.pop_front() {
+            let Some(entry) = self.holds.boundary(first.block) else {
                 continue;
             };
-            let holds = holds.before(location);
-            let mut uses = UsedLocals::default();
-            let data = &body.basic_blocks()[location.block];
-            match data.statements.get(location.statement_index) {
-                Some(statement) => uses.visit_statement(statement, location),
-                None => uses.visit_terminator(&data.terminator, location),
-            }
-            let carries = uses.locals.iter().any(|local| {
-                self.cx
-                    .close(holds, holds.locals[*local].clone())
-                    .contains(&loan_id)
-            });
-            if carries {
-                let span = self.span(location);
-                let returned = data.statements.get(location.statement_index).is_none()
-                    && matches!(data.terminator.kind, TerminatorKind::Return);
-                return Some(if returned {
-                    LaterUse::Returned(span)
+            let data = &body.basic_blocks()[first.block];
+            let mut holds = entry.clone();
+            for statement_index in 0..=data.statements.len() {
+                let location = Location {
+                    block: first.block,
+                    statement_index,
+                };
+                if statement_index < first.statement_index {
+                    self.holds.apply_at(body, &mut holds, location);
+                    continue;
+                }
+                // The rest of the block is walked already.
+                if !seen.insert(location) {
+                    break;
+                }
+                if let Some(found) = self.use_of(loan_id, location, &holds, looped) {
+                    return Some(found);
+                }
+                if statement_index == data.statements.len() {
+                    pending.extend(self.next_locations(location).into_iter().map(|next| {
+                        let back = next.block <= location.block;
+                        (next, looped || back)
+                    }));
                 } else {
-                    LaterUse::At(span, looped)
-                });
+                    self.holds.apply_at(body, &mut holds, location);
+                }
             }
-            pending.extend(self.next_locations(location).into_iter().map(|next| {
-                let back = next.statement_index == 0 && next.block <= location.block;
-                (next, looped || back)
-            }));
         }
         None
+    }
+
+    /// The use of a value carrying `loan_id` at `location`, if any, given
+    /// the state before it.
+    fn use_of(
+        &self,
+        loan_id: LoanId,
+        location: Location,
+        holds: &Holds,
+        looped: bool,
+    ) -> Option<LaterUse> {
+        let data = &self.body().basic_blocks()[location.block];
+        let mut uses = PlaceUses::new(self.cx.mode);
+        match data.statements.get(location.statement_index) {
+            Some(statement) => uses.visit_statement(statement, location),
+            None => uses.visit_terminator(&data.terminator, location),
+        }
+        let carries = uses.uses.iter().any(|(local, path)| {
+            self.cx
+                .close(holds, self.cx.read(holds, *local, path))
+                .contains(&loan_id)
+        });
+        if !carries {
+            return None;
+        }
+        let span = self.span(location);
+        let returned = data.statements.get(location.statement_index).is_none()
+            && matches!(data.terminator.kind, TerminatorKind::Return);
+        Some(if returned {
+            LaterUse::Returned(span)
+        } else {
+            LaterUse::At(span, looped)
+        })
     }
 
     /// The locations control may reach right after `location`.
@@ -830,28 +1125,5 @@ impl Checker<'_, '_> {
         )
         .with_labels(labels);
         self.errors.borrow_mut().push(error);
-    }
-}
-
-/// The locals a statement or terminator uses the value of.
-#[derive(Default)]
-struct UsedLocals {
-    locals: BTreeSet<Local>,
-}
-
-impl Visitor for UsedLocals {
-    fn visit_local(&mut self, local: &Local, context: PlaceContext, _location: Location) {
-        match context {
-            PlaceContext::NonMutatingUse(_)
-            | PlaceContext::MutatingUse(
-                MutatingUseContext::Projection
-                | MutatingUseContext::MutBorrow
-                | MutatingUseContext::AddressOf(_),
-            ) => {
-                self.locals.insert(*local);
-            }
-            PlaceContext::MutatingUse(MutatingUseContext::Store | MutatingUseContext::Call)
-            | PlaceContext::NonUse(_) => {}
-        }
     }
 }

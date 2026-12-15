@@ -1,0 +1,4 @@
+#[entry]
+fn start() -> u8 {   // exits with the returned code
+    return 3;
+}
