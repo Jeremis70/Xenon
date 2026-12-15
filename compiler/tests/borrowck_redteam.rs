@@ -17,7 +17,10 @@
 //!   stored at the root of what they borrow and behind the `&mut`
 //!   references there.
 //!
-//! Holes still open are `#[ignore]`d at the end, with their root.
+//! A third root, also closed: a deep store found the loan of a parameter
+//! passed by value that holds a `&mut` (`H h` with `&mut C c`, `[1]&mut
+//! C a`) and did not follow it, as only a `&mut` parameter's loan counted
+//! as one written through.
 
 use xenonc::middle::mir::analysis::{BorrowMode, analyze_program, analyze_program_with_mode};
 use xenonc::middle::mir::{MirProgram, build_mir};
@@ -314,24 +317,22 @@ fn store_through_a_result_two_levels_behind_its_argument() {
     );
 }
 
-// ── Open holes: a `&mut` behind a parameter passed by value ────────────────────
+// ── A `&mut` behind a parameter passed by value (closed) ───────────────────────
 //
 // `Cx::memories`, when writing, follows a reference stored in memory only if
 // it can write through it (`writes_through`). For a parameter loan, that
-// asks whether the parameter's own type is `&mut`. A parameter passed by
-// value whose type holds a `&mut` (`H h` with `&mut C c`, `[1]&mut C a`) is
-// not a reference, so its loan is skipped: a deep store that reaches memory
-// holding it (`pc = h.c`, then a store behind `pc`) is never recorded in the
-// caller's memory. Neither the escape at `return` nor the callee's summary
-// (`stores_into`) sees it. A direct `h.c.cur = r` is recorded, as the loan
-// of `h` is then the one followed, not one found behind. Both modes accept
-// these.
+// asked whether the parameter's own type was `&mut`, so the loan of a
+// parameter passed by value holding a `&mut` (`H h` with `&mut C c`,
+// `[1]&mut C a`) was skipped: a deep store reaching memory that held it
+// (`pc = h.c`, then a store behind `pc`) was never recorded in the caller's
+// memory, nor seen by the escape check at `return` or the callee's summary
+// (`stores_into`). Both modes accepted these. `writes_through` now asks
+// whether the parameter's type holds a `&mut` anywhere.
 
 /// `link` stores `@x` behind `pc`, which holds `h.c`, the caller's `cobj`:
 /// `f`'s summary says it stores nothing, so `x` is written while
 /// `cobj.cur` still refers to it.
 #[test]
-#[ignore = "hole: a deep store behind a by-value parameter's `&mut` is dropped"]
 fn callee_stores_behind_a_by_value_parameter() {
     rejects(
         &main_with(
@@ -348,10 +349,27 @@ fn callee_stores_behind_a_by_value_parameter() {
     );
 }
 
+/// The same through an array passed by value: `a[0]` is the caller's
+/// `cobj`.
+#[test]
+fn callee_stores_behind_a_by_value_array_parameter() {
+    rejects(
+        &main_with(
+            "fn link(&mut &mut C cc, &i32 r) { cc.cur = r; } \
+             fn f([1]&mut C a, &i32 r) { var &mut C pc = a[0]; link(@pc, r); }",
+            "var i32 x = 1; var i32 y = 2; \
+             var C cobj = C(cur = @y); \
+             f([@cobj], @x); \
+             x = 5; \
+             use_i(cobj.cur);",
+        ),
+        "cannot write `x`",
+    );
+}
+
 /// The same with a local of `f`: the caller's `cobj.cur` is left pointing
 /// to `local` after `f` returns.
 #[test]
-#[ignore = "hole: a deep store behind a by-value parameter's `&mut` is dropped"]
 fn callee_stores_a_local_behind_a_by_value_parameter() {
     rejects(
         &main_with(
@@ -369,7 +387,6 @@ fn callee_stores_a_local_behind_a_by_value_parameter() {
 /// `w` and behind the `&mut` there, but not behind the parameter loan of
 /// `h` it finds, so `local` escapes into the caller's `C`.
 #[test]
-#[ignore = "hole: a deep store behind a by-value parameter's `&mut` is dropped"]
 fn store_through_a_result_behind_a_by_value_parameter() {
     rejects(
         &main_with(
