@@ -653,7 +653,8 @@ impl Cx<'_> {
 
     /// Splits the entries of `local` around `path` into one per field, at
     /// each struct or tuple on the way, so that the part at `path` can be
-    /// replaced alone. An entry around an array element stays whole.
+    /// replaced alone; a field that cannot hold a reference gets nothing.
+    /// An entry around an array element stays whole.
     fn split(&self, holds: &mut Holds, local: Local, path: &[Elem]) {
         let Some(tree) = holds.locals.get_mut(&local) else {
             return;
@@ -675,7 +676,12 @@ impl Cx<'_> {
             };
             for field in 0..count {
                 let inside = [around, &[Elem::Field(field)]].concat();
-                add_at(tree, inside, set.iter().copied());
+                // A field that cannot hold a reference carries no loan.
+                let holds_reference = path_ty(ty, &inside, self.structs)
+                    .is_none_or(|ty| ty.contains_reference(self.structs));
+                if holds_reference {
+                    add_at(tree, inside, set.iter().copied());
+                }
             }
         }
     }

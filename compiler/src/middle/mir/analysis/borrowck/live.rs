@@ -15,7 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use crate::middle::mir::body::{BasicBlock, Body, Local, Location};
 use crate::middle::mir::syntax::{Place, ProjectionElem, Statement, Terminator, TerminatorKind};
-use crate::middle::mir::visit::{MutatingUseContext, PlaceContext, Visitor};
+use crate::middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
 use crate::types::StructTable;
 
 use super::super::dataflow::{Analysis, Direction};
@@ -110,6 +110,13 @@ impl PlaceUses {
 }
 
 impl Visitor for PlaceUses {
+    /// `return` reads `_0` without a place: the caller gets all of it.
+    fn visit_local(&mut self, local: &Local, context: PlaceContext, _location: Location) {
+        if context == PlaceContext::NonMutatingUse(NonMutatingUseContext::Return) {
+            self.uses.push((*local, Path::new()));
+        }
+    }
+
     fn visit_place(&mut self, place: &Place, context: PlaceContext, _location: Location) {
         for elem in &place.projection {
             if let ProjectionElem::Index(index) = elem {

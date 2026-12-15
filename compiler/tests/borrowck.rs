@@ -87,6 +87,11 @@ const NEWLY_ACCEPTED: &[(&str, &str)] = &[
         "only `s.a` is read after `y = 5`, and it holds `@x` alone",
     ),
     (
+        "reference_field_of_a_call_result_replaced",
+        "`v`'s loan on `x` came whole from `id`; split into fields, only `v.r` can hold it, \
+         and `v.r = @y` replaces it",
+    ),
+    (
         "field_loaded_through_a_reference",
         "`q` copies `s.a` through `rs`, so it carries only `@x`; `rs` is not used again",
     ),
@@ -2055,6 +2060,34 @@ fn a_copy_taken_before_a_field_is_replaced_keeps_its_loans() {
 }
 
 #[test]
+fn a_field_without_references_gets_no_loan_when_a_view_is_split() {
+    // The call result carries its loans at its root; assigning `v.r` splits
+    // them into the fields, and `v.k`, an `i32`, takes none.
+    let src = |write: &str| {
+        format!(
+            "struct VK {{ &i32 r; i32 k; }}\n\
+             fn id(VK v) -> VK {{ return v; }}\n\
+             fn show(VK v) {{}}\n\
+             fn main() {{ var i32 x = 1; var i32 y = 2; var VK v = id(VK(r = @x, k = 0)); \
+             {write} x = 3; show(v); }}"
+        )
+    };
+    accepts_newly(
+        "reference_field_of_a_call_result_replaced",
+        &src("v.r = @y;"),
+    );
+    rejects(
+        &src("v.k = 1;"),
+        "cannot write `x` while it is borrowed",
+        &[
+            "`x` is borrowed here",
+            "so it can't be written here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
 fn a_loan_ends_only_when_every_path_ends_it() {
     accepts_newly(
         "reference_field_replaced_on_both_branches",
@@ -2159,6 +2192,7 @@ fn probes_only_gain_in_precision() {
     }
     files.sort();
     let mut newly = Vec::new();
+    let mut rejected_checked = Vec::new();
     for path in files
         .iter()
         .filter(|path| path.extension().is_some_and(|e| e == "xe"))
@@ -2186,6 +2220,7 @@ fn probes_only_gain_in_precision() {
                     errors.to_string().contains(&format!("of `{function}` at"))
                 });
                 assert!(rejected, "`{listed}` should be rejected");
+                rejected_checked.push(*listed);
             }
         }
         match result {
@@ -2209,6 +2244,16 @@ fn probes_only_gain_in_precision() {
             assert!(
                 newly.iter().any(|found| found == name),
                 "probe `{name}` is listed in `NEWLY_ACCEPTED` but not newly accepted"
+            );
+        }
+    }
+    // Every `probe::function` of `NEWLY_REJECTED` was found and checked: a
+    // probe renamed or removed must not silently drop its entry's check.
+    for (listed, _) in NEWLY_REJECTED {
+        if listed.contains("::") {
+            assert!(
+                rejected_checked.contains(listed),
+                "`{listed}` in `NEWLY_REJECTED` names no probe"
             );
         }
     }

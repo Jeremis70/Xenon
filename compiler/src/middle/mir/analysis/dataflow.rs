@@ -290,13 +290,22 @@ impl<A: Analysis> Results<A> {
     /// the analysis direction. With [`Results::boundary`], this walks a
     /// block keeping one state at a time, where
     /// [`Results::states_in_block`] keeps one per statement.
+    ///
+    /// Panics if `location` is past the block's terminator: callers walk
+    /// the block, so that is a compiler bug.
     pub fn apply_at(&self, body: &Body, state: &mut A::Domain, location: Location) {
         let data = &body.basic_blocks()[location.block];
         match data.statements.get(location.statement_index) {
             Some(statement) => self.analysis.apply_statement(state, statement, location),
-            None => self
-                .analysis
-                .apply_terminator(state, &data.terminator, location),
+            None => {
+                assert_eq!(
+                    location.statement_index,
+                    data.statements.len(),
+                    "{location:?} is past the terminator of its block"
+                );
+                self.analysis
+                    .apply_terminator(state, &data.terminator, location)
+            }
         }
     }
 

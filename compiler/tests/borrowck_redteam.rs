@@ -22,7 +22,7 @@
 //! C a`) and did not follow it, as only a `&mut` parameter's loan counted
 //! as one written through.
 
-use xenonc::middle::mir::analysis::{BorrowMode, analyze_program, analyze_program_with_mode};
+use xenonc::middle::mir::analysis::{BorrowMode, analyze_program_with_mode};
 use xenonc::middle::mir::{MirProgram, build_mir};
 use xenonc::middle::target::TargetSpec;
 use xenonc::middle::typecheck::check_program;
@@ -50,32 +50,25 @@ fn built(src: &str) -> MirProgram {
 }
 
 /// Asserts that the borrow check rejects `src` with an error whose
-/// message contains `needle`.
+/// message contains `needle`, in both modes: the fixes for these holes
+/// are shared by the old whole-value mode, so it must report it too.
 fn rejects(src: &str, needle: &str) {
-    let mut program = built(src);
-    let errors = match analyze_program(&mut program, &TARGET) {
-        Ok(()) => panic!("accepted, expected an error containing `{needle}`\n{src}"),
-        Err(errors) => errors,
-    };
-    assert!(
-        errors
-            .0
-            .iter()
-            .any(|error| error.kind.to_string().contains(needle)),
-        "no error contains `{needle}`: {errors}\n{src}"
-    );
-}
-
-/// As `rejects`, for a hole the old whole-value mode does not have:
-/// that mode must reject `src` too, or the precise check would accept
-/// more than it for a reason other than precision.
-fn rejects_as_old_mode_does(src: &str, needle: &str) {
-    let mut old = built(src);
-    assert!(
-        analyze_program_with_mode(&mut old, &TARGET, BorrowMode::Whole).is_err(),
-        "the old mode should reject\n{src}"
-    );
-    rejects(src, needle);
+    for mode in [BorrowMode::Places, BorrowMode::Whole] {
+        let mut program = built(src);
+        let errors = match analyze_program_with_mode(&mut program, &TARGET, mode) {
+            Ok(()) => {
+                panic!("accepted in {mode:?}, expected an error containing `{needle}`\n{src}")
+            }
+            Err(errors) => errors,
+        };
+        assert!(
+            errors
+                .0
+                .iter()
+                .any(|error| error.kind.to_string().contains(needle)),
+            "no error in {mode:?} contains `{needle}`: {errors}\n{src}"
+        );
+    }
 }
 
 /// `body` as the body of the entry function.
@@ -89,7 +82,7 @@ fn main_with(items: &str, body: &str) -> String {
 /// `s2.w`, so writing `x` is allowed while `s2.v.r` still refers to it.
 #[test]
 fn store_through_a_reference_made_through_another() {
-    rejects_as_old_mode_does(
+    rejects(
         &main_with(
             "",
             "var i32 x = 1; var i32 y = 2; var i32 z = 3; \
@@ -107,7 +100,7 @@ fn store_through_a_reference_made_through_another() {
 /// The same with a local whose block ends: `s2.v.r` dangles.
 #[test]
 fn store_through_a_reference_made_through_another_dangles() {
-    rejects_as_old_mode_does(
+    rejects(
         &main_with(
             "",
             "var i32 y = 2; var i32 z = 3; \
@@ -124,7 +117,7 @@ fn store_through_a_reference_made_through_another_dangles() {
 /// it, is used again.
 #[test]
 fn mut_stored_through_a_reference_made_through_another() {
-    rejects_as_old_mode_does(
+    rejects(
         &main_with(
             "struct PM { i32 k; M m; }",
             "var i32 x = 1; var i32 y = 2; \
@@ -143,7 +136,7 @@ fn mut_stored_through_a_reference_made_through_another() {
 /// A nested field: the store is recorded at `o.w`, not `o.inn.v.r`.
 #[test]
 fn store_through_a_reference_to_a_nested_field() {
-    rejects_as_old_mode_does(
+    rejects(
         &main_with(
             "struct In { i32 pad; V v; } struct Out { V w; In inn; }",
             "var i32 x = 1; var i32 y = 2; var i32 z = 3; \
@@ -162,7 +155,7 @@ fn store_through_a_reference_to_a_nested_field() {
 /// twice and its loans are not narrowed: the store lands at `s2.w`.
 #[test]
 fn store_through_a_call_result_carrying_a_whole_loan() {
-    rejects_as_old_mode_does(
+    rejects(
         &main_with(
             "fn get_v(&mut S2 s) -> &mut V { return @s.v; }",
             "var i32 x = 1; var i32 y = 2; var i32 z = 3; \
@@ -182,7 +175,7 @@ fn store_through_a_call_result_carrying_a_whole_loan() {
 /// not the one on `y` that `s2.v.r` holds.
 #[test]
 fn load_through_a_reference_made_through_another() {
-    rejects_as_old_mode_does(
+    rejects(
         &main_with(
             "",
             "var i32 x = 1; var i32 y = 2; var i32 z = 3; \
@@ -200,7 +193,7 @@ fn load_through_a_reference_made_through_another() {
 /// The same through `&` only: the most ordinary way to write it.
 #[test]
 fn load_through_a_shared_reference_made_through_another() {
-    rejects_as_old_mode_does(
+    rejects(
         &main_with(
             "",
             "var i32 y = 2; var i32 z = 3; \
