@@ -28,7 +28,7 @@ use crate::middle::mir::syntax::{
     StatementKind, Terminator, TerminatorKind,
 };
 use crate::middle::mir::typing::place_ty;
-use crate::types::{Mutability, StructTable, Type};
+use crate::types::{StructTable, Type};
 
 use super::super::dataflow::{Analysis, Direction};
 use super::super::flow::executable_successors;
@@ -721,14 +721,16 @@ impl Cx<'_> {
     }
 
     /// Whether a reference carrying loan `id` can be written through: a
-    /// `&mut` loan, or the loan of a `&mut` parameter.
+    /// `&mut` loan, or the loan of a parameter that holds a `&mut`: a
+    /// `&mut T`, or a value passed by value with a `&mut` in a field, tuple
+    /// or array element, at any depth (`H h` with `&mut C c`, `[1]&mut C`).
+    /// Not a `&T`: nothing is written through one, whatever it holds.
     fn writes_through(&self, id: LoanId) -> bool {
         let loan = &self.loans.loans[id];
         if loan.param {
-            matches!(
-                self.body.local_decls()[loan.place.local].ty,
-                Type::Reference(_, Mutability::Mut)
-            )
+            self.body.local_decls()[loan.place.local]
+                .ty
+                .contains_mut_reference(self.structs)
         } else {
             loan.kind == LoanKind::Mut
         }

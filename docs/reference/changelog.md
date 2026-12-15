@@ -113,6 +113,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   in `cc.cur`, `x` was not kept borrowed by the `C` that `pc` points to.
   What a call stores, and where, now covers everything its arguments
   reach through `&mut` references.
+- The borrow check lost a store made behind a `&mut` held by a parameter
+  passed by value: in `fn f(H h, &i32 r) { var &mut C pc = h.c; link(@pc,
+  r); }`, with `H` holding a `&mut C`, neither `f`'s caller nor the check
+  of `f` saw `r` stored into the caller's `C`, so the caller could write
+  what `r` borrows while the `C` still referred to it, or `f` could leave
+  it pointing to a local. A parameter whose type holds a `&mut` anywhere,
+  in a field, tuple or array element, now counts as written through.
 
 ### Changed
 
