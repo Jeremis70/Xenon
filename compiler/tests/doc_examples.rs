@@ -272,6 +272,10 @@ const NEWLY_ACCEPTED: &[(&str, &str)] = &[
         "v.r = @y;   // `v` no longer borrows `x`",
         "after `v.r = @y`, no part of `v` holds `@x`",
     ),
+    (
+        "b.items = other;   // fine: `c` only points into `b.count`",
+        "`count_ref` can only return `@self.count`, disjoint from `b.items`",
+    ),
 ];
 
 /// Runs `xenonc check` on `program`: `Ok` if it compiles, otherwise its

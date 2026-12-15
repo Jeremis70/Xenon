@@ -205,6 +205,19 @@ Built MIR, one body at a time:
   share: shared if it is only read through, two-phase if it is written
   through (`temp_use`). A compiler temporary is not copied again to index
   through it (`as_stable_place`): nothing can change it.
+
+  A loan may be *narrowed* to a path below its place (`Loan::narrows`,
+  `Loans::narrowed`, `Loans::root`): the same borrow, made by the same
+  expression, of a smaller place. They are all made before the analysis.
+  Each parameter loan is narrowed to every path below a reference in the
+  body (`narrow_params`), for loads from the caller's memory and for the
+  chain of a reference made through the parameter. At each call whose
+  summary says the result points into part of an argument's target, the
+  loans whose place is exactly what the argument refers to
+  (`Loans::pointees`: `*arg`, and the place of the `@place` or reference
+  copied into a local assigned once) are narrowed to that part, to a fixed
+  point (`narrow_results`). Storage errors are reported once per root
+  loan.
 - `holds` is a forward analysis of which loans each part of each local's
   value may carry (`holds::Tree`: loans by `places::Path`, a list of
   fields and indices that stops at a reference), and which are stored in
@@ -225,7 +238,15 @@ Built MIR, one body at a time:
   references it held (`kill_through`): they can no longer be reached
   through it, and what they depend on is carried with them. Reading
   through a reference reads only the part of the memory it points into:
-  a loan of `x.p` reaches the entries of `x` overlapping `p`.
+  a loan of `x.p` reaches the entries of `x` overlapping `p`. A reference
+  made through a reference parameter, or an alias of one, carries that
+  parameter's loan narrowed to the part it is made in (`@b.count` carries
+  it for `b.count`), and a reference loaded from the caller's memory
+  carries it narrowed to the part loaded from, or to the longest prefix
+  narrowed (`Memory::Caller` keeps the path). At a call, the result's tree
+  is built from `returns_from`: under each result path, the loans of the
+  argument, those borrowing exactly what it refers to narrowed to the
+  target path.
 - `live::PlaceLiveness` is liveness per part: the paths of each local a
   later statement may read. Reading `v.q`, or through the reference at
   `v.q`, reads `v.q`; reading, copying or taking the address of `v`
@@ -254,7 +275,10 @@ Built MIR, one body at a time:
   a parameter's target a reference into that same target is checked like
   the assignment would be (`SelfReference`).
 - `summary::FnSummary` says what a call does with its arguments: the
-  parameters the result may point into (`returns_from`), the parameters
+  references the result may hold (`returns_from`, a set of
+  `summary::Returned`: the result path that holds it, the parameter, and
+  for a reference parameter the path in its target it points into,
+  everything below that path included, behind references too), the parameters
   whose references may be stored in each parameter's target
   (`stores_into`), and the parts of each reference parameter's target
   the callee reads or writes (`uses`, paths below the reference; only
@@ -272,7 +296,10 @@ Built MIR, one body at a time:
   result, until a round changes nothing: the least fixed point, recursion
   included. `infer` reads `returns_from` and `stores_into` off the holds
   state at each `return` (the parameter loans in `_0` and in each
-  parameter's caller memory), and `uses` off the accesses of every
+  parameter's caller memory; for `returns_from`, also the loans made
+  through a reference parameter or an alias of one, with the path of
+  each entry of `_0` and the path below the parameter's reference, cut at
+  the next deref), and `uses` off the accesses of every
   statement (`access::accesses`, the same the check uses) to places
   behind a reference parameter, cut at the next deref. Reading such a
   parameter, or an alias of one, whole (a deep read of the local) uses

@@ -90,8 +90,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   assigning a reference field ends the loan of the reference it replaces
   (`v.r = @y` stops borrowing `x`).
   A call is understood from what the callee's body does, recursion
-  included: a returned reference keeps borrowed only the arguments it may
-  point into, and a method conflicts only with loans of the fields of
+  included: a returned reference or view keeps borrowed only the parts of
+  the arguments it may point into (after `let &u32 c = b.count_ref();`,
+  `b.items` may be written while `c` is used), and a method conflicts only with loans of the fields of
   `self` it reads or writes; so does a function with those of the
   reference arguments it is given. Functions without a body are understood from
   their signature. A reference may not outlive what it refers

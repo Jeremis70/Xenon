@@ -1,0 +1,42 @@
+struct Bag { [4]u32 items; u32 count; }
+impl Bag
+{
+    fn count_ref(&self) -> &u32 { return @self.count; }
+    fn items_ref(&self) -> &[4]u32 { return @self.items; }
+    fn first_ref(&self) -> &u32 { return @self.items[0]; }
+    fn items_alias(&self) -> &[4]u32 { let &[4]u32 r = @self.items; return r; }
+    fn items_nested(&self) -> &[4]u32 { return self.items_ref(); }
+    fn either(&self, bool c) -> &u32 { if c { return @self.count; } return @self.items[1]; }
+}
+struct Holder { &[4]u32 r; u32 k; }
+fn hold(&Bag b) -> Holder { return Holder(r = @b.items, k = 1); }
+struct Two { &mut u32 x; &mut u32 y; }
+struct A { u32 x; u32 other; }
+fn two(&mut A a, &mut A b) -> Two { return Two(x = @a.x, y = @b.x); }
+fn deep(&Bag b, u32 n) -> &u32 { if n == 0 { return @b.count; } return deep(b, n - 1); }
+fn even(&Bag b, u32 n) -> &u32 { if n == 0 { return @b.count; } return odd(b, n - 1); }
+fn odd(&Bag b, u32 n) -> &u32 { if n == 0 { return @b.count; } return even(b, n - 1); }
+struct H { &i32 r; i32 k; }
+fn get(&H h) -> &i32 { return h.r; }
+fn use_u(&u32 r) {}
+fn use_a(&[4]u32 r) {}
+fn use_two(Two t) {}
+fn use_i(&i32 r) {}
+fn param(&mut Bag b, [4]u32 other) -> u32
+{
+    let &u32 r = b.either(true);
+    b.items = other;
+    use_u(r);
+    return 0;
+}
+#[entry]
+fn main() -> u8
+{
+    var Bag bag = Bag(items = [1, 2, 3, 4], count = 0);
+    var A a = A(x = 1, other = 2);
+    var A b = A(x = 3, other = 4);
+    var i32 x = 1;
+    var i32 y = 2;
+
+    return 0;
+}

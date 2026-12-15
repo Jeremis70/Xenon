@@ -462,8 +462,9 @@ loans, whatever part of it is used.
 The check looks at one function at a time. At a call, it knows what the
 callee does with its arguments from the callee's *summary*:
 
-- which arguments a returned reference or view may point into: it keeps
-  their loans live while it is used;
+- which arguments a returned reference or view may point into, and, for a
+  reference argument, which part of what it refers to: the result keeps
+  the loans of those parts live while it is used;
 - which arguments' references the callee may store in what each `&mut`
   argument refers to: they stay borrowed while that is used;
 - which parts of what a reference argument refers to the callee reads or
@@ -472,7 +473,8 @@ callee does with its arguments from the callee's *summary*:
 The summary of a function is worked out from its body, through the calls
 it makes, recursive ones too. A function without a body gets the summary
 that assumes the worst of its signature: the result may point into every
-reference argument, every `&mut` argument may receive every other
+reference argument, all of what it refers to, every `&mut` argument may
+receive every other
 argument's references, and the callee may write all of what its `&mut`
 arguments refer to. When `pub` exists, public functions will get that
 summary too, so that their bodies are not part of their interface.
@@ -484,9 +486,37 @@ var [2]i32 arr = [1, 2];
 var [2]i32 other = [3, 4];
 let &i32 r = first(@arr, @other);
 other[1] = 5;   // fine: the result does not point into `other`
-arr[1] = 5;     // error: cannot write `arr[1]` while `arr` is borrowed
+arr[1] = 5;     // error: cannot write `arr[1]` while `arr[_]` is borrowed
 let i32 v = r;
 ```
+
+A result borrows only the part of an argument it may point into. Taking
+`@b.count` counts, even if nothing is read; so do copies of the
+parameter, local variables holding such a reference, nested calls, struct
+fields of the result and every path that returns. An element at any
+index is `[_]`, all the elements:
+
+```xe
+struct Bag { [4]u32 items; u32 count; }
+
+impl Bag
+{
+    fn count_ref(&self) -> &u32 { return @self.count; }
+}
+
+fn use_count(&u32 c) {}
+
+fn reset(&mut Bag b, [4]u32 other)
+{
+    let &u32 c = b.count_ref();
+    b.items = other;   // fine: `c` only points into `b.count`
+    b.count = 5;       // error: cannot write `b.count` while it is borrowed
+    use_count(c);
+}
+```
+
+A reference read from a reference field of an argument, like `return
+h.r;`, covers that field and everything behind it.
 
 A method that only touches some fields of `self`, through `&mut self` or
 `&self`, conflicts with loans of those fields only:
@@ -529,8 +559,10 @@ fn fill(&mut Bag b)
 ```
 
 Only the reference the call itself takes is narrowed this way: a method's
-receiver, an `@place` argument, or a reference variable passed on. Its
-loan, if the result keeps it, still covers all of the argument.
+receiver, an `@place` argument, or a reference variable passed on. The
+result is narrowed the same way: a loan of what the argument refers to
+becomes a loan of the part the result points into, and the loans of other
+references, followed to reach the argument, are kept whole.
 
 A view passed by value carries its loans the same way. A function may not
 store into what a parameter refers to a reference into that same place:

@@ -42,11 +42,13 @@ This page tracks long-term goals currently listed in project notes.
   `&mut [3]i32 a` reborrows all of `*a`, so `a[0]` cannot be read while
   it is live. A summary keeps `[_]` too: a call writing `a[1]` conflicts
   with a loan of `a[0]`.
-- **Results that point into part of an argument.** A call's result keeps
-  the whole of each argument it may point into borrowed, even when the
-  callee returns a reference to one field (`@self.count`). Summaries could
-  record the path a result points into, as they do for what a callee
-  reads and writes.
+- **Results through a reference parameter's own reference fields.** A
+  result read from a reference field of an argument (`return h.r;`)
+  covers that field and everything behind it, so writing the field
+  itself (`h.r = @x`) while the result is used is refused, though the
+  result points elsewhere. A result whose argument loan is not exactly
+  what the argument refers to (a reference reached through another
+  reference) is not narrowed.
 - **Loops over arrays of `&mut`.** A `for` loop reads its array through a
   `&`, and a `&mut` cannot be copied out through a `&`, so such a loop
   with a variable is refused. The loop could borrow the array `&mut` when

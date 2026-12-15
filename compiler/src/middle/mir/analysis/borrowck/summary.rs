@@ -29,7 +29,7 @@ use super::BorrowMode;
 use super::access::accesses;
 use super::holds::{Cx, HoldsAnalysis, LoanSet};
 use super::loans::Loans;
-use super::places::{Depth, Elem, LoanPlace, may_receive_references};
+use super::places::{Depth, Elem, LoanPlace, Path, may_receive_references};
 
 /// How a function uses part of what a parameter refers to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -42,12 +42,28 @@ pub(super) enum Use {
 /// below the reference, the empty path being the whole target.
 pub(super) type Uses = BTreeMap<Vec<Elem>, Use>;
 
+/// A reference a function's result may hold, and where it may point.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Returned {
+    /// The part of the result that may hold it: the empty path for a
+    /// returned reference, a field's path for a returned view.
+    pub result: Path,
+    /// The parameter, by position, whose loans it may carry.
+    pub param: usize,
+    /// For a reference parameter, the part of its target the reference
+    /// may point into: everything below that path, behind references too.
+    /// Empty for the whole target, or for a parameter of another type,
+    /// whose loans are all carried.
+    pub target: Path,
+}
+
 /// What a function may do with the references its arguments carry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::middle::mir::analysis) struct FnSummary {
-    /// The parameters, by position, a returned reference or view may point
-    /// into: it keeps their loans live while it is used.
-    pub(super) returns_from: BTreeSet<usize>,
+    /// The references a result may hold: it keeps the loans of those
+    /// parameters live while it is used, narrowed to the part of each
+    /// target it may point into.
+    pub(super) returns_from: BTreeSet<Returned>,
     /// For each parameter, by position, the parameters whose references
     /// the callee may store in what that parameter refers to.
     pub(super) stores_into: Vec<BTreeSet<usize>>,
@@ -85,7 +101,14 @@ impl FnSummary {
             .map(|(index, _)| index)
             .collect();
         let returns_from = if sig.output.contains_reference(structs) {
-            views.clone()
+            views
+                .iter()
+                .map(|param| Returned {
+                    result: Path::new(),
+                    param: *param,
+                    target: Path::new(),
+                })
+                .collect()
         } else {
             BTreeSet::new()
         };
@@ -115,7 +138,7 @@ impl FnSummary {
     /// Adds `other` to this summary; returns whether it changed.
     fn join(&mut self, other: &Self) -> bool {
         let before = self.clone();
-        self.returns_from.extend(other.returns_from.iter().copied());
+        self.returns_from.extend(other.returns_from.iter().cloned());
         for (into, from) in self.stores_into.iter_mut().zip(&other.stores_into) {
             into.extend(from.iter().copied());
         }
@@ -180,7 +203,7 @@ fn infer(
     mode: BorrowMode,
 ) -> FnSummary {
     let structs = program.structs();
-    let loans = Loans::collect(body, structs);
+    let loans = Loans::collect(body, structs, summaries, mode);
     let cx = Cx {
         body,
         structs,
@@ -194,7 +217,7 @@ fn infer(
     let ref_param = |local: Local| {
         position(local).filter(|_| matches!(body.local_decls()[local].ty, Type::Reference(..)))
     };
-    let aliases = aliases(body, ref_param);
+    let aliases = &loans.aliases;
     // The parameters whose memory the loans of `set` point into.
     let params_in = |set: &LoanSet| -> Vec<usize> {
         set.iter()
@@ -262,9 +285,41 @@ fn infer(
             }
         }
         if let TerminatorKind::Return = data.terminator.kind {
-            summary
-                .returns_from
-                .extend(params_in(&state.all(RETURN_PLACE)));
+            for (result, set) in state.tree(RETURN_PLACE).iter() {
+                for id in set {
+                    let loan = &loans.loans[*id];
+                    let into_target = loan.param || !loan.place.is_direct();
+                    // A loan made through an alias of a reference parameter,
+                    // like the copy indexing makes, borrows its target too.
+                    let alias = aliases.get(&loan.place.local);
+                    let Some(param) = position(loan.place.local)
+                        .filter(|_| into_target)
+                        .or(alias.map(|(index, _)| *index))
+                    else {
+                        continue;
+                    };
+                    // The part of a reference parameter's target the loan
+                    // borrows, up to the next reference: taking `@b.items`
+                    // touches `b.items`, and `@b.items[0]` its elements.
+                    let base = alias.map_or(&[][..], |(_, base)| &base[..]);
+                    let target = match loan.place.elems.split_first() {
+                        Some((Elem::Deref, rest))
+                            if ref_param(loan.place.local).is_some() || alias.is_some() =>
+                        {
+                            base.iter()
+                                .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
+                                .copied()
+                                .collect()
+                        }
+                        _ => Path::new(),
+                    };
+                    summary.returns_from.insert(Returned {
+                        result: cx.key(result),
+                        param,
+                        target: cx.key(&target),
+                    });
+                }
+            }
             for (index, param) in params.iter().enumerate() {
                 if let Some(stored) = state.callers.get(param) {
                     summary.stores_into[index].extend(params_in(stored));
@@ -283,7 +338,7 @@ fn infer(
 
 /// A reference into the target of a parameter: the parameter's position,
 /// and the path below the reference.
-type Into = (usize, Vec<Elem>);
+pub(super) type Into = (usize, Vec<Elem>);
 
 /// The locals that only ever hold a reference into the target of a
 /// reference parameter (`ref_param` gives its position), made by copying
@@ -292,18 +347,32 @@ type Into = (usize, Vec<Elem>);
 ///
 /// The return place is not one: what it holds is used by the caller. Nor
 /// is a local whose address is taken: it can be used through that address.
-fn aliases(body: &Body, ref_param: impl Fn(Local) -> Option<usize>) -> BTreeMap<Local, Into> {
+/// A parameter assigned another reference has no aliases: a copy of it may
+/// point anywhere.
+pub(super) fn aliases(
+    body: &Body,
+    ref_param: impl Fn(Local) -> Option<usize>,
+) -> BTreeMap<Local, Into> {
     let mut excluded = BTreeSet::from([RETURN_PLACE]);
+    let mut rebound = BTreeSet::new();
     for data in body.basic_blocks().iter() {
         for statement in &data.statements {
-            if let StatementKind::Assign(assign) = &statement.kind
-                && let Rvalue::AddressOf(_, _, source) = &assign.1
-                && source.projection.first() != Some(&ProjectionElem::Deref)
-            {
-                excluded.insert(source.local);
+            if let StatementKind::Assign(assign) = &statement.kind {
+                if let Rvalue::AddressOf(_, _, source) = &assign.1
+                    && source.projection.first() != Some(&ProjectionElem::Deref)
+                {
+                    excluded.insert(source.local);
+                }
+                if assign.0.projection.first() != Some(&ProjectionElem::Deref) {
+                    rebound.insert(assign.0.local);
+                }
             }
         }
+        if let TerminatorKind::Call { destination, .. } = &data.terminator.kind {
+            rebound.insert(destination.local);
+        }
     }
+    let ref_param = |local: Local| ref_param(local).filter(|_| !rebound.contains(&local));
     let mut found: BTreeMap<Local, Option<Into>> = BTreeMap::new();
     // An alias of an alias is found a round after it.
     for _ in 0..=body.local_decls().len() {
