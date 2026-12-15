@@ -53,7 +53,7 @@ use crate::source::Span;
 use crate::types::{Mutability, StructTable, Type};
 
 use super::BorrowMode;
-use super::places::{Elem, LoanPlace, Path, mut_reference_paths};
+use super::places::{Elem, LoanPlace, Path, mut_reference_paths, path_ty};
 use super::summary::{self, FnSummary};
 
 newtype_index! {
@@ -136,6 +136,8 @@ pub(super) struct Loans {
     /// The narrowed loans, by the loan they narrow and the path below its
     /// place.
     narrowed: BTreeMap<(LoanId, Path), LoanId>,
+    /// The narrowed loans, by the loan they come from and their place.
+    by_place: BTreeMap<(LoanId, LoanPlace), LoanId>,
     /// The deep twin of each loan.
     deep: BTreeMap<LoanId, LoanId>,
     /// The locals assigned exactly once, and then `@place`: the place.
@@ -161,6 +163,7 @@ impl Loans {
             activations: BTreeMap::new(),
             arg_temps: arg_temps(body),
             narrowed: BTreeMap::new(),
+            by_place: BTreeMap::new(),
             deep: BTreeMap::new(),
             addresses: addresses(body),
             aliases: summary::aliases(body, |local| {
@@ -340,7 +343,7 @@ impl Loans {
             }
         }
         if mode == BorrowMode::Places {
-            loans.narrow_params(body);
+            loans.narrow_params(body, structs);
             loans.narrow_results(body, summaries);
         }
         for id in loans.loans.indices() {
@@ -357,7 +360,7 @@ impl Loans {
 
     /// Narrows each parameter loan to every path below a reference in the
     /// body: what a load from the caller's memory may read.
-    fn narrow_params(&mut self, body: &Body) {
+    fn narrow_params(&mut self, body: &Body, structs: &StructTable) {
         let mut paths = BTreeSet::new();
         for data in body.basic_blocks().iter() {
             for statement in &data.statements {
@@ -381,10 +384,22 @@ impl Loans {
                 }
             }
         }
-        let params: Vec<LoanId> = self.params.values().copied().collect();
-        for param in params {
+        let params: Vec<(Local, LoanId)> = self.params.iter().map(|(l, id)| (*l, *id)).collect();
+        for (local, param) in params {
+            // A reference parameter's loan is only narrowed to paths its
+            // target's type has; a parameter passed by value has no one
+            // target type, so it keeps them all.
+            let pointee = match &body.local_decls()[local].ty {
+                Type::Reference(inner, _) => Some((**inner).clone()),
+                _ => None,
+            };
             for path in &paths {
-                self.narrow(param, path);
+                let fits = pointee
+                    .as_ref()
+                    .is_none_or(|ty| path_ty(ty, path, structs).is_some());
+                if fits {
+                    self.narrow(param, path);
+                }
             }
         }
     }
@@ -443,14 +458,24 @@ impl Loans {
             return (*id, false);
         }
         let loan = &self.loans[base];
+        let place = loan.place.join(path);
+        // One loan per root and place, however it is reached: narrowing
+        // `.inner` twice and `.inner.inner` once give the same loan, so
+        // nested narrowings do not multiply.
+        let canonical = (self.root(base), place.clone());
+        if let Some(id) = self.by_place.get(&canonical).copied() {
+            self.narrowed.insert((base, path.to_vec()), id);
+            return (id, false);
+        }
         let narrowed = Loan {
-            place: loan.place.join(path),
+            place,
             two_phase: None,
             narrows: Some(base),
             ..loan.clone()
         };
         let id = self.loans.push(narrowed);
         self.narrowed.insert((base, path.to_vec()), id);
+        self.by_place.insert(canonical, id);
         (id, true)
     }
 
