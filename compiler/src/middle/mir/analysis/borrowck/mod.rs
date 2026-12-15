@@ -35,9 +35,8 @@ mod summary;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
-use crate::index::IndexVec;
 use crate::middle::ids::DefId;
-use crate::middle::mir::body::{BasicBlock, Body, Local, LocalKind, Location, RETURN_PLACE};
+use crate::middle::mir::body::{Body, Local, LocalKind, Location, RETURN_PLACE};
 use crate::middle::mir::program::MirProgram;
 use crate::middle::mir::syntax::{Operand, Place, Rvalue, StatementKind, TerminatorKind};
 use crate::middle::mir::verify::ErrorSite;
@@ -46,7 +45,7 @@ use crate::middle::target::TargetSpec;
 use crate::source::Span;
 use crate::types::Type;
 
-use super::dataflow::{BlockStates, iterate_to_fixpoint};
+use super::dataflow::{Results, iterate_to_fixpoint};
 use super::flow::{AnalysisError, AnalysisErrorKind, ErrorLabel, executable_successors};
 use super::liveness::LocalLiveness;
 use access::{Access, AccessKind, accesses};
@@ -82,16 +81,8 @@ pub(super) fn check_body(
         program,
         cx: &cx,
         namer: Namer::new(body, structs),
-        holds: body
-            .basic_blocks()
-            .indices()
-            .map(|block| holds.states_in_block(body, block))
-            .collect(),
-        live: body
-            .basic_blocks()
-            .indices()
-            .map(|block| liveness.states_in_block(body, block))
-            .collect(),
+        holds,
+        live: liveness,
         errors: RefCell::new(Vec::new()),
         reported: RefCell::new(BTreeSet::new()),
         reserve_conflicts: RefCell::new(BTreeSet::new()),
@@ -257,8 +248,11 @@ struct Checker<'a, 'cx> {
     program: &'a MirProgram,
     cx: &'cx Cx<'a>,
     namer: Namer<'a>,
-    holds: IndexVec<BasicBlock, Option<BlockStates<Holds>>>,
-    live: IndexVec<BasicBlock, Option<BlockStates<BTreeSet<Local>>>>,
+    /// The states at block boundaries only: a block is walked again with
+    /// one state at a time when its points are needed, so memory grows
+    /// with blocks, not with statements.
+    holds: Results<HoldsAnalysis<'a, 'cx>>,
+    live: Results<LocalLiveness>,
     errors: RefCell<Vec<AnalysisError>>,
     /// Loans whose storage error is reported already.
     reported: RefCell<BTreeSet<LoanId>>,
@@ -275,21 +269,28 @@ impl Checker<'_, '_> {
         let body = self.body();
         self.check_mut_behind_shared();
         for (block, data) in body.basic_blocks().iter_enumerated() {
-            let (Some(holds), Some(live)) = (&self.holds[block], &self.live[block]) else {
+            let (Some(entry), Some(live)) = (
+                self.holds.boundary(block),
+                self.live.states_in_block(body, block),
+            ) else {
                 continue;
             };
             let count = data.statements.len();
+            let mut holds = entry.clone();
             for index in 0..=count {
                 let location = Location {
                     block,
                     statement_index: index,
                 };
-                let after = if index < count {
-                    (&holds.before[index + 1], &live.before[index + 1])
-                } else {
-                    (&holds.after_terminator, &live.after_terminator)
-                };
-                self.check_location(location, (&holds.before[index], &live.before[index]), after);
+                let mut after = holds.clone();
+                self.holds.apply_at(body, &mut after, location);
+                let live_after = live.before.get(index + 1).unwrap_or(&live.after_terminator);
+                self.check_location(
+                    location,
+                    (&holds, &live.before[index]),
+                    (&after, live_after),
+                );
+                holds = after;
             }
         }
     }
@@ -598,7 +599,7 @@ impl Checker<'_, '_> {
         };
         let elsewhere = live
             .iter()
-            .any(|local| Some(*local) != temp && holds.locals[*local].contains(&loan_id))
+            .any(|local| Some(*local) != temp && holds.local(*local).contains(&loan_id))
             || holds.callers.values().any(|set| set.contains(&loan_id));
         !elsewhere
     }
@@ -624,7 +625,7 @@ impl Checker<'_, '_> {
     /// every local ends with the function.
     fn check_return(&self, location: Location, holds: &Holds) {
         let escaping = self.cx.live_loans(holds, &[RETURN_PLACE]);
-        let returned = self.cx.close(holds, holds.locals[RETURN_PLACE].clone());
+        let returned = self.cx.close(holds, holds.local(RETURN_PLACE).clone());
         let span = self.span(location);
         for loan_id in escaping {
             let loan = &self.cx.loans.loans[loan_id];
@@ -856,47 +857,79 @@ impl Checker<'_, '_> {
     fn later_use(&self, loan_id: LoanId, start: Vec<Location>) -> Option<LaterUse> {
         let body = self.body();
         // Each location with whether the path to it went back to an
-        // earlier block, around a loop.
+        // earlier block, around a loop. A block is walked from its entry
+        // state, one state at a time.
         let mut pending: VecDeque<(Location, bool)> = start
             .into_iter()
             .map(|location| (location, false))
             .collect();
         let mut seen = BTreeSet::new();
-        while let Some((location, looped)) = pending.pop_front() {
-            if !seen.insert(location) {
-                continue;
-            }
-            let Some(holds) = &self.holds[location.block] else {
+        while let Some((first, looped)) = pending.pop_front() {
+            let Some(entry) = self.holds.boundary(first.block) else {
                 continue;
             };
-            let holds = holds.before(location);
-            let mut uses = UsedLocals::default();
-            let data = &body.basic_blocks()[location.block];
-            match data.statements.get(location.statement_index) {
-                Some(statement) => uses.visit_statement(statement, location),
-                None => uses.visit_terminator(&data.terminator, location),
-            }
-            let carries = uses.locals.iter().any(|local| {
-                self.cx
-                    .close(holds, holds.locals[*local].clone())
-                    .contains(&loan_id)
-            });
-            if carries {
-                let span = self.span(location);
-                let returned = data.statements.get(location.statement_index).is_none()
-                    && matches!(data.terminator.kind, TerminatorKind::Return);
-                return Some(if returned {
-                    LaterUse::Returned(span)
+            let data = &body.basic_blocks()[first.block];
+            let mut holds = entry.clone();
+            for statement_index in 0..=data.statements.len() {
+                let location = Location {
+                    block: first.block,
+                    statement_index,
+                };
+                if statement_index < first.statement_index {
+                    self.holds.apply_at(body, &mut holds, location);
+                    continue;
+                }
+                // The rest of the block is walked already.
+                if !seen.insert(location) {
+                    break;
+                }
+                if let Some(found) = self.use_of(loan_id, location, &holds, looped) {
+                    return Some(found);
+                }
+                if statement_index == data.statements.len() {
+                    pending.extend(self.next_locations(location).into_iter().map(|next| {
+                        let back = next.block <= location.block;
+                        (next, looped || back)
+                    }));
                 } else {
-                    LaterUse::At(span, looped)
-                });
+                    self.holds.apply_at(body, &mut holds, location);
+                }
             }
-            pending.extend(self.next_locations(location).into_iter().map(|next| {
-                let back = next.statement_index == 0 && next.block <= location.block;
-                (next, looped || back)
-            }));
         }
         None
+    }
+
+    /// The use of a value carrying `loan_id` at `location`, if any, given
+    /// the state before it.
+    fn use_of(
+        &self,
+        loan_id: LoanId,
+        location: Location,
+        holds: &Holds,
+        looped: bool,
+    ) -> Option<LaterUse> {
+        let data = &self.body().basic_blocks()[location.block];
+        let mut uses = UsedLocals::default();
+        match data.statements.get(location.statement_index) {
+            Some(statement) => uses.visit_statement(statement, location),
+            None => uses.visit_terminator(&data.terminator, location),
+        }
+        let carries = uses.locals.iter().any(|local| {
+            self.cx
+                .close(holds, holds.local(*local).clone())
+                .contains(&loan_id)
+        });
+        if !carries {
+            return None;
+        }
+        let span = self.span(location);
+        let returned = data.statements.get(location.statement_index).is_none()
+            && matches!(data.terminator.kind, TerminatorKind::Return);
+        Some(if returned {
+            LaterUse::Returned(span)
+        } else {
+            LaterUse::At(span, looped)
+        })
     }
 
     /// The locations control may reach right after `location`.
