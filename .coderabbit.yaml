@@ -1,0 +1,7 @@
+# yaml-language-server: $schema=https://coderabbit.ai/integrations/schema.v2.json
+reviews:
+  path_filters:
+    # Probe programs: plain `.xe` inputs that `probes_only_gain_in_precision`
+    # (compiler/tests/borrowck.rs) runs through both borrow-check modes. That
+    # test, and the reviewed lists it checks, are reviewed instead.
+    - "!compiler/tests/borrowck_probes/**"
