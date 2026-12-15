@@ -28,13 +28,13 @@ use crate::middle::mir::syntax::{
     StatementKind, Terminator, TerminatorKind,
 };
 use crate::middle::mir::typing::place_ty;
-use crate::types::{StructTable, Type};
+use crate::types::{Mutability, StructTable, Type};
 
 use super::super::dataflow::{Analysis, Direction};
 use super::super::flow::executable_successors;
 use super::BorrowMode;
 use super::live::LivePaths;
-use super::loans::{LoanId, LoanSite, Loans, RVALUE, reborrow_plan, rvalue_operands};
+use super::loans::{LoanId, LoanKind, LoanSite, Loans, RVALUE, reborrow_plan, rvalue_operands};
 use super::places::{Elem, LoanPlace, Path, field_count, path_ty, paths_overlap};
 use super::summary::FnSummary;
 
@@ -365,13 +365,53 @@ impl Cx<'_> {
             .collect()
     }
 
+    /// The memory a reference carrying the loans of `set` may point into,
+    /// each with whether the reference is only known to point somewhere
+    /// in it. A deep loan ([`Loans::deep`]) points somewhere at or below
+    /// its place, or behind the references stored there, to a fixed point;
+    /// when `writing`, only behind those that can write, `&mut` ones.
+    pub fn memories(
+        &self,
+        holds: &Holds,
+        set: &LoanSet,
+        writing: bool,
+    ) -> BTreeSet<(Memory, bool)> {
+        let mut found = BTreeSet::new();
+        let mut seen = BTreeSet::new();
+        let mut pending: Vec<(LoanId, bool)> = set.iter().map(|id| (*id, false)).collect();
+        while let Some((id, behind)) = pending.pop() {
+            if !seen.insert((id, behind)) || (behind && writing && !self.writes_through(id)) {
+                continue;
+            }
+            let deep = behind || self.loans.loans[id].deep;
+            for memory in self.targets(&LoanSet::from([id])) {
+                if deep {
+                    let stored = match &memory {
+                        Memory::Local(local, path) => holds.read(*local, path),
+                        Memory::Caller(param, _) => {
+                            holds.callers.get(param).cloned().unwrap_or_default()
+                        }
+                    };
+                    pending.extend(stored.into_iter().map(|id| (id, true)));
+                }
+                found.insert((memory, deep));
+            }
+        }
+        found
+    }
+
     /// What the references stored at `below` in the memory `set` points
     /// into may carry, as a tree of that part. A reference stored in the
-    /// caller's memory points into the caller's memory.
+    /// caller's memory points into the caller's memory. Through a deep
+    /// loan, the part is unknown: everything stored in its memory is read,
+    /// at the root.
     pub fn load(&self, holds: &Holds, set: &LoanSet, below: &[Elem]) -> Tree {
         let mut loaded = Tree::new();
-        for memory in self.targets(set) {
+        for (memory, deep) in self.memories(holds, set, false) {
             match memory {
+                Memory::Local(local, path) if deep => {
+                    add_at(&mut loaded, Path::new(), holds.read(local, &path));
+                }
                 Memory::Local(local, path) => {
                     let at = self.key(&[path.as_slice(), below].concat());
                     for (key, set) in holds.read_tree(local, &at) {
@@ -383,7 +423,11 @@ impl Cx<'_> {
                     // into it: the parameter loan, narrowed to the part it
                     // is loaded from, or to the longest part around it
                     // that has a narrowed loan.
-                    let full = self.key(&[path.as_slice(), below].concat());
+                    let full = if deep {
+                        path
+                    } else {
+                        self.key(&[path.as_slice(), below].concat())
+                    };
                     let mut set: LoanSet = self
                         .loans
                         .params
@@ -474,37 +518,43 @@ impl Cx<'_> {
     }
 
     /// The loans of the references followed to reach `place`, that a
-    /// reference made there carries along. The loan of the parameter
-    /// `place` goes through, directly or through an alias, is narrowed to
-    /// the part of its target `place` is in: `@b.count` carries the
-    /// parameter loan of `b` for `b.count` only, so a summary records that
-    /// part. Whole mode keeps it whole.
+    /// reference made there carries along, as their deep twins: the new
+    /// reference points somewhere in what they borrow, not at their place.
+    /// The one exception is the loan of the parameter `place` goes through,
+    /// directly or through an alias, behind no other reference: it is
+    /// narrowed to exactly the part `place` is in, so `@b.count` carries
+    /// the parameter loan of `b` for `b.count`, and a summary records that
+    /// part.
     fn chain(&self, chain: LoanSet, place: &Place) -> LoanSet {
-        if self.mode == BorrowMode::Whole {
-            return chain;
-        }
         let (param, base) = match self.loans.aliases.get(&place.local) {
             Some((index, base)) => (Local::new(index + 1), &base[..]),
             None => (place.local, &[][..]),
         };
         let elems = LoanPlace::of(place).elems;
-        let path: Path = match elems.split_first() {
-            Some((Elem::Deref, rest)) => base
-                .iter()
-                .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
-                .copied()
-                .collect(),
-            _ => return chain,
+        let exact: Option<Path> = match elems.split_first() {
+            Some((Elem::Deref, rest)) if self.mode == BorrowMode::Places => Some(
+                base.iter()
+                    .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
+                    .copied()
+                    .collect(),
+            ),
+            _ => None,
         };
-        let path = self.key(&path);
+        let single = !elems.iter().skip(1).any(|elem| *elem == Elem::Deref);
         chain
             .into_iter()
             .map(|id| {
                 let loan = &self.loans.loans[id];
-                if loan.param && loan.narrows.is_none() && loan.place.local == param {
-                    self.loans.narrowest(id, &path)
-                } else {
-                    id
+                match &exact {
+                    Some(path)
+                        if loan.param && loan.narrows.is_none() && loan.place.local == param =>
+                    {
+                        match self.loans.narrowed(id, path) {
+                            Some(narrowed) if single => narrowed,
+                            _ => self.loans.deep(self.loans.narrowest(id, path)),
+                        }
+                    }
+                    _ => self.loans.deep(id),
                 }
             })
             .collect()
@@ -646,13 +696,17 @@ impl Cx<'_> {
     }
 
     /// Adds `value`, the tree of a value stored at `below` in whatever the
-    /// loans `into` point into, to that memory.
+    /// loans `into` point into, to that memory: through a deep loan, at the
+    /// root of each part it may point into.
     pub fn store(&self, holds: &mut Holds, into: &LoanSet, below: &[Elem], value: &Tree) {
         if value.is_empty() {
             return;
         }
-        for memory in self.targets(into) {
+        for (memory, deep) in self.memories(holds, into, true) {
             match memory {
+                Memory::Local(local, path) if deep => {
+                    holds.add(local, path, flat(value));
+                }
                 Memory::Local(local, path) => {
                     for (key, set) in value {
                         let at = self.key(&[path.as_slice(), below, key].concat());
@@ -664,6 +718,25 @@ impl Cx<'_> {
                 }
             }
         }
+    }
+
+    /// Whether a reference carrying loan `id` can be written through: a
+    /// `&mut` loan, or the loan of a `&mut` parameter.
+    fn writes_through(&self, id: LoanId) -> bool {
+        let loan = &self.loans.loans[id];
+        if loan.param {
+            matches!(
+                self.body.local_decls()[loan.place.local].ty,
+                Type::Reference(_, Mutability::Mut)
+            )
+        } else {
+            loan.kind == LoanKind::Mut
+        }
+    }
+
+    /// The deep twins of the loans of `set`.
+    pub fn deep_set(&self, set: &LoanSet) -> LoanSet {
+        set.iter().map(|id| self.loans.deep(*id)).collect()
     }
 
     /// The values of the arguments of a call at `location`.
@@ -693,12 +766,14 @@ impl Cx<'_> {
             let Some(into) = values.get(index) else {
                 continue;
             };
+            // The callee may store anything its arguments reach, anywhere
+            // its argument reaches: both are deep.
             let mut stored = LoanSet::new();
             for source in sources {
                 stored.extend(values.get(*source).into_iter().flatten().copied());
             }
-            let into = into.clone();
-            self.store(holds, &into, &[], &root(stored));
+            let into = self.deep_set(into);
+            self.store(holds, &into, &[], &root(self.deep_set(&stored)));
         }
         let mut result = Tree::new();
         if self.holds_view(destination) {
@@ -714,13 +789,16 @@ impl Cx<'_> {
                 // it, is carried whole.
                 let pointees = self.loans.pointees(arg);
                 let target = self.key(&returned.target);
+                // Either way the result points somewhere in what the loan
+                // borrows, maybe behind a reference there: it is deep.
                 let carried = value.iter().map(|id| {
                     let loan = &self.loans.loans[*id];
-                    if pointees.contains(&loan.place) {
+                    let narrowed = if pointees.contains(&loan.place) && !loan.deep {
                         self.loans.narrowed(*id, &target).unwrap_or(*id)
                     } else {
                         *id
-                    }
+                    };
+                    self.loans.deep(narrowed)
                 });
                 add_at(&mut result, self.key(&returned.result), carried);
             }

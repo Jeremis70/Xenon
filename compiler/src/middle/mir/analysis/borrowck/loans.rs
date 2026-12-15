@@ -22,6 +22,16 @@
 //!   parameter (`return b.r;`) carries the parameter loan narrowed to the
 //!   part it was loaded from, so the summary records that path.
 //!
+//! Every loan also has a *deep twin*: the same borrow, for a reference
+//! known only to point somewhere at or below the loan's place, or behind
+//! the references stored there. A reference made through other references
+//! carries the deep twins of their loans: `@ps.v` points into what `ps`
+//! does, at a path the loans of `ps` do not say. So do the references a
+//! call returns or stores, which the callee may have made from anything
+//! its arguments reach. A store through a deep loan goes to the root of its
+//! place, and to what the references there point to; a load reads all of
+//! that.
+//!
 //! Narrowed loans are made here, ahead of the analysis: for every call,
 //! every argument, and every part the callee's result may point into; and
 //! for every parameter loan and every path below a reference in the body.
@@ -79,6 +89,9 @@ pub(super) struct Loan {
     pub param: bool,
     /// For a narrowed loan, the loan it narrows.
     pub narrows: Option<LoanId>,
+    /// Whether this is the deep twin of the loan it narrows, see the
+    /// module documentation.
+    pub deep: bool,
 }
 
 /// What holds a two-phase loan while it is reserved.
@@ -123,6 +136,8 @@ pub(super) struct Loans {
     /// The narrowed loans, by the loan they narrow and the path below its
     /// place.
     narrowed: BTreeMap<(LoanId, Path), LoanId>,
+    /// The deep twin of each loan.
+    deep: BTreeMap<LoanId, LoanId>,
     /// The locals assigned exactly once, and then `@place`: the place.
     addresses: BTreeMap<Local, LoanPlace>,
     /// The locals that only hold a reference into the target of a
@@ -146,6 +161,7 @@ impl Loans {
             activations: BTreeMap::new(),
             arg_temps: arg_temps(body),
             narrowed: BTreeMap::new(),
+            deep: BTreeMap::new(),
             addresses: addresses(body),
             aliases: summary::aliases(body, |local| {
                 (body.local_kind(local) == LocalKind::Argument
@@ -166,6 +182,7 @@ impl Loans {
                     two_phase: None,
                     param: true,
                     narrows: None,
+                    deep: false,
                 });
                 loans.params.insert(arg, id);
             }
@@ -200,6 +217,7 @@ impl Loans {
                         two_phase: temp.map(TwoPhase::Temp),
                         param: false,
                         narrows: None,
+                        deep: false,
                     });
                     let site = LoanSite {
                         location,
@@ -325,6 +343,15 @@ impl Loans {
             loans.narrow_params(body);
             loans.narrow_results(body, summaries);
         }
+        for id in loans.loans.indices() {
+            let twin = Loan {
+                narrows: Some(id),
+                deep: true,
+                ..loans.loans[id].clone()
+            };
+            let twin = loans.loans.push(twin);
+            loans.deep.insert(id, twin);
+        }
         loans
     }
 
@@ -445,6 +472,11 @@ impl Loans {
             .unwrap_or(base)
     }
 
+    /// The deep twin of loan `id`: `id` itself if it is one.
+    pub fn deep(&self, id: LoanId) -> LoanId {
+        self.deep.get(&id).copied().unwrap_or(id)
+    }
+
     /// The loan a narrowed loan comes from, through every narrowing; the
     /// loan itself for any other.
     pub fn root(&self, mut id: LoanId) -> LoanId {
@@ -530,6 +562,7 @@ impl Loans {
                 two_phase,
                 param: false,
                 narrows: None,
+                deep: false,
             });
             let site = LoanSite {
                 location,

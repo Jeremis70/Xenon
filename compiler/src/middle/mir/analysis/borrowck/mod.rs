@@ -77,6 +77,18 @@
 //!   like those of references followed to reach it, stays whole. A
 //!   narrowed place covers everything below it, behind references too.
 //!
+//! - **Deep loans.** A loan says exactly where a reference points only if
+//!   the reference was made by it. A reference made through others
+//!   (`@ps.v`) carries their loans as *deep twins* ([`loans`]), and so do
+//!   the references a call returns or stores: a deep loan points
+//!   somewhere at or below its place, or behind the references stored
+//!   there. A store through one adds at the root of every such part (behind
+//!   `&mut` references only: nothing writes through a `&T`), and a load
+//!   reads all of them, so no path is ever made up below a loan that does
+//!   not point exactly at its place. The one exact chain loan is a
+//!   parameter's, narrowed to the exact path of a place behind that
+//!   parameter alone.
+//!
 //! - **Result summaries.** [`summary::Returned`] records every reference a
 //!   result may hold, joined over every `return` of the body and every
 //!   round of the least fixed point: a loan of a parameter's target at the
@@ -853,7 +865,7 @@ impl Checker<'_, '_> {
             return;
         };
         let value = self.cx.rvalue(holds, rvalue, location);
-        for memory in self.cx.targets(&last) {
+        for (memory, _) in self.cx.memories(holds, &last, true) {
             let Memory::Caller(param, _) = memory else {
                 continue;
             };
@@ -952,7 +964,8 @@ impl Checker<'_, '_> {
             let Some(into) = values.get(into) else {
                 continue;
             };
-            for memory in self.cx.targets(into) {
+            // The callee may store anywhere its argument reaches.
+            for (memory, _) in self.cx.memories(holds, &self.cx.deep_set(into), true) {
                 let Memory::Caller(param, _) = memory else {
                     continue;
                 };
