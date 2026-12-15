@@ -90,6 +90,58 @@ const NEWLY_ACCEPTED: &[(&str, &str)] = &[
         "field_loaded_through_a_reference",
         "`q` copies `s.a` through `rs`, so it carries only `@x`; `rs` is not used again",
     ),
+    // Results borrow only the parts of their arguments' targets they may
+    // point into: the summary records every place a returned reference may
+    // be made, joined over every path, so a write elsewhere cannot touch
+    // what the result points to.
+    (
+        "count_result_then_items_written",
+        "`count_ref` can only return `@self.count`; `b.items` is disjoint from `b.count`",
+    ),
+    (
+        "address_result",
+        "`items_ref` returns `@self.items` alone; `b.count` is disjoint from it",
+    ),
+    (
+        "element_result",
+        "`first_ref` returns an element of `self.items`; `b.count` is outside `b.items`",
+    ),
+    (
+        "alias_result",
+        "the local `r` only holds `@self.items`, so the result points there alone",
+    ),
+    (
+        "nested_result",
+        "`items_nested` returns what `items_ref` does, `@self.items` only",
+    ),
+    (
+        "recursive_result",
+        "every path of `deep_items` returns `@b.items[0]` or what its recursion does",
+    ),
+    (
+        "struct_field_result",
+        "`h.r` holds `@b.items` and `h.k` no reference: nothing of `h` points to `b.count`",
+    ),
+    (
+        "parameter_copy_result",
+        "`s` only ever holds `self`, so `@s.count` points into `self.count` alone",
+    ),
+    (
+        "recursive_count_result",
+        "`deep` returns `@b.count` or what its recursion returns: never into `b.items`",
+    ),
+    (
+        "mutually_recursive_count_result",
+        "`even` and `odd` only return `@b.count`, through each other",
+    ),
+    (
+        "view_of_two_parameters",
+        "`t.x` points into `a.x` and `t.y` into `b.x`: the `other` fields are disjoint",
+    ),
+    (
+        "result_loaded_from_a_field",
+        "`get` returns what `h.r` holds, a loan of `x` and nothing of `h.k`",
+    ),
     // Probes of `tests/borrowck_probes`.
     ("field_pair_other_unused", "as `pair_other_field_unused`"),
     ("field_view_replace", "as `reference_field_replaced`"),
@@ -118,6 +170,28 @@ const NEWLY_ACCEPTED: &[(&str, &str)] = &[
     (
         "load_through_ref_field",
         "as `field_loaded_through_a_reference`",
+    ),
+    (
+        "result_count_then_items",
+        "as `count_result_then_items_written`",
+    ),
+    ("result_items_then_count", "as `address_result`"),
+    ("result_first_then_count", "as `element_result`"),
+    ("result_alias_then_count", "as `alias_result`"),
+    ("result_nested_then_count", "as `nested_result`"),
+    ("result_struct_field_then_count", "as `struct_field_result`"),
+    ("result_recursive_then_items", "as `recursive_count_result`"),
+    (
+        "result_mutual_then_items",
+        "as `mutually_recursive_count_result`",
+    ),
+    (
+        "result_two_params_other_fields",
+        "as `view_of_two_parameters`",
+    ),
+    (
+        "result_loaded_field_other",
+        "as `result_loaded_from_a_field`",
     ),
 ];
 
@@ -746,10 +820,10 @@ fn a_loan_returned_on_one_path_does_not_block_the_other() {
              let &i32 v = find(m, k); if v > 0 {{ insert(m, k); return v; }} \
              return @m.values[k]; }}"
         ),
-        "cannot borrow `m` exclusively (`&mut`) while it is borrowed",
+        "cannot borrow `m` exclusively (`&mut`) while `m.values[_]` is borrowed",
         &[
-            "`m` is borrowed here",
-            "so it can't be borrowed exclusively here: `insert` writes `m.values[_]`",
+            "`m.values[_]` is borrowed here",
+            "so `m` can't be borrowed exclusively here: `insert` writes `m.values[_]`",
             USED_AGAIN,
         ],
     );
@@ -815,9 +889,9 @@ fn a_returned_reference_keeps_its_arguments_borrowed() {
     rejects(
         "fn f() -> i32 { var [2]i32 arr = [1, 2]; let &i32 r = first_of(@arr); \
          arr[1] = 5; return r; }",
-        "cannot write `arr[1]` while `arr` is borrowed",
+        "cannot write `arr[1]` while `arr[_]` is borrowed",
         &[
-            "`arr` is borrowed here",
+            "`arr[_]` is borrowed here",
             "so `arr[1]` can't be written here",
             USED_AGAIN,
         ],
@@ -1156,6 +1230,234 @@ fn a_callee_without_a_body_reads_all_of_its_shared_arguments() {
         [
             "`b.items` is borrowed exclusively (`&mut`) here",
             "so `b` can't be borrowed here",
+            USED_AGAIN,
+        ]
+    );
+}
+
+// ── Results that point into part of an argument ──────────────────────────────
+
+/// Callees returning references into one part of what they are given, in
+/// each way a reference can be made.
+const RESULTS: &str = "struct Bag { [4]u32 items; u32 count; }\n\
+    impl Bag {\n\
+        fn count_ref(&self) -> &u32 { return @self.count; }\n\
+        fn items_ref(&self) -> &[4]u32 { return @self.items; }\n\
+        fn first_ref(&self) -> &u32 { return @self.items[0]; }\n\
+        fn items_alias(&self) -> &[4]u32 { let &[4]u32 r = @self.items; return r; }\n\
+        fn self_alias(&self) -> &u32 { let &Bag s = self; return @s.count; }\n\
+        fn items_nested(&self) -> &[4]u32 { return self.items_ref(); }\n\
+        fn either(&self, bool c) -> &u32 { if c { return @self.count; } return @self.items[1]; }\n\
+        fn last(&self) -> &u32 { var &u32 r = @self.count; var u32 i = 0; while i < 4 { r = @self.items[i]; i++; } return r; }\n\
+    }\n\
+    struct Holder { &[4]u32 r; u32 k; }\n\
+    fn hold(&Bag b) -> Holder { return Holder(r = @b.items, k = 1); }\n\
+    fn deep(&Bag b, u32 n) -> &u32 { if n == 0 { return @b.count; } return deep(b, n - 1); }\n\
+    fn even(&Bag b, u32 n) -> &u32 { if n == 0 { return @b.count; } return odd(b, n - 1); }\n\
+    fn odd(&Bag b, u32 n) -> &u32 { if n == 0 { return @b.count; } return even(b, n - 1); }\n\
+    fn deep_items(&Bag b, u32 n) -> &u32 { if n == 0 { return @b.items[0]; } return deep_items(b, n - 1); }\n\
+    struct A { u32 x; u32 other; }\n\
+    struct Two { &mut u32 x; &mut u32 y; }\n\
+    fn two(&mut A a, &mut A b) -> Two { return Two(x = @a.x, y = @b.x); }\n\
+    struct H { &i32 r; i32 k; }\n\
+    fn get(&H h) -> &i32 { return h.r; }\n";
+
+/// `body` in a function given `b`, then `use`d: the result `r` it makes
+/// is used last.
+fn with_result(body: &str, ty: &str) -> String {
+    format!(
+        "{RESULTS}fn use_it({ty} r) {{}}\n\
+         fn f(&mut Bag b, [4]u32 other) {{ {body} use_it(r); }}"
+    )
+}
+
+/// The labels of writing `place` while a result points into it.
+fn result_borrowed(place: &str) -> [String; 3] {
+    [
+        format!("`{place}` is borrowed here"),
+        "so it can't be written here".to_string(),
+        USED_AGAIN.to_string(),
+    ]
+}
+
+/// Asserts that `src` writes `place` while a result points into it.
+fn rejects_result(src: &str, place: &str) {
+    let labels = result_borrowed(place);
+    let labels: Vec<&str> = labels.iter().map(String::as_str).collect();
+    rejects(
+        src,
+        &format!("cannot write `{place}` while it is borrowed"),
+        &labels,
+    );
+}
+
+/// Asserts that `src` writes `b.items` while a result points into one of
+/// its elements.
+fn rejects_element_result(src: &str) {
+    rejects(
+        src,
+        "cannot write `b.items` while `b.items[_]` is borrowed",
+        &[
+            "`b.items[_]` is borrowed here",
+            "so `b.items` can't be written here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_result_borrows_only_the_part_it_points_into() {
+    accepts_newly(
+        "count_result_then_items_written",
+        &with_result("let &u32 r = b.count_ref(); b.items = other;", "&u32"),
+    );
+    rejects_result(
+        &with_result("let &u32 r = b.count_ref(); b.count = 5;", "&u32"),
+        "b.count",
+    );
+}
+
+#[test]
+fn every_way_to_make_a_reference_touches_its_part() {
+    // Each callee returns a reference into `b.items`: writing it while the
+    // result is used is an error, writing `b.count` is not.
+    let whole = [
+        ("b.items_ref()", "address_result"),   // `@` with no read
+        ("b.items_alias()", "alias_result"),   // a local alias
+        ("b.items_nested()", "nested_result"), // a nested call
+    ];
+    for (call, name) in whole {
+        let body = |write: &str| format!("let &[4]u32 r = {call}; {write}");
+        rejects_result(
+            &with_result(&body("b.items = other;"), "&[4]u32"),
+            "b.items",
+        );
+        accepts_newly(name, &with_result(&body("b.count = 5;"), "&[4]u32"));
+    }
+    let elements = [
+        ("b.first_ref()", "element_result"),      // `@b.items[0]`
+        ("deep_items(b, 3)", "recursive_result"), // recursion
+    ];
+    for (call, name) in elements {
+        let body = |write: &str| format!("let &u32 r = {call}; {write}");
+        rejects_element_result(&with_result(&body("b.items = other;"), "&u32"));
+        accepts_newly(name, &with_result(&body("b.count = 5;"), "&u32"));
+    }
+    // A struct field holding a reference.
+    let held = |write: &str| format!("let Holder h = hold(b); {write} let &[4]u32 r = h.r;");
+    rejects_result(
+        &with_result(&held("b.items = other;"), "&[4]u32"),
+        "b.items",
+    );
+    accepts_newly(
+        "struct_field_result",
+        &with_result(&held("b.count = 5;"), "&[4]u32"),
+    );
+    // Two return paths, and a loop: either part may be returned.
+    for call in ["b.either(true)", "b.last()"] {
+        let body = |write: &str| format!("let &u32 r = {call}; {write}");
+        rejects_element_result(&with_result(&body("b.items = other;"), "&u32"));
+        rejects_result(&with_result(&body("b.count = 5;"), "&u32"), "b.count");
+    }
+    // A copy of the parameter: what is borrowed through it is its part.
+    let copied = |write: &str| format!("let &u32 r = b.self_alias(); {write}");
+    rejects_result(&with_result(&copied("b.count = 5;"), "&u32"), "b.count");
+    accepts_newly(
+        "parameter_copy_result",
+        &with_result(&copied("b.items = other;"), "&u32"),
+    );
+}
+
+#[test]
+fn a_recursive_result_borrows_the_part_its_recursion_does() {
+    accepts_newly(
+        "recursive_count_result",
+        &with_result("let &u32 r = deep(b, 3); b.items = other;", "&u32"),
+    );
+    rejects_result(
+        &with_result("let &u32 r = deep(b, 3); b.count = 5;", "&u32"),
+        "b.count",
+    );
+    accepts_newly(
+        "mutually_recursive_count_result",
+        &with_result("let &u32 r = even(b, 3); b.items = other;", "&u32"),
+    );
+    rejects_result(
+        &with_result("let &u32 r = odd(b, 3); b.count = 5;", "&u32"),
+        "b.count",
+    );
+}
+
+#[test]
+fn a_view_built_from_two_parameters_borrows_one_part_of_each() {
+    let main = |body: &str| {
+        format!(
+            "{RESULTS}fn use_two(Two t) {{}}\n\
+             fn main() {{ var A a = A(x = 1, other = 2); var A b = A(x = 3, other = 4); \
+             let Two t = two(@a, @b); {body} use_two(t); }}"
+        )
+    };
+    accepts_newly("view_of_two_parameters", &main("a.other = 5; b.other = 6;"));
+    for place in ["a.x", "b.x"] {
+        rejects(
+            &main(&format!("{place} = 6;")),
+            &format!("cannot write `{place}` while it is borrowed exclusively (`&mut`)"),
+            &[
+                &format!("`{place}` is borrowed exclusively (`&mut`) here"),
+                "so it can't be written here",
+                USED_AGAIN,
+            ],
+        );
+    }
+}
+
+#[test]
+fn a_result_loaded_through_a_reference_field_covers_that_field() {
+    let main = |body: &str| {
+        format!(
+            "{RESULTS}fn use_ref(&i32 r) {{}}\n\
+             fn main() {{ var i32 x = 1; var H h = H(r = @x, k = 1); let &i32 g = get(@h); \
+             {body} use_ref(g); }}"
+        )
+    };
+    accepts_newly("result_loaded_from_a_field", &main("h.k = 2;"));
+    // What the field points to, and the field itself, which the result
+    // covers with everything behind it.
+    rejects_result(&main("x = 2;"), "x");
+    rejects_result(&main("h.r = @x;"), "h.r");
+}
+
+#[test]
+fn a_callee_without_a_body_returns_into_all_of_its_argument() {
+    // `count_ref` without its body: only its signature is known.
+    let src = with_result("let &u32 r = b.count_ref(); b.items = other;", "&u32");
+    let full = built(&src);
+    let mut program = MirProgram::new();
+    program.set_structs(full.structs().clone());
+    for decl in full.decls().iter() {
+        program.declare(decl.clone());
+    }
+    for body in full.bodies() {
+        if full.fn_name(body.def_id()) != "Bag.count_ref" {
+            program.set_body(body.clone()).expect("declared");
+        }
+    }
+    let errors = analyze_program(&mut program, &TARGET).expect_err("expected an error");
+    let error = &errors.0[0];
+    assert_eq!(
+        error.kind.to_string(),
+        "cannot write `b.items` while `b` is borrowed"
+    );
+    let labels: Vec<&str> = error
+        .labels
+        .iter()
+        .map(|label| label.message.as_str())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "`b` is borrowed here",
+            "so `b.items` can't be written here",
             USED_AGAIN,
         ]
     );

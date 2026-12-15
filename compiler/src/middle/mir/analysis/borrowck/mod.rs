@@ -67,6 +67,28 @@
 //!   index overlaps every index. Every overlap decision (conflicts, reads
 //!   of entries, liveness) goes through it.
 //!
+//! - **Narrowed loans.** A narrowed loan ([`loans`]) is its base loan with
+//!   a longer place: the same reference, known to point into a part. A
+//!   loan is narrowed only where that part is certain: a parameter loan to
+//!   the place a reference is made at through that parameter (or an alias
+//!   only ever holding it) or loaded from; at a call, a loan whose place is
+//!   exactly what the argument refers to, to the part the callee's summary
+//!   says its result points into. Any other loan the argument carries,
+//!   like those of references followed to reach it, stays whole. A
+//!   narrowed place covers everything below it, behind references too.
+//!
+//! - **Result summaries.** [`summary::Returned`] records every reference a
+//!   result may hold, joined over every `return` of the body and every
+//!   round of the least fixed point: a loan of a parameter's target at the
+//!   path it was made or loaded at. Every way a reference into the target
+//!   is made reaches `_0` through the holds state with that path: an
+//!   address taken (`@b.items`, no read needed), a copy or alias of the
+//!   parameter, a local holding it, a nested call (through that callee's
+//!   summary), a struct field of the result, any path through branches and
+//!   loops, recursion. Uncertain ones are whole: a path through another
+//!   reference ends at it, a by-value parameter is whole, a function
+//!   without a body returns into all of each argument.
+//!
 //! - **Old mode.** [`BorrowMode::Whole`] makes every path empty: one entry
 //!   per local, writing a part only adds, assigning a part reads the whole
 //!   local. That is the check as it was before per-field loans; it accepts
@@ -78,7 +100,10 @@
 //! reach (no live part carries it, no live loan's memory holds it), and a
 //! loan it drops on assignment is one no part holds any more. The old
 //! check differs only in counting more parts as carrying or live, so its
-//! live loans are a superset, and its errors too.
+//! live loans are a superset, and its errors too. A result narrowed to
+//! `b.count` conflicts with every access the callee's result could see: the
+//! summary covers every reference the callee may return into `b`, and the
+//! narrowed loan covers everything below `b.count`.
 //!
 //! # Module map
 //!
@@ -147,7 +172,7 @@ pub(super) fn check_body(
     // keeps `[_]`.
     let precise = constant_indices(body, structs, target);
     let body = precise.as_ref().unwrap_or(body);
-    let loans = Loans::collect(body, structs);
+    let loans = Loans::collect(body, structs, summaries, mode);
     let cx = Cx {
         body,
         structs,
@@ -341,7 +366,8 @@ struct Checker<'a, 'cx> {
     holds: Results<HoldsAnalysis<'a, 'cx>>,
     live: Results<PlaceLiveness<'a>>,
     errors: RefCell<Vec<AnalysisError>>,
-    /// Loans whose storage error is reported already.
+    /// Loans whose storage error is reported already, by the loan they
+    /// narrow: a narrowed loan is the same borrow.
     reported: RefCell<BTreeSet<LoanId>>,
     /// Loans a reservation was reported to conflict with.
     reserve_conflicts: RefCell<BTreeSet<LoanId>>,
@@ -697,7 +723,10 @@ impl Checker<'_, '_> {
         for loan_id in live.clone() {
             let loan = &self.cx.loans.loans[loan_id];
             if loan.param
-                || self.reported.borrow().contains(&loan_id)
+                || self
+                    .reported
+                    .borrow()
+                    .contains(&self.cx.loans.root(loan_id))
                 || !overlaps(&loan.place, &ending, Depth::Shallow)
             {
                 continue;
@@ -715,7 +744,13 @@ impl Checker<'_, '_> {
         let span = self.span(location);
         for loan_id in escaping {
             let loan = &self.cx.loans.loans[loan_id];
-            if loan.param || self.reported.borrow().contains(&loan_id) || !loan.place.is_direct() {
+            if loan.param
+                || self
+                    .reported
+                    .borrow()
+                    .contains(&self.cx.loans.root(loan_id))
+                || !loan.place.is_direct()
+            {
                 continue;
             }
             let local = loan.place.local;
@@ -736,7 +771,9 @@ impl Checker<'_, '_> {
         holds: &Holds,
         later: Option<LaterUse>,
     ) {
-        self.reported.borrow_mut().insert(loan_id);
+        self.reported
+            .borrow_mut()
+            .insert(self.cx.loans.root(loan_id));
         let loan = &self.cx.loans.loans[loan_id];
         let origin = self.origin(local);
         let borrowed = ErrorLabel {
@@ -817,7 +854,7 @@ impl Checker<'_, '_> {
         };
         let value = self.cx.rvalue(holds, rvalue, location);
         for memory in self.cx.targets(&last) {
-            let Memory::Caller(param) = memory else {
+            let Memory::Caller(param, _) = memory else {
                 continue;
             };
             let into_itself = value.iter().any(|id| {
@@ -916,7 +953,7 @@ impl Checker<'_, '_> {
                 continue;
             };
             for memory in self.cx.targets(into) {
-                let Memory::Caller(param) = memory else {
+                let Memory::Caller(param, _) = memory else {
                     continue;
                 };
                 let into_itself = sources

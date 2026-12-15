@@ -18,6 +18,7 @@
 //! | 2b: every state of every point    | 1.55 s, 732 MB | 5.8 s, 2.9 GB  |
 //! | 2c: sparse states, one at a time  | 0.50 s, 39 MB  | 1.9 s, 130 MB  |
 //! | 2c: per-field loans, shared trees | 0.28 s, 41 MB  | 1.1 s, 134 MB  |
+//! | 2c: results narrowed to parts     | 0.28 s, 40 MB  | 1.1 s, 133 MB  |
 
 use std::time::Instant;
 
