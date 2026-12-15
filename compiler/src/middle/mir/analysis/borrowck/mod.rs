@@ -101,6 +101,17 @@
 //!   reference ends at it, a by-value parameter is whole, a function
 //!   without a body returns into all of each argument.
 //!
+//! - **`&mut` arguments are exclusive.** At a call, the access handing a
+//!   reference argument over is narrowed to the parts the callee's summary
+//!   says it touches ([`access::Access::parts`]); a part it never touches
+//!   is not accessed. Through a `&mut`, every part it touches is taken
+//!   exclusively, read or written, when the call starts: a live `&T` or
+//!   `&mut` overlapping it is an error, so a `&mut` is always the only way
+//!   to reach what it refers to while it is used, and code may rely on
+//!   that (a lock skipped by `get_mut`, `noalias`). Only a `&T` argument is
+//!   narrowed to reads. A two-phase `&mut` is still only read while it is
+//!   reserved.
+//!
 //! - **Old mode.** [`BorrowMode::Whole`] makes every path empty: one entry
 //!   per local, writing a part only adds, assigning a part reads the whole
 //!   local. That is the check as it was before per-field loans; it accepts

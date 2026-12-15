@@ -293,6 +293,21 @@ list.push(list.length);    // fine: `list` is only read before the call
 list.push(reset(@list));   // error: cannot borrow `list` exclusively (`&mut`) while it is borrowed
 ```
 
+A call among the arguments may read the reserved place through a `&T`,
+not take it `&mut`, even to read it:
+
+```xe fails
+struct List { [4]u32 items; u32 length; }
+
+fn add(&mut List l, u32 v) { l.length += v; }
+fn peek(&mut List l) -> u32 { return l.length; }
+
+fn twice(&mut List a)
+{
+    add(a, peek(a));   // error: cannot borrow `a` exclusively (`&mut`) while it is borrowed
+}
+```
+
 ```xe
 struct List { [4]u32 items; u32 length; }
 
@@ -468,7 +483,9 @@ callee does with its arguments from the callee's *summary*:
 - which arguments' references the callee may store in what each `&mut`
   argument refers to: they stay borrowed while that is used;
 - which parts of what a reference argument refers to the callee reads or
-  writes: the call conflicts only with loans of those parts.
+  writes: the call conflicts only with loans of those parts. Through a
+  `&mut` argument, those parts are taken exclusively when the call starts,
+  even the ones the callee only reads; through a `&T`, they are only read.
 
 The summary of a function is worked out from its body, through the calls
 it makes, recursive ones too. A function without a body gets the summary
@@ -519,7 +536,10 @@ A reference read from a reference field of an argument, like `return
 h.r;`, covers that field and everything behind it.
 
 A method that only touches some fields of `self`, through `&mut self` or
-`&self`, conflicts with loans of those fields only:
+`&self`, conflicts with loans of those fields only. Through `&mut self`,
+a field it only reads is still taken exclusively: a `&mut` is the only
+way to reach what it refers to while it is used, even if it only reads,
+and code may rely on that.
 
 ```xe
 struct Bag { [2]i32 items; u32 count; }
@@ -528,14 +548,16 @@ impl Bag
 {
     fn bump(&mut self) { self.count += 1; }
     fn clear(&mut self) { self.items[0] = 0; }
+    fn first(&mut self) -> i32 { return self.items[0]; }
 }
 
 fn walk(&mut Bag b)
 {
     for i32 item in b.items
     {
-        b.bump();    // fine: `bump` only writes `b.count`
-        b.clear();   // error: cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed
+        b.bump();                // fine: `bump` only touches `b.count`
+        b.clear();               // error: cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed
+        let i32 f = b.first();   // error: cannot borrow `b` exclusively (`&mut`) while `b.items` is borrowed
     }
 }
 ```

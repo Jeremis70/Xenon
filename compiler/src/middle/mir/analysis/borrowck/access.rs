@@ -78,8 +78,12 @@ impl Access {
         }
     }
 
-    /// The places the access touches, each with whether it writes it now
-    /// and, for a call, how the callee uses it.
+    /// The places the access touches, each with whether it needs them
+    /// exclusively now and, for a call, how the callee uses it. A `&mut`
+    /// handed to a callee is exclusive over every part the callee touches,
+    /// read or written: code may rely on a `&mut` being the only way to
+    /// reach its target even if it only reads. Only the parts it never
+    /// touches are left out, and a `&T` handed over only reads.
     pub fn parts(&self) -> Vec<(LoanPlace, bool, Option<Use>)> {
         let write = self.kind.is_write();
         match &self.narrow {
@@ -87,10 +91,7 @@ impl Access {
             Some(narrow) => narrow
                 .parts
                 .iter()
-                .map(|(path, used)| {
-                    let place = self.place.join(path);
-                    (place, write && *used == Use::Write, Some(*used))
-                })
+                .map(|(path, used)| (self.place.join(path), write, Some(*used)))
                 .collect(),
         }
     }

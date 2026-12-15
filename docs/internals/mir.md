@@ -328,7 +328,9 @@ Built MIR, one body at a time:
   passed on, and any access that makes a compiler temporary only passed
   to the call (`Loans::arg_temps`): the borrow of `@place`, or the
   conversion of a `&mut` to a `&T`. The loan itself still covers the
-  whole target.
+  whole target. A `&mut` handed over (borrowed, or activated) takes every
+  part in its `uses` exclusively, read or written (`Access::parts`): only
+  a `&T` is narrowed to reads, so a `&mut` never sits beside a live `&T`.
 - A two-phase `&mut` (`loans::TwoPhase`) is reserved (a read) until it is
   activated (a write). The `&mut` of a method receiver, of an `@place`
   passed to a `&mut` parameter, or of the array a multi-index assignment
