@@ -199,7 +199,8 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
     };
     let mut summary = FnSummary::empty(params.len());
     for (block, data) in body.basic_blocks().iter_enumerated() {
-        let Some(states) = holds.states_in_block(body, block) else {
+        // One state at a time: a block may be long.
+        let Some(mut state) = holds.boundary(block).cloned() else {
             continue;
         };
         for statement_index in 0..=data.statements.len() {
@@ -207,6 +208,13 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
                 block,
                 statement_index,
             };
+            if let Some(previous) = statement_index.checked_sub(1) {
+                let previous = Location {
+                    block,
+                    statement_index: previous,
+                };
+                holds.apply_at(body, &mut state, previous);
+            }
             let accesses = accesses(&cx, location);
             // Making an alias is not a use: what is done through it is.
             let makes_alias = data
@@ -246,10 +254,9 @@ fn infer(program: &MirProgram, body: &Body, summaries: &BTreeMap<DefId, FnSummar
             }
         }
         if let TerminatorKind::Return = data.terminator.kind {
-            let state = &states.before[data.statements.len()];
             summary
                 .returns_from
-                .extend(params_in(&state.locals[RETURN_PLACE]));
+                .extend(params_in(state.local(RETURN_PLACE)));
             for (index, param) in params.iter().enumerate() {
                 if let Some(stored) = state.callers.get(param) {
                     summary.stores_into[index].extend(params_in(stored));

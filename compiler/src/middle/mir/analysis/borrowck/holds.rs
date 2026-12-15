@@ -10,7 +10,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::index::IndexVec;
 use crate::middle::ids::DefId;
 use crate::middle::mir::body::{BasicBlock, Body, Local, Location};
 use crate::middle::mir::syntax::{
@@ -28,14 +27,51 @@ use super::summary::FnSummary;
 /// A set of loans.
 pub(super) type LoanSet = BTreeSet<LoanId>;
 
-/// The state of [`HoldsAnalysis`].
-#[derive(Debug, Clone, PartialEq)]
+/// The empty set, for locals that carry nothing.
+static NO_LOANS: LoanSet = LoanSet::new();
+
+/// The state of [`HoldsAnalysis`]. It is sparse: a local that carries no
+/// loan has no entry, so a function without references has empty states.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub(super) struct Holds {
-    /// The loans each local's value may carry.
-    pub locals: IndexVec<Local, LoanSet>,
+    /// The loans each local's value may carry, never empty.
+    locals: BTreeMap<Local, LoanSet>,
     /// The loans stored in the caller's memory, by the parameter through
     /// which it is reached.
     pub callers: BTreeMap<Local, LoanSet>,
+}
+
+impl Holds {
+    /// The loans `local`'s value may carry.
+    pub fn local(&self, local: Local) -> &LoanSet {
+        self.locals.get(&local).unwrap_or(&NO_LOANS)
+    }
+
+    /// Sets what `local`'s value carries.
+    fn set(&mut self, local: Local, value: LoanSet) {
+        if value.is_empty() {
+            self.locals.remove(&local);
+        } else {
+            self.locals.insert(local, value);
+        }
+    }
+
+    /// Adds `value` to what `local`'s value carries.
+    fn add(&mut self, local: Local, value: impl IntoIterator<Item = LoanId>) {
+        let mut value = value.into_iter().peekable();
+        if value.peek().is_some() {
+            self.locals.entry(local).or_default().extend(value);
+        }
+    }
+
+    /// Keeps, in every set, only the loans `keep` selects.
+    fn retain_loans(&mut self, keep: impl Fn(&LoanId) -> bool) {
+        for set in self.locals.values_mut().chain(self.callers.values_mut()) {
+            set.retain(&keep);
+        }
+        self.locals.retain(|_, set| !set.is_empty());
+        self.callers.retain(|_, set| !set.is_empty());
+    }
 }
 
 /// Memory a reference may point into.
@@ -108,7 +144,7 @@ impl Cx<'_> {
         let mut loaded = LoanSet::new();
         for memory in self.targets(set) {
             match memory {
-                Memory::Local(local) => loaded.extend(holds.locals[local].iter().copied()),
+                Memory::Local(local) => loaded.extend(holds.local(local).iter().copied()),
                 Memory::Caller(param) => {
                     loaded.extend(self.loans.params.get(&param).copied());
                     loaded.extend(holds.callers.get(&param).into_iter().flatten().copied());
@@ -134,7 +170,7 @@ impl Cx<'_> {
                 return Source::Raw;
             }
             let level = match &last {
-                None => holds.locals[place.local].clone(),
+                None => holds.local(place.local).clone(),
                 Some(previous) => self.load(holds, previous),
             };
             chain.extend(level.iter().copied());
@@ -162,7 +198,7 @@ impl Cx<'_> {
             return LoanSet::new();
         }
         let (mut value, chain) = match self.source(holds, place) {
-            Source::Storage(local) => (holds.locals[local].clone(), LoanSet::new()),
+            Source::Storage(local) => (holds.local(local).clone(), LoanSet::new()),
             Source::Through { chain, last } => (self.load(holds, &last), chain),
             Source::Raw => (LoanSet::new(), LoanSet::new()),
         };
@@ -206,10 +242,10 @@ impl Cx<'_> {
     pub fn write(&self, holds: &mut Holds, place: &Place, value: LoanSet) {
         match self.source(holds, place) {
             Source::Storage(local) if place.projection.is_empty() => {
-                holds.locals[local] = value;
+                holds.set(local, value);
                 self.kill_through(holds, local);
             }
-            Source::Storage(local) => holds.locals[local].extend(value),
+            Source::Storage(local) => holds.add(local, value),
             Source::Through { last, .. } => self.store(holds, &last, &value),
             Source::Raw => {}
         }
@@ -224,9 +260,7 @@ impl Cx<'_> {
             let loan = &self.loans.loans[*id];
             !loan.param && loan.place.local == local && !loan.place.is_direct()
         };
-        for set in holds.locals.iter_mut().chain(holds.callers.values_mut()) {
-            set.retain(|id| !through(id));
-        }
+        holds.retain_loans(|id| !through(id));
     }
 
     /// Adds `value` to whatever the loans `into` point into.
@@ -236,7 +270,7 @@ impl Cx<'_> {
         }
         for memory in self.targets(into) {
             match memory {
-                Memory::Local(local) => holds.locals[local].extend(value.iter().copied()),
+                Memory::Local(local) => holds.add(local, value.iter().copied()),
                 Memory::Caller(param) => holds
                     .callers
                     .entry(param)
@@ -299,7 +333,7 @@ impl Cx<'_> {
     ) -> LoanSet {
         let mut live = LoanSet::new();
         for local in locals {
-            live.extend(holds.locals[*local].iter().copied());
+            live.extend(holds.local(*local).iter().copied());
         }
         for stored in holds.callers.values() {
             live.extend(stored.iter().copied());
@@ -322,7 +356,7 @@ impl Cx<'_> {
             }
             for memory in pending {
                 match memory {
-                    Memory::Local(local) => set.extend(holds.locals[local].iter().copied()),
+                    Memory::Local(local) => set.extend(holds.local(local).iter().copied()),
                     Memory::Caller(param) => {
                         set.extend(holds.callers.get(&param).into_iter().flatten().copied());
                     }
@@ -342,31 +376,28 @@ impl Analysis for HoldsAnalysis<'_, '_> {
 
     const DIRECTION: Direction = Direction::Forward;
 
-    fn bottom(&self, body: &Body) -> Holds {
-        Holds {
-            locals: IndexVec::from_elem_n(LoanSet::new(), body.local_decls().len()),
-            callers: BTreeMap::new(),
-        }
+    fn bottom(&self, _body: &Body) -> Holds {
+        Holds::default()
     }
 
     fn initialize(&self, _body: &Body, state: &mut Holds) {
         for (param, loan) in &self.cx.loans.params {
-            state.locals[*param].insert(*loan);
+            state.add(*param, [*loan]);
         }
     }
 
     fn join(&self, into: &mut Holds, from: &Holds) -> bool {
         let mut changed = false;
-        for (into, from) in into.locals.iter_mut().zip(from.locals.iter()) {
-            let before = into.len();
-            into.extend(from.iter().copied());
-            changed |= into.len() != before;
-        }
-        for (param, from) in &from.callers {
-            let into = into.callers.entry(*param).or_default();
-            let before = into.len();
-            into.extend(from.iter().copied());
-            changed |= into.len() != before;
+        for (into, from) in [
+            (&mut into.locals, &from.locals),
+            (&mut into.callers, &from.callers),
+        ] {
+            for (local, from) in from {
+                let into = into.entry(*local).or_default();
+                let before = into.len();
+                into.extend(from.iter().copied());
+                changed |= into.len() != before;
+            }
         }
         changed
     }
@@ -379,7 +410,7 @@ impl Analysis for HoldsAnalysis<'_, '_> {
                 self.cx.write(state, place, value);
             }
             StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {
-                state.locals[*local].clear();
+                state.set(*local, LoanSet::new());
             }
             StatementKind::Nop => {}
         }

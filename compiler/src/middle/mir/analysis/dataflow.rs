@@ -286,6 +286,20 @@ impl<A: Analysis> Results<A> {
         }
     }
 
+    /// Applies the statement or terminator at `location` to `state`, in
+    /// the analysis direction. With [`Results::boundary`], this walks a
+    /// block keeping one state at a time, where
+    /// [`Results::states_in_block`] keeps one per statement.
+    pub fn apply_at(&self, body: &Body, state: &mut A::Domain, location: Location) {
+        let data = &body.basic_blocks()[location.block];
+        match data.statements.get(location.statement_index) {
+            Some(statement) => self.analysis.apply_statement(state, statement, location),
+            None => self
+                .analysis
+                .apply_terminator(state, &data.terminator, location),
+        }
+    }
+
     /// The state at the boundary of `block` in the analysis direction.
     pub fn boundary(&self, block: BasicBlock) -> Option<&A::Domain> {
         self.boundary.get(block)?.as_ref()

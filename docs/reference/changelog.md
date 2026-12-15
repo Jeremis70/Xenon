@@ -102,6 +102,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- The borrow check keeps far less state: one state per block instead of
+  one per statement, without entries for locals that carry no reference.
+  A 4.8k-line function is checked in a third of the time and in 130 MB
+  instead of 2.9 GB.
 - A `for` loop over an array that is a variable borrows it, like any
   other place: the body cannot write it while another element may be read.
   Loop over a range of indexes to write it.

@@ -207,7 +207,11 @@ Built MIR, one body at a time:
   through it (`as_stable_place`): nothing can change it.
 - `holds` is a forward analysis of which loans each local's value may
   carry, and which are stored in the caller's memory through each
-  parameter. Assigning a whole local replaces its set, writing a part adds
+  parameter. Its state is sparse: a local carrying nothing has no entry.
+  Only the states at block entries are kept; the check and `infer` walk a
+  block again from its entry, one state at a time, so memory grows with
+  the number of blocks, not of statements (`tests/borrowck_stress.rs`
+  measures a long function). Assigning a whole local replaces its set, writing a part adds
   to it, and writing through a reference adds to whatever the reference's
   loans point into. A reference made through other references carries
   their loans too. Assigning a whole local also drops the loans taken
