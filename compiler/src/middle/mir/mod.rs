@@ -43,7 +43,7 @@ pub use body::{
 pub use build::{LowerError, LowerErrorKind, build_body, build_mir};
 pub use builder::{BodyBuilder, BuildError};
 pub use interpret::{EvalResult, eval_rvalue, known_operand};
-pub use program::{FnDecl, FnSig, MirProgram, ProgramError};
+pub use program::{FnDecl, FnMetadata, FnSig, MirProgram, ProgramError};
 pub use syntax::{
     AggregateKind, AssertKind, BinOp, CastKind, ConstValue, Constant, IndirectionKind, Operand,
     Place, ProjectionElem, Rvalue, Statement, StatementKind, SwitchTargets, Terminator,

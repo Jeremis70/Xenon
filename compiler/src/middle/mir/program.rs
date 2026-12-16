@@ -6,6 +6,7 @@ use std::sync::Arc;
 use thiserror::Error;
 
 use crate::index::IndexVec;
+use crate::middle::effects::EffectSet;
 use crate::middle::ids::DefId;
 use crate::source::Span;
 use crate::types::{StructTable, Type};
@@ -28,12 +29,37 @@ pub struct FnSig {
 /// external functions.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FnDecl {
-    /// Source-level name, used for symbols and diagnostics.
+    /// Source-level name, used for diagnostics.
     pub name: String,
     /// The function's signature.
     pub sig: FnSig,
     /// Where the function was declared.
     pub span: Span,
+}
+
+/// Metadata about a function that is not part of its type signature.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct FnMetadata {
+    /// The linker symbol, when it differs from the diagnostic name.
+    pub link_name: Option<String>,
+    /// Whether this function is supplied by an external linker symbol.
+    pub is_extern: bool,
+    /// Whether calling this function is unchecked by the language.
+    pub unchecked: bool,
+    /// Effects this function may have.
+    pub effects: EffectSet,
+}
+
+impl FnMetadata {
+    /// Metadata for an extern declaration.
+    pub fn external() -> Self {
+        Self {
+            link_name: None,
+            is_extern: true,
+            unchecked: true,
+            effects: EffectSet::unknown(),
+        }
+    }
 }
 
 /// Error raised when a body is attached to the program inconsistently.
@@ -53,6 +79,7 @@ pub enum ProgramError {
 #[derive(Debug, Clone, Default)]
 pub struct MirProgram {
     decls: IndexVec<DefId, FnDecl>,
+    metadata: IndexVec<DefId, FnMetadata>,
     bodies: BTreeMap<DefId, Body>,
     entry: Option<DefId>,
     /// Shared, so that passes can hold it while they change bodies.
@@ -67,7 +94,21 @@ impl MirProgram {
 
     /// Declares a function and returns its identifier.
     pub fn declare(&mut self, decl: FnDecl) -> DefId {
-        self.decls.push(decl)
+        let def_id = self.decls.push(decl);
+        self.metadata.push(FnMetadata::default());
+        def_id
+    }
+
+    /// Declares a function with explicit metadata.
+    pub fn declare_with_metadata(&mut self, decl: FnDecl, metadata: FnMetadata) -> DefId {
+        let def_id = self.declare(decl);
+        self.metadata[def_id] = metadata;
+        def_id
+    }
+
+    /// Metadata for `def_id`, if it is declared.
+    pub fn metadata(&self, def_id: DefId) -> Option<&FnMetadata> {
+        self.metadata.get(def_id)
     }
 
     /// All function declarations, indexed by [`DefId`].

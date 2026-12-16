@@ -486,7 +486,33 @@ fn compile_fails_on_oversized_address_literal() {
 /// Compiles `src` and runs the resulting binary, returning its exit code.
 #[cfg(feature = "llvm-backend")]
 fn compile_and_run(src: &str) -> i32 {
-    run_status(src).code().expect("process exited with a code")
+    compile_and_run_with(src, &[])
+}
+
+#[cfg(feature = "llvm-backend")]
+fn compile_and_run_with(src: &str, args: &[&str]) -> i32 {
+    let output = run_output_with(src, args);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    if let Some(expected) = expected_stdout(src) {
+        assert_eq!(
+            stdout, expected,
+            "stdout did not match the source directives"
+        );
+    }
+    output.status.code().expect("process exited with a code")
+}
+
+#[cfg(feature = "llvm-backend")]
+fn expected_stdout(src: &str) -> Option<String> {
+    let lines: Vec<_> = src
+        .lines()
+        .filter_map(|line| {
+            line.trim_start()
+                .strip_prefix("// stdout:")
+                .map(str::trim_start)
+        })
+        .collect();
+    (!lines.is_empty()).then(|| format!("{}\n", lines.join("\n")))
 }
 
 /// Compiles `src` and runs the resulting binary, returning how it ended.
@@ -499,6 +525,13 @@ fn run_status(src: &str) -> std::process::ExitStatus {
 /// resulting binary, returning how it ended.
 #[cfg(feature = "llvm-backend")]
 fn run_status_with(src: &str, args: &[&str]) -> std::process::ExitStatus {
+    run_output_with(src, args).status
+}
+
+/// Compiles `src` with the extra `compile` arguments `args` and captures its
+/// output.
+#[cfg(feature = "llvm-backend")]
+fn run_output_with(src: &str, args: &[&str]) -> std::process::Output {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("prog.xe");
     let out_dir = dir.path().join("build");
@@ -518,8 +551,280 @@ fn run_status_with(src: &str, args: &[&str]) -> std::process::ExitStatus {
         .success();
 
     std::process::Command::new(out_dir.join("out"))
-        .status()
+        .output()
         .expect("run compiled binary")
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn print_writes_signed_and_unsigned_integer_boundaries() {
+    let source = concat!(
+        "// stdout: 0\n",
+        "// stdout: 1\n",
+        "// stdout: -1\n",
+        "// stdout: 9\n",
+        "// stdout: 10\n",
+        "// stdout: 9223372036854775807\n",
+        "// stdout: -9223372036854775808\n",
+        "// stdout: 18446744073709551615\n",
+        "// stdout: 170141183460469231731687303715884105727\n",
+        "// stdout: -170141183460469231731687303715884105728\n",
+        "#[entry] fn main() {\n",
+        "    print(0); print(1); print(-1); print(9); print(10);\n",
+        "    let i64 signed_max = 9223372036854775807;\n",
+        "    let i64 signed_min = -9223372036854775808;\n",
+        "    let u64 unsigned_max = 18446744073709551615;\n",
+        "    print(signed_max as i128); print(signed_min as i128);\n",
+        "    print(unsigned_max as i128);\n",
+        "    print(170141183460469231731687303715884105727);\n",
+        "    print(-170141183460469231731687303715884105728);\n",
+        "}\n",
+    );
+    for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
+        assert_eq!(compile_and_run_with(source, args), 0);
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn internal_symbols_coexist_with_libc_and_prelude_print() {
+    let source = concat!(
+        "// stdout: 23\n",
+        "fn write(i32 value) -> i32 { return value + 1; }\n",
+        "fn exit(i32 value) -> i32 { return value + 2; }\n",
+        "fn malloc(i32 value) -> i32 { return value + 3; }\n",
+        "#[entry] fn main() -> u8 {\n",
+        "    if write(1) != 2 or exit(1) != 3 or malloc(1) != 4 { return 1; }\n",
+        "    print(23);\n",
+        "    return 0;\n",
+        "}\n",
+    );
+    for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
+        assert_eq!(compile_and_run_with(source, args), 0);
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn user_print_shadows_the_prelude() {
+    let source = concat!(
+        "fn print(i128 value) {}\n",
+        "#[entry] fn main() { print(1); }\n",
+    );
+    let output = run_output_with(source, &[]);
+    assert!(output.status.success());
+    assert!(output.stdout.is_empty());
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn matching_user_write_extern_is_shared_with_print() {
+    let source = concat!(
+        "// stdout: 31\n",
+        "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;\n",
+        "#[entry] fn main() { print(31); }\n",
+    );
+    for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
+        assert_eq!(compile_and_run_with(source, args), 0);
+    }
+}
+
+#[test]
+fn conflicting_user_write_extern_reports_both_signatures() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("conflict.xe");
+    std::fs::write(
+        &source,
+        "extern fn write(i64 fd, *u8 buffer, usize count) -> isize;\n#[entry] fn main() {}\n",
+    )
+    .expect("write source");
+    Command::cargo_bin("xenonc")
+        .expect("cargo_bin xenonc")
+        .args(["check", source.to_str().expect("utf8 path")])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("fn(i64, *u8, usize) -> isize"))
+        .stderr(predicates::str::contains("fn(i32, *u8, usize) -> isize"));
+}
+
+#[test]
+fn prelude_write_is_not_visible_to_user_code() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("private.xe");
+    std::fs::write(&source, "#[entry] fn main() { write(); }\n").expect("write source");
+    Command::cargo_bin("xenonc")
+        .expect("cargo_bin xenonc")
+        .args(["check", source.to_str().expect("utf8 path")])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("undefined function `write`"));
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn dotted_symbols_survive_object_emission_and_linking() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("symbols.xe");
+    let out_dir = dir.path().join("build");
+    std::fs::create_dir(&out_dir).expect("create output directory");
+    std::fs::write(
+        &source,
+        concat!(
+            "struct Rect { i32 width; }\n",
+            "impl Rect {\n",
+            "    fn area(&self) -> i32 { return self.width; }\n",
+            "    fn square() -> i32 { return 9; }\n",
+            "    i32 doubled { return self.width * 2; }\n",
+            "}\n",
+            "fn helper() -> i32 { return 1; }\n",
+            "#[entry] fn main() -> u8 {\n",
+            "    let Rect rect = Rect(width = 4);\n",
+            "    if rect.area() != 4 or Rect.square() != 9 or rect.doubled != 8 { return 1; }\n",
+            "    if helper() != 1 { return 2; }\n",
+            "    return 0;\n",
+            "}\n",
+        ),
+    )
+    .expect("write source");
+    Command::cargo_bin("xenonc")
+        .expect("cargo_bin xenonc")
+        .args([
+            "compile",
+            source.to_str().expect("utf8 path"),
+            "--emit",
+            "obj",
+            "--out-dir",
+            out_dir.to_str().expect("utf8 path"),
+        ])
+        .assert()
+        .success();
+
+    let object = out_dir.join("out.o");
+    let symbols = std::process::Command::new("nm")
+        .arg(&object)
+        .output()
+        .expect("run nm");
+    assert!(symbols.status.success());
+    let symbols = String::from_utf8(symbols.stdout).expect("nm output is UTF-8");
+    for symbol in [
+        "xe.app.helper",
+        "xe.app.main",
+        "xe.app.Rect.area",
+        "xe.app.Rect.square",
+        "xe.app.Rect.doubled.get",
+        "xe.std.print",
+    ] {
+        assert!(
+            symbols.contains(symbol),
+            "{symbol} not found in:\n{symbols}"
+        );
+    }
+    assert!(
+        symbols.lines().any(|line| line.ends_with(" U write")),
+        "unmangled extern symbol `write` not found in:\n{symbols}"
+    );
+    assert!(
+        symbols.lines().any(|line| line.ends_with(" T main")),
+        "C wrapper symbol `main` not found in:\n{symbols}"
+    );
+
+    let executable = out_dir.join("symbols");
+    let link = std::process::Command::new("cc")
+        .arg(&object)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .expect("link emitted object");
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let output = std::process::Command::new(executable)
+        .output()
+        .expect("run linked executable");
+    assert_eq!(output.status.code(), Some(0));
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn user_std_struct_method_and_prelude_print_have_distinct_symbols() {
+    let source = concat!(
+        "// stdout: 37\n",
+        "struct std { i32 value; }\n",
+        "impl std { fn print(&self) -> i32 { return self.value; } }\n",
+        "#[entry] fn main() -> u8 {\n",
+        "    let std item = std(value = 1);\n",
+        "    if item.print() != 1 { return 1; }\n",
+        "    print(37);\n",
+        "    return 0;\n",
+        "}\n",
+    );
+    for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
+        assert_eq!(compile_and_run_with(source, args), 0);
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn c_observes_zero_and_sign_extended_extern_arguments() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("abi.xe");
+    let out_dir = dir.path().join("build");
+    std::fs::create_dir(&out_dir).expect("create output directory");
+    std::fs::write(
+        &source,
+        concat!(
+            "extern fn sees_u8(u8 value) -> i32;\n",
+            "extern fn sees_i8(i8 value) -> i32;\n",
+            "#[entry] fn main() -> u8 {\n",
+            "    if sees_u8(255) != 1 { return 1; }\n",
+            "    if sees_i8(-128) != 1 { return 2; }\n",
+            "    return 0;\n",
+            "}\n",
+        ),
+    )
+    .expect("write Xenon source");
+    let helper = dir.path().join("helper.c");
+    std::fs::write(
+        &helper,
+        concat!(
+            "#include <stdint.h>\n",
+            "int32_t sees_u8(uint8_t value) { return value == UINT8_MAX; }\n",
+            "int32_t sees_i8(int8_t value) { return value == INT8_MIN; }\n",
+        ),
+    )
+    .expect("write C helper");
+    Command::cargo_bin("xenonc")
+        .expect("cargo_bin xenonc")
+        .args([
+            "compile",
+            source.to_str().expect("utf8 path"),
+            "--emit",
+            "obj",
+            "--out-dir",
+            out_dir.to_str().expect("utf8 path"),
+        ])
+        .assert()
+        .success();
+
+    let executable = out_dir.join("abi");
+    let link = std::process::Command::new("cc")
+        .arg(out_dir.join("out.o"))
+        .arg(&helper)
+        .arg("-o")
+        .arg(&executable)
+        .output()
+        .expect("link C helper");
+    assert!(
+        link.status.success(),
+        "{}",
+        String::from_utf8_lossy(&link.stderr)
+    );
+    let status = std::process::Command::new(executable)
+        .status()
+        .expect("run C ABI test");
+    assert_eq!(status.code(), Some(0));
 }
 
 /// Builds a program whose target and right-hand side each append a digit to a
@@ -574,17 +879,16 @@ fn plain_assignment_evaluates_target_before_value() {
 #[test]
 fn backend_runs_wide_integer_shift_float_and_branch_operations() {
     let code = compile_and_run(concat!(
-        "#[entry]\n",
-        "fn main() -> u8 {\n",
+        "// stdout: 5\n",
+        "#[entry] fn main() {\n",
         "    let i128 wide = 18446744073709551616;\n",
         "    var u8 shifted = 1;\n",
         "    shifted = shifted << 2;\n",
         "    let f64 fraction = 1.5;\n",
-        "    if fraction > 1.0 and wide > 0 { return shifted + 1; }\n",
-        "    return 0;\n",
+        "    if fraction > 1.0 and wide > 0 { print((shifted + 1) as i128); }\n",
         "}\n",
     ));
-    assert_eq!(code, 5);
+    assert_eq!(code, 0);
 }
 
 #[cfg(feature = "llvm-backend")]
@@ -793,8 +1097,8 @@ fn unassigned_named_result_is_a_flow_error() {
 #[test]
 fn backend_runs_exact_casts() {
     let code = compile_and_run(concat!(
-        "#[entry]\n",
-        "fn main() -> u8 {\n",
+        "// stdout: 200\n",
+        "#[entry] fn main() -> u8 {\n",
         "    return 1 unless to_u8(255) == 255;\n",
         "    return 2 unless widen(-1) == -1;\n",
         "    return 3 unless to_int(-7.0) == -7;\n",
@@ -805,7 +1109,8 @@ fn backend_runs_exact_casts() {
         "    let *u8 p = (px as usize) as *u8;\n",
         "    return 6 unless *(p as *u64) == 12;\n",
         "    let i32 total = 300;\n",
-        "    return (total - 100) as u8;\n",
+        "    print(((total - 100) as u8) as i128);\n",
+        "    return 0;\n",
         "}\n",
         "fn to_u8(i32 n) -> u8 { return n as u8; }\n",
         "fn widen(i8 n) -> i64 { return n as i64; }\n",
@@ -813,7 +1118,7 @@ fn backend_runs_exact_casts() {
         "fn to_f32(i64 n) -> f32 { return n as f32; }\n",
         "fn narrow(f64 x) -> f32 { return x as f32; }\n",
     ));
-    assert_eq!(code, 200);
+    assert_eq!(code, 0);
 }
 
 /// A cast the target type cannot represent exactly traps at runtime, also

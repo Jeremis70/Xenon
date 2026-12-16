@@ -64,8 +64,8 @@ use crate::middle::thir::{self, ThirProgram};
 use crate::types::{StructTable, Type};
 
 use super::{
-    BasicBlock, Body, BodyBuilder, BuildError, Constant, FnDecl, FnSig, Local, LocalDecl,
-    MirProgram, Operand, ProgramError, RETURN_PLACE, Rvalue, START_BLOCK, SourceInfo,
+    BasicBlock, Body, BodyBuilder, BuildError, Constant, FnDecl, FnMetadata, FnSig, Local,
+    LocalDecl, MirProgram, Operand, ProgramError, RETURN_PLACE, Rvalue, START_BLOCK, SourceInfo,
     TerminatorKind,
 };
 use scope::Scopes;
@@ -123,14 +123,21 @@ pub fn build_mir(program: &ThirProgram) -> Result<MirProgram, LowerError> {
     let mut mir = MirProgram::new();
     mir.set_structs(program.structs.clone());
     for (def_id, function) in program.functions.iter_enumerated() {
-        let declared = mir.declare(FnDecl {
+        let declaration = FnDecl {
             name: function.name.clone(),
             sig: FnSig {
                 inputs: function.param_tys().cloned().collect(),
                 output: function.return_ty.clone(),
             },
             span: function.span,
-        });
+        };
+        let mut metadata = if function.is_extern {
+            FnMetadata::external()
+        } else {
+            FnMetadata::default()
+        };
+        metadata.link_name = Some(function.link_name.clone());
+        let declared = mir.declare_with_metadata(declaration, metadata);
         if declared != def_id {
             return Err(LowerError::new(
                 function,
@@ -142,6 +149,9 @@ pub fn build_mir(program: &ThirProgram) -> Result<MirProgram, LowerError> {
         }
     }
     for (def_id, function) in program.functions.iter_enumerated() {
+        if function.is_extern {
+            continue;
+        }
         let body = build_body(def_id, function, &program.structs)?;
         mir.set_body(body)
             .map_err(|error| LowerError::new(function, error.into()))?;

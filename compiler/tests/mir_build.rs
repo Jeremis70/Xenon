@@ -430,6 +430,24 @@ fn built_bodies_contain_only_built_terminators() {
     assert!(has_end);
 }
 
+#[test]
+fn externs_are_declarations_without_bodies_and_have_unknown_effects() {
+    let program = build(
+        "extern fn external(i32 value) -> i32;
+         fn caller() -> i32 { return external(7); }",
+    );
+    let external = DefId::new(0);
+    assert!(program.body(external).is_none());
+    let metadata = program.metadata(external).expect("extern metadata");
+    assert!(metadata.is_extern);
+    assert!(metadata.unchecked);
+    assert_eq!(
+        metadata.effects,
+        xenonc::middle::effects::EffectSet::Unknown
+    );
+    assert!(program.body(DefId::new(1)).is_some());
+}
+
 // ── Tuples ────────────────────────────────────────────────────────────────────
 
 #[test]

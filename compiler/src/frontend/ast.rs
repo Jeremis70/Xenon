@@ -613,6 +613,10 @@ pub struct Function {
     /// when the `->` is omitted, which means `-> ()`.
     pub returns: Vec<Binding>,
     pub body: Vec<Stmt>,
+    /// An external declaration has a signature but no body.
+    pub is_extern: bool,
+    /// An item from the embedded standard-library prelude.
+    pub is_prelude: bool,
     pub attributes: Vec<Attribute>,
     /// How a method takes the value it is called on; `None` for a function
     /// that is not a method. Not one of `params`.
@@ -646,6 +650,8 @@ impl PartialEq for Function {
             && self.params == other.params
             && self.returns == other.returns
             && self.body == other.body
+            && self.is_extern == other.is_extern
+            && self.is_prelude == other.is_prelude
             && self.attributes == other.attributes
             && self.receiver == other.receiver
     }

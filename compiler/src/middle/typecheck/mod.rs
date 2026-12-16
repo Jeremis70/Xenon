@@ -90,6 +90,39 @@ const SELF_NAME: &str = "self";
 /// The attribute marking the program entry point.
 const ENTRY_ATTRIBUTE: &str = "entry";
 
+fn validate_extern_type(ty: &Type, is_result: bool, span: Span) -> SemanticResult<()> {
+    let supported_integer = |width: &u32| matches!(width, 8 | 16 | 32 | 64);
+    let supported = match ty {
+        Type::Int(width) | Type::UInt(width) => supported_integer(width),
+        Type::USize | Type::ISize | Type::Bool | Type::Pointer(..) => true,
+        Type::Tuple(elems) if elems.is_empty() && is_result => true,
+        _ => false,
+    };
+    if supported {
+        return Ok(());
+    }
+
+    let hint = match ty {
+        Type::Int(width) => format!("no C equivalent; use i{} and `as`", c_integer_width(*width)),
+        Type::UInt(width) => format!("no C equivalent; use u{} and `as`", c_integer_width(*width)),
+        Type::Reference(..) => "use `*T` and pass `@x`".to_owned(),
+        Type::Array(..) | Type::Tuple(_) => "pass `.pointer` and `.length`".to_owned(),
+        _ => "use a C-compatible integer, bool, or pointer".to_owned(),
+    };
+    Err(SemanticError::InvalidExternType {
+        ty: ty.clone(),
+        hint,
+        span,
+    })
+}
+
+fn c_integer_width(width: u32) -> u32 {
+    [8, 16, 32, 64]
+        .into_iter()
+        .find(|&candidate| width <= candidate)
+        .unwrap_or(64)
+}
+
 /// The signature of a function, as seen by callers.
 #[derive(Debug)]
 struct Signature {
@@ -107,6 +140,8 @@ struct GlobalCtxt<'a> {
     target: &'a TargetSpec,
     signatures: IndexVec<DefId, Signature>,
     by_name: HashMap<&'a str, DefId>,
+    /// Prelude implementation items are callable only from prelude bodies.
+    private_by_name: HashMap<&'a str, DefId>,
     /// The function marked `#[entry]`, if any.
     entry: Option<DefId>,
     structs: StructItems<'a>,
@@ -123,6 +158,7 @@ impl<'a> GlobalCtxt<'a> {
         let items = structs.collect_functions(program)?;
         let mut signatures: IndexVec<DefId, Signature> = IndexVec::with_capacity(items.len());
         let mut by_name = HashMap::with_capacity(program.functions.len());
+        let mut private_by_name = HashMap::new();
         let mut entry: Option<DefId> = None;
         for function in items.iter() {
             let resolve_all = |bindings: &[ast::Binding]| -> SemanticResult<Vec<Type>> {
@@ -138,6 +174,17 @@ impl<'a> GlobalCtxt<'a> {
                 Some(ty) => vec![structs.resolve(ty)?],
                 None => resolve_all(function.returns)?,
             };
+            if function.is_extern {
+                for (binding, ty) in function.params.iter().zip(&params) {
+                    validate_extern_type(ty, false, binding.span)?;
+                }
+                let return_ty = match results.as_slice() {
+                    [] => Type::unit(),
+                    [single] => single.clone(),
+                    results => Type::Tuple(results.to_vec()),
+                };
+                validate_extern_type(&return_ty, true, function.span)?;
+            }
             let def_id = signatures.push(Signature {
                 params,
                 return_ty: match results.as_slice() {
@@ -149,6 +196,10 @@ impl<'a> GlobalCtxt<'a> {
             });
             // Members are named within their struct, which checked them.
             if function.owner.is_some() {
+                continue;
+            }
+            if function.is_prelude && function.is_extern {
+                private_by_name.insert(function.name, def_id);
                 continue;
             }
             // A call `Name(..)` must mean one thing.
@@ -199,6 +250,7 @@ impl<'a> GlobalCtxt<'a> {
             target,
             signatures,
             by_name,
+            private_by_name,
             entry,
             structs,
             items,
@@ -208,6 +260,21 @@ impl<'a> GlobalCtxt<'a> {
     /// Resolves a type written in the source to the type it names.
     fn resolve(&self, ty: &ast::TypeExpr) -> SemanticResult<Type> {
         self.structs.resolve(ty)
+    }
+
+    /// Resolves a function call, making private prelude declarations
+    /// available only while checking another prelude item.
+    fn function_named(&self, name: &'a str, from_prelude: bool) -> Option<DefId> {
+        if from_prelude {
+            self.private_by_name.get(name).copied().or_else(|| {
+                self.by_name
+                    .get(name)
+                    .copied()
+                    .filter(|&def_id| self.items[def_id].is_extern)
+            })
+        } else {
+            self.by_name.get(name).copied()
+        }
     }
 }
 
@@ -302,16 +369,25 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             let id = self.declare(result, ty.clone(), BindingKind::NamedReturn);
             self.named_returns.push(id);
         }
-        let body = self.check_block(function.body, function.span)?;
+        let body = if function.is_extern {
+            thir::Block {
+                stmts: Vec::new(),
+                span: function.span,
+            }
+        } else {
+            self.check_block(function.body, function.span)?
+        };
         self.scopes.pop();
 
         Ok(thir::Function {
             name: function.symbol.clone(),
+            link_name: function.link_name.clone(),
             params,
             return_ty: self.return_ty,
             named_returns: self.named_returns,
             bindings: self.bindings,
             body,
+            is_extern: function.is_extern,
             span: function.span,
         })
     }

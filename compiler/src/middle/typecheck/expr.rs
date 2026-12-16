@@ -422,14 +422,13 @@ impl FnCtxt<'_, '_> {
                 span,
             });
         }
-        let callee =
-            *globals
-                .by_name
-                .get(name)
-                .ok_or_else(|| SemanticError::UndefinedFunction {
-                    name: name.to_owned(),
-                    span,
-                })?;
+        let from_prelude = globals.items[self.def_id].is_prelude;
+        let callee = globals.function_named(name, from_prelude).ok_or_else(|| {
+            SemanticError::UndefinedFunction {
+                name: name.to_owned(),
+                span,
+            }
+        })?;
         self.call(callee, name, None, args, span)
     }
 

@@ -1778,6 +1778,10 @@ fn raw_pointers_alias_freely() {
         "cannot read `x` while it is borrowed exclusively (`&mut`)",
         &[BORROWED_MUT_HERE, "so it can't be read here", USED_AGAIN],
     );
+    accepts(
+        "extern fn external(*mut i32 pointer); \
+         fn uses_raw_pointer() { var i32 value = 0; external(@value); value = 1; }",
+    );
 }
 
 // ── References that outlive what they refer to (the former escape check) ─────
