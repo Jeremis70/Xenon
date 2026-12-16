@@ -9,13 +9,17 @@ use xenonc::backend::contract::{
 use xenonc::backend::llvm::LlvmBackend;
 use xenonc::frontend::lexer::lex;
 use xenonc::frontend::parser::Parser;
-use xenonc::middle::mir::MirProgram;
 use xenonc::middle::mir::analysis::{
     OverflowMode, RuntimeCheckPolicy, analyze_program, normalize_runtime_checks,
 };
 use xenonc::middle::mir::build::build_mir;
+use xenonc::middle::mir::{
+    BodyBuilder, FnDecl, FnSig, MirPhase, MirProgram, START_BLOCK, SourceInfo, TerminatorKind,
+};
 use xenonc::middle::target::TargetSpec;
 use xenonc::middle::typecheck::check_program;
+use xenonc::source::Span;
+use xenonc::types::Type;
 
 fn build_mir_for_source(source: &str) -> MirProgram {
     let tokens = lex(source).expect("source should lex");
@@ -227,6 +231,32 @@ fn extern_unit_results_use_c_void_in_llvm_ir() {
 }
 
 #[test]
+fn rv64_i32_extern_abi_uses_sign_extension_when_required() {
+    let ir = ir_for(
+        "extern fn c_i32(i32 value) -> i32;
+         extern fn c_u32(u32 value) -> u32;
+         fn caller(i32 i, u32 u) {
+             c_i32(i);
+             c_u32(u);
+         }",
+    );
+    let rv64_requires_sign_extension =
+        cfg!(all(target_arch = "riscv64", not(target_os = "windows")));
+    for symbol in ["c_i32", "c_u32"] {
+        for signature in [
+            format!("declare signext i32 @{symbol}(i32 signext)"),
+            format!("call signext i32 @{symbol}(i32 signext"),
+        ] {
+            assert_eq!(
+                ir.contains(&signature),
+                rv64_requires_sign_extension,
+                "{signature}\n{ir}"
+            );
+        }
+    }
+}
+
+#[test]
 fn custom_entry_and_user_main_get_a_verified_mir_wrapper() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("entry.ll");
@@ -252,6 +282,37 @@ fn custom_entry_and_user_main_get_a_verified_mir_wrapper() {
 fn ir_for(source: &str) -> String {
     let dir = tempfile::tempdir().expect("tempdir");
     emit_ir(&build_mir_for_source(source), &dir.path().join("out.ll"))
+}
+
+#[test]
+fn manually_declared_main_does_not_collide_with_generated_wrapper() {
+    let mut mir = MirProgram::new();
+    let span = Span::new(0, 0);
+    let entry = mir.declare(FnDecl {
+        name: "main".to_owned(),
+        sig: FnSig {
+            inputs: Vec::new(),
+            output: Type::unit(),
+        },
+        span,
+    });
+    let mut builder = BodyBuilder::new(entry, span, Type::unit(), []);
+    builder.terminate(
+        START_BLOCK,
+        SourceInfo::outermost(span),
+        TerminatorKind::Return,
+    );
+    let mut body = builder.finish().expect("valid entry body");
+    body.advance_phase(MirPhase::Runtime)
+        .expect("entry body advances to Runtime MIR");
+    mir.set_body(body).expect("entry body belongs to MIR");
+    mir.set_entry(entry);
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let llvm_ir = emit_ir(&mir, &dir.path().join("manual-main.ll"));
+
+    assert!(llvm_ir.contains("define i32 @main()"), "{llvm_ir}");
+    assert!(llvm_ir.contains("define {} @_xe.main()"), "{llvm_ir}");
 }
 
 #[test]

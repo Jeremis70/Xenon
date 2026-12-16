@@ -920,9 +920,13 @@ fn c_observes_zero_and_sign_extended_extern_arguments() {
         concat!(
             "extern fn sees_u8(u8 value) -> i32;\n",
             "extern fn sees_i8(i8 value) -> i32;\n",
+            "extern fn sees_u32(u32 value) -> i32;\n",
+            "extern fn sees_i32(i32 value) -> i32;\n",
             "#[entry] fn main() -> u8 {\n",
             "    if sees_u8(255) != 1 { return 1; }\n",
             "    if sees_i8(-128) != 1 { return 2; }\n",
+            "    if sees_u32(4294967295) != 1 { return 3; }\n",
+            "    if sees_i32(-2147483648) != 1 { return 4; }\n",
             "    return 0;\n",
             "}\n",
         ),
@@ -935,6 +939,8 @@ fn c_observes_zero_and_sign_extended_extern_arguments() {
             "#include <stdint.h>\n",
             "int32_t sees_u8(uint8_t value) { return value == UINT8_MAX; }\n",
             "int32_t sees_i8(int8_t value) { return value == INT8_MIN; }\n",
+            "int32_t sees_u32(uint32_t value) { return value == UINT32_MAX; }\n",
+            "int32_t sees_i32(int32_t value) { return value == INT32_MIN; }\n",
         ),
     )
     .expect("write C helper");

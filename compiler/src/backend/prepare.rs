@@ -106,6 +106,14 @@ impl Symbols {
             .iter_enumerated()
             .map(|(id, decl)| match wrapper {
                 Some(wrapper) if id == wrapper => "main".to_owned(),
+                Some(_)
+                    if decl.name == "main"
+                        && !program.metadata(id).is_some_and(|metadata| {
+                            metadata.is_extern || metadata.link_name.is_some()
+                        }) =>
+                {
+                    "_xe.main".to_owned()
+                }
                 _ => program
                     .metadata(id)
                     .and_then(|metadata| metadata.link_name.clone())
