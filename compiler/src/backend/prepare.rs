@@ -30,6 +30,16 @@ pub fn prepare_program(program: &MirProgram) -> Result<MirProgram, BackendError>
         return Ok(prepared);
     };
     let invalid = |message: String| BackendError::InvalidMir(message);
+    if program.decls().iter_enumerated().any(|(id, decl)| {
+        program.metadata(id).is_some_and(|metadata| {
+            (metadata.is_extern || metadata.link_name.is_some())
+                && metadata.link_name.as_deref().unwrap_or(decl.name.as_str()) == "main"
+        })
+    }) {
+        return Err(invalid(
+            "linker symbol `main` conflicts with the generated entry wrapper".to_owned(),
+        ));
+    }
     let entry_decl = program
         .decl(entry)
         .ok_or_else(|| invalid(format!("entry function {entry} has no declaration")))?;

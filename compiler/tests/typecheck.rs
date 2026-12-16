@@ -212,6 +212,14 @@ fn extern_functions_accept_only_c_compatible_types() {
             "extern fn f([2]u8 value);",
             "pass a raw pointer and an explicit count",
         ),
+        (
+            "extern fn f((i32, i32) value);",
+            "pass each value as a separate C-compatible argument",
+        ),
+        (
+            "extern fn f() -> (i32, i32);",
+            "use a C-compatible result type or an out-pointer",
+        ),
     ] {
         let err = error(source);
         assert!(
