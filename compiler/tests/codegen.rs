@@ -7,8 +7,10 @@ use xenonc::backend::contract::{
     ArtifactKind, Backend, CodegenOptions, OutputRequest, RelocationModel,
 };
 use xenonc::backend::llvm::LlvmBackend;
+use xenonc::backend::prepare::prepare_program;
 use xenonc::frontend::lexer::lex;
 use xenonc::frontend::parser::Parser;
+use xenonc::middle::mir::FnMetadata;
 use xenonc::middle::mir::analysis::{
     OverflowMode, RuntimeCheckPolicy, analyze_program, normalize_runtime_checks,
 };
@@ -313,6 +315,48 @@ fn manually_declared_main_does_not_collide_with_generated_wrapper() {
 
     assert!(llvm_ir.contains("define i32 @main()"), "{llvm_ir}");
     assert!(llvm_ir.contains("define {} @_xe.main()"), "{llvm_ir}");
+}
+
+#[test]
+fn manually_declared_extern_main_is_rejected_with_generated_wrapper() {
+    let mut mir = MirProgram::new();
+    let span = Span::new(0, 0);
+    let entry = mir.declare(FnDecl {
+        name: "start".to_owned(),
+        sig: FnSig {
+            inputs: Vec::new(),
+            output: Type::unit(),
+        },
+        span,
+    });
+    let mut builder = BodyBuilder::new(entry, span, Type::unit(), []);
+    builder.terminate(
+        START_BLOCK,
+        SourceInfo::outermost(span),
+        TerminatorKind::Return,
+    );
+    let mut body = builder.finish().expect("valid entry body");
+    body.advance_phase(MirPhase::Runtime)
+        .expect("entry body advances to Runtime MIR");
+    mir.set_body(body).expect("entry body belongs to MIR");
+    mir.set_entry(entry);
+    mir.declare_with_metadata(
+        FnDecl {
+            name: "main".to_owned(),
+            sig: FnSig {
+                inputs: Vec::new(),
+                output: Type::Int(32),
+            },
+            span,
+        },
+        FnMetadata::external(),
+    );
+
+    let error = prepare_program(&mir).expect_err("extern main must not shadow the wrapper");
+    assert!(
+        error.to_string().contains("`main` conflicts with"),
+        "{error}"
+    );
 }
 
 #[test]
