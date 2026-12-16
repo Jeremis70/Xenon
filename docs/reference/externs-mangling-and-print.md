@@ -32,7 +32,8 @@ those effect annotations are reserved for later safety checking.
 Narrow integer parameters and results, and `bool`, use `signext` or `zeroext`
 on declarations and calls when required by the host C ABI. For example, the
 attributes are used on x86-64 SysV, Apple AArch64, and RISC-V, but not Linux
-AArch64 or Windows x64.
+AArch64 or Windows x64. On RV64, both signed and unsigned 32-bit arguments and
+results use `signext`.
 
 An extern symbol named `main` is rejected when the program has an entry point,
 because the generated C wrapper owns that linker symbol.
