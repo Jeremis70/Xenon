@@ -7,7 +7,6 @@ signature syntax as a Xenon function, requires names for its parameters, and
 ends with `;` instead of a body:
 
 ```xe
-extern fn write(i32 fd, *u8 buffer, usize count) -> isize;
 extern fn exit(i32 status);
 ```
 
