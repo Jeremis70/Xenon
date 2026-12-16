@@ -179,7 +179,7 @@ fn llvm_backend_rejects_built_mir() {
 }
 
 #[test]
-fn narrow_integer_and_bool_abi_extensions_appear_on_declarations_and_calls() {
+fn narrow_integer_and_bool_extern_abi_extensions_follow_the_target() {
     let ir = ir_for(
         "extern fn c_u8(u8 value) -> u8;
          extern fn c_i8(i8 value) -> i8;
@@ -193,20 +193,37 @@ fn narrow_integer_and_bool_abi_extensions_appear_on_declarations_and_calls() {
          }",
     );
 
-    for declaration in [
-        "declare zeroext i8 @c_u8(i8 zeroext)",
-        "declare signext i8 @c_i8(i8 signext)",
-        "declare zeroext i1 @c_bool(i1 zeroext)",
+    let c_abi_has_extensions = cfg!(any(
+        all(target_arch = "x86_64", not(target_os = "windows")),
+        all(target_arch = "aarch64", target_vendor = "apple"),
+        all(target_arch = "riscv32", not(target_os = "windows")),
+        all(target_arch = "riscv64", not(target_os = "windows")),
+    ));
+    for (declaration, has_extension) in [
+        ("declare zeroext i8 @c_u8(i8 zeroext)", c_abi_has_extensions),
+        ("declare signext i8 @c_i8(i8 signext)", c_abi_has_extensions),
+        (
+            "declare zeroext i1 @c_bool(i1 zeroext)",
+            c_abi_has_extensions,
+        ),
+        ("call zeroext i8 @c_u8(i8 zeroext", c_abi_has_extensions),
+        ("call signext i8 @c_i8(i8 signext", c_abi_has_extensions),
+        ("call zeroext i1 @c_bool(i1 zeroext", c_abi_has_extensions),
     ] {
-        assert!(ir.contains(declaration), "{declaration}\n{ir}");
+        assert_eq!(
+            ir.contains(declaration),
+            has_extension,
+            "{declaration}\n{ir}"
+        );
     }
-    for call in [
-        "call zeroext i8 @c_u8(i8 zeroext",
-        "call signext i8 @c_i8(i8 signext",
-        "call zeroext i1 @c_bool(i1 zeroext",
-    ] {
-        assert!(ir.contains(call), "{call}\n{ir}");
-    }
+}
+
+#[test]
+fn extern_unit_results_use_c_void_in_llvm_ir() {
+    let ir = ir_for("extern fn c_void(); fn caller() { c_void(); }");
+    assert!(ir.contains("declare void @c_void()"), "{ir}");
+    assert!(ir.contains("call void @c_void()"), "{ir}");
+    assert!(!ir.contains("declare {} @c_void()"), "{ir}");
 }
 
 #[test]
