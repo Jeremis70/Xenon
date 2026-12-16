@@ -4,6 +4,7 @@ use std::collections::HashMap;
 use std::num::NonZero;
 use std::sync::Arc;
 
+use inkwell::attributes::{Attribute, AttributeLoc};
 use inkwell::basic_block::BasicBlock as LlvmBlock;
 use inkwell::builder::{Builder, BuilderError};
 use inkwell::context::Context;
@@ -31,9 +32,9 @@ use crate::middle::ids::DefId;
 use crate::middle::mir::typing;
 use crate::middle::mir::verify::verify_program;
 use crate::middle::mir::{
-    BasicBlock, BinOp, Body, CastKind, ConstValue, Constant, Local, MirPhase, MirProgram, Operand,
-    Place, ProjectionElem, RETURN_PLACE, Rvalue, StatementKind, SwitchTargets, TerminatorKind,
-    UnOp,
+    BasicBlock, BinOp, Body, CastKind, ConstValue, Constant, FnSig, Local, MirPhase, MirProgram,
+    Operand, Place, ProjectionElem, RETURN_PLACE, Rvalue, StatementKind, SwitchTargets,
+    TerminatorKind, UnOp,
 };
 use crate::middle::target::TargetSpec;
 use crate::types::{StructId, StructTable, Type};
@@ -175,12 +176,52 @@ struct MirCodegen<'ctx, 'a> {
     builder: Builder<'ctx>,
     target: &'a TargetSpec,
     functions: HashMap<DefId, FunctionValue<'ctx>>,
+    function_abi: HashMap<DefId, FunctionAbi>,
     /// The struct definitions of the program being compiled.
     structs: Arc<StructTable>,
     /// The named LLVM type of every struct.
     struct_types: HashMap<StructId, StructType<'ctx>>,
     /// The stack slots of the body being compiled.
     local_slots: HashMap<Local, PointerValue<'ctx>>,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum IntExtension {
+    Sign,
+    Zero,
+}
+
+impl IntExtension {
+    fn attribute(self) -> u32 {
+        Attribute::get_named_enum_kind_id(match self {
+            Self::Sign => "signext",
+            Self::Zero => "zeroext",
+        })
+    }
+}
+
+#[derive(Debug)]
+struct FunctionAbi {
+    params: Vec<Option<IntExtension>>,
+    result: Option<IntExtension>,
+}
+
+impl FunctionAbi {
+    fn from_signature(signature: &FnSig) -> Self {
+        Self {
+            params: signature.inputs.iter().map(int_extension).collect(),
+            result: int_extension(&signature.output),
+        }
+    }
+}
+
+fn int_extension(ty: &Type) -> Option<IntExtension> {
+    match ty {
+        Type::Bool => Some(IntExtension::Zero),
+        Type::Int(width) if (1..32).contains(width) => Some(IntExtension::Sign),
+        Type::UInt(width) if (1..32).contains(width) => Some(IntExtension::Zero),
+        _ => None,
+    }
 }
 
 impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
@@ -196,6 +237,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             builder: context.create_builder(),
             target,
             functions: HashMap::new(),
+            function_abi: HashMap::new(),
             structs: program.structs().clone(),
             struct_types: HashMap::new(),
             local_slots: HashMap::new(),
@@ -259,7 +301,23 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             // behavior" is adopted together with `unsafe`, and the borrow
             // check rules out aliasing `&mut T`.
             let function = self.module.add_function(name, function_type, None);
+            let abi = FunctionAbi::from_signature(&declaration.sig);
+            for (index, extension) in abi.params.iter().enumerate() {
+                if let Some(extension) = extension {
+                    function.add_attribute(
+                        AttributeLoc::Param(index as u32),
+                        self.context.create_enum_attribute(extension.attribute(), 0),
+                    );
+                }
+            }
+            if let Some(extension) = abi.result {
+                function.add_attribute(
+                    AttributeLoc::Return,
+                    self.context.create_enum_attribute(extension.attribute(), 0),
+                );
+            }
             self.functions.insert(id, function);
+            self.function_abi.insert(id, abi);
         }
         Ok(())
     }
@@ -345,6 +403,24 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     .builder
                     .build_call(callee, &values, "call")
                     .map_err(llvm_error("call"))?;
+                let abi = self
+                    .function_abi
+                    .get(func)
+                    .ok_or_else(|| invalid_mir(format!("missing ABI for function {func}")))?;
+                for (index, extension) in abi.params.iter().enumerate() {
+                    if let Some(extension) = extension {
+                        call.add_attribute(
+                            AttributeLoc::Param(index as u32),
+                            self.context.create_enum_attribute(extension.attribute(), 0),
+                        );
+                    }
+                }
+                if let Some(extension) = abi.result {
+                    call.add_attribute(
+                        AttributeLoc::Return,
+                        self.context.create_enum_attribute(extension.attribute(), 0),
+                    );
+                }
                 if let Some(value) = call.try_as_basic_value().basic() {
                     let place = self.place_ptr(destination, body)?;
                     self.builder

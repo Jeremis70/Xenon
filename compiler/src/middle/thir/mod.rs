@@ -47,8 +47,10 @@ pub struct ThirProgram {
 /// A type-checked function.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Function {
-    /// The source-level name.
+    /// The diagnostic name: a free function's name or a qualified member name.
     pub name: String,
+    /// The linker symbol assigned by item collection.
+    pub link_name: String,
     /// The bindings of the parameters, in declaration order.
     ///
     /// Unnamed parameters still get a binding so that positions line up
@@ -67,6 +69,8 @@ pub struct Function {
     pub bindings: IndexVec<BindingId, Binding>,
     /// The function body.
     pub body: Block,
+    /// An external declaration has no checked body.
+    pub is_extern: bool,
     /// The span of the whole function.
     pub span: Span,
 }

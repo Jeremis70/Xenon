@@ -39,6 +39,7 @@ impl From<std::ops::Range<usize>> for Span {
 pub enum TokenKind {
     // Keywords
     Fn,
+    Extern,
     Return,
     If,
     Unless,
@@ -198,6 +199,8 @@ enum RawKind {
     // ---------- Keywords ----------
     #[token("fn")]
     Fn,
+    #[token("extern")]
+    Extern,
     #[token("return")]
     Return,
     #[token("true")]
@@ -424,6 +427,7 @@ fn parse_string(lex: &mut logos::Lexer<RawKind>) -> Option<String> {
 fn into_token_parts(raw: RawKind) -> (TokenKind, Option<TokenValue>) {
     match raw {
         RawKind::Fn => (TokenKind::Fn, None),
+        RawKind::Extern => (TokenKind::Extern, None),
         RawKind::Return => (TokenKind::Return, None),
         RawKind::If => (TokenKind::If, None),
         RawKind::Unless => (TokenKind::Unless, None),

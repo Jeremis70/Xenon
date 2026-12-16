@@ -177,8 +177,16 @@ impl<'a> Parser<'a> {
                 structs.push(self.parse_struct()?);
             } else if self.at(TokenKind::Impl) {
                 impls.push(self.parse_impl()?);
+            } else if self.eat(TokenKind::Extern) {
+                if !attributes.is_empty() {
+                    return Err(ParseError::new(
+                        "attributes cannot be applied to an extern declaration",
+                        attributes[0].span,
+                    ));
+                }
+                functions.push(self.parse_function(Vec::new(), false, true)?);
             } else {
-                functions.push(self.parse_function(attributes, false)?);
+                functions.push(self.parse_function(attributes, false, false)?);
             }
         }
         Ok(Program {
@@ -196,7 +204,7 @@ impl<'a> Parser<'a> {
         let mut members = Vec::new();
         while !self.at(TokenKind::RBrace) {
             members.push(if self.at(TokenKind::Fn) {
-                ImplMember::Function(self.parse_function(Vec::new(), true)?)
+                ImplMember::Function(self.parse_function(Vec::new(), true, false)?)
             } else {
                 ImplMember::Property(self.parse_property()?)
             });
@@ -271,6 +279,7 @@ impl<'a> Parser<'a> {
         &mut self,
         attributes: Vec<Attribute>,
         in_impl: bool,
+        is_extern: bool,
     ) -> ParseResult<Function> {
         let fn_token = self.expect(TokenKind::Fn)?;
         let start = fn_token.span.start;
@@ -282,7 +291,7 @@ impl<'a> Parser<'a> {
         } else {
             None
         };
-        let params = self.parse_params(receiver.is_some())?;
+        let params = self.parse_params(receiver.is_some(), is_extern)?;
         self.expect(TokenKind::RParen)?;
 
         // Without `->`, the function returns `()`.
@@ -292,13 +301,20 @@ impl<'a> Parser<'a> {
             Vec::new()
         };
 
-        let body = self.parse_block()?;
+        let body = if is_extern {
+            self.expect(TokenKind::Semicolon)?;
+            Vec::new()
+        } else {
+            self.parse_block()?
+        };
 
         Ok(Function {
             name,
             params,
             returns,
             body,
+            is_extern,
+            is_prelude: false,
             attributes,
             receiver,
             span: self.span_since(start),
@@ -1214,7 +1230,7 @@ impl<'a> Parser<'a> {
 
     /// Parses the parameters up to the `)`. `after_receiver` tells that a
     /// receiver was parsed, so the first parameter follows a comma.
-    fn parse_params(&mut self, after_receiver: bool) -> ParseResult<Vec<Binding>> {
+    fn parse_params(&mut self, after_receiver: bool, is_extern: bool) -> ParseResult<Vec<Binding>> {
         let mut params = Vec::new();
         loop {
             match self.peek() {
@@ -1225,6 +1241,9 @@ impl<'a> Parser<'a> {
             if after_receiver || !params.is_empty() {
                 self.expect(TokenKind::Comma)?;
             }
+            if is_extern && self.at_ellipsis() {
+                return Err(self.error("C variadic functions aren't supported yet"));
+            }
             // A receiver was already taken where one is allowed.
             let is_self = self.at(TokenKind::SelfValue)
                 || (self.at(TokenKind::Ampersand) && self.self_after_ampersand());
@@ -1234,6 +1253,12 @@ impl<'a> Parser<'a> {
             params.push(self.parse_typed_binding()?);
         }
         Ok(params)
+    }
+
+    fn at_ellipsis(&self) -> bool {
+        self.nth_is(0, TokenKind::Period)
+            && self.nth_is(1, TokenKind::Period)
+            && self.nth_is(2, TokenKind::Period)
     }
 
     /// Parses the remainder of an assignment statement whose target has

@@ -1,0 +1,37 @@
+extern fn write(i32 fd, *u8 buffer, usize count) -> isize;
+
+fn print(i128 value) {
+    var [41]u8 buffer = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    var usize start = 40;
+    buffer[start] = 10;
+
+    if value == 0 {
+        start -= 1;
+        buffer[start] = 48;
+    } else {
+        var i128 remaining = value;
+        if value > 0 { remaining = -value; }
+        while remaining < 0 {
+            let i128 digit = -(remaining % 10);
+            start -= 1;
+            buffer[start] = (48 + digit) as u8;
+            remaining = remaining / 10;
+        }
+        if value < 0 {
+            start -= 1;
+            buffer[start] = 45;
+        }
+    }
+
+    var usize offset = start;
+    var usize count = 41 - start;
+    while count > 0 {
+        let isize written = write(1, @buffer[offset], count);
+        if written <= 0 { return; }
+        offset += written as usize;
+        count -= written as usize;
+    }
+}

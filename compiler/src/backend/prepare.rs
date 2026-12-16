@@ -1,8 +1,8 @@
 //! Backend preparation shared by code generators.
 //!
-//! Function identity and symbol assignment belong at this boundary. Source
-//! names are preserved, except that the C entry wrapper takes the `main`
-//! symbol and a Xenon function named `main` is renamed out of its way.
+//! Function identity and symbol assignment belong at this boundary. Internal
+//! declarations already carry their module-qualified symbols; the C entry
+//! wrapper alone uses the `main` symbol.
 
 use crate::backend::contract::BackendError;
 use crate::index::IndexVec;
@@ -20,9 +20,7 @@ const ENTRY_WRAPPER_NAME: &str = ".xenon.entry.wrapper";
 ///
 /// The language entry returns `u8` or `()`; the wrapper turns its result
 /// into the C `int` exit status: the `u8` zero-extended, or `0` for `()`.
-/// The original entry identity remains the call target, and a Xenon
-/// function named `main` is renamed out of the C symbol's way (see
-/// [`Symbols`]).
+/// The original entry identity remains the call target.
 ///
 /// The wrapper is ordinary Runtime MIR, so callers verify the prepared
 /// program like any other.
@@ -95,9 +93,8 @@ pub struct Symbols {
 }
 
 impl Symbols {
-    /// Assigns symbols. When [`prepare_program`] added an entry wrapper, the
-    /// wrapper takes the C `main` symbol and a Xenon function literally
-    /// named `main` is renamed out of its way.
+    /// Assigns symbols. When [`prepare_program`] added an entry wrapper, it
+    /// takes the C `main` symbol; other declarations keep their assigned names.
     pub fn for_program(program: &MirProgram) -> Self {
         let wrapper = program.entry().filter(|&entry| {
             program
@@ -109,8 +106,10 @@ impl Symbols {
             .iter_enumerated()
             .map(|(id, decl)| match wrapper {
                 Some(wrapper) if id == wrapper => "main".to_owned(),
-                Some(_) if decl.name == "main" => "_xe.main".to_owned(),
-                _ => decl.name.clone(),
+                _ => program
+                    .metadata(id)
+                    .and_then(|metadata| metadata.link_name.clone())
+                    .unwrap_or_else(|| decl.name.clone()),
             })
             .collect();
         Self { names }

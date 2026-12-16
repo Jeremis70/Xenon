@@ -18,6 +18,8 @@ use crate::middle::mir::pretty::mir_program_to_string;
 use crate::middle::target::TargetSpec;
 use crate::middle::typecheck::{check_program, validate_entry_point};
 
+const PRELUDE: &str = include_str!("../prelude.xe");
+
 /// Why a command failed.
 enum Failure {
     /// The error has already been reported.
@@ -216,30 +218,37 @@ struct ParsedSource {
 
 /// Lexes and parses every source file.
 fn parse_source(session: &Session) -> Result<ParsedSource, Failure> {
-    let mut tokens = Vec::new();
     let mut combined_source = String::new();
     for source in &session.source {
         if session.verbose {
             println!("Compiling source file: {:?}", source.path);
         }
-        let path = source.path.display().to_string();
-        let source_tokens = lex(&source.content).map_err(|error| {
-            Emitter::new(session, &path, &source.content).lex_error(&error);
-            Failure::Reported
-        })?;
+        if !combined_source.is_empty() {
+            combined_source.push('\n');
+        }
         combined_source.push_str(&source.content);
-        tokens.extend(source_tokens);
     }
+    let prelude_start = combined_source.len() + 1;
+    combined_source.push('\n');
+    combined_source.push_str(PRELUDE);
     let first_path = session
         .source
         .first()
         .map_or_else(|| "<unknown>".into(), |s| s.path.display().to_string());
 
     let emitter = Emitter::new(session, &first_path, &combined_source);
+    let tokens = lex(&combined_source).map_err(|error| {
+        emitter.lex_error(&error);
+        Failure::Reported
+    })?;
     let program = Parser::new(&tokens).parse_program().map_err(|error| {
         emitter.parse_error(&error);
         Failure::Reported
     })?;
+    let mut program = program;
+    for function in &mut program.functions {
+        function.is_prelude = function.span.start >= prelude_start;
+    }
 
     Ok(ParsedSource {
         program,

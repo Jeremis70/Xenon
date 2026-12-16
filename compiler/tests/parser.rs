@@ -633,7 +633,7 @@ fn parse_attribute_at_eof_is_error() {
 }
 
 /// Dots are illegal in Xenon identifiers, so a user can never define a function
-/// whose name would collide with an internal mangled name like `_xe.main`.
+/// whose name would collide with an internal mangled name like `xe.app.main`.
 /// The parser rejects it because `fn _xe` parses the name as `_xe`, then the
 /// `.` is unexpected where `(` is required.
 #[test]
@@ -1093,6 +1093,45 @@ fn parse_function(src: &str) -> Function {
         .parse_program()
         .expect("parsing should succeed");
     program.functions.remove(0)
+}
+
+#[test]
+fn extern_functions_parse_with_named_parameters_and_no_body() {
+    let function = parse_function("extern fn write(i32 fd, *u8 buffer, usize count) -> isize;");
+    assert!(function.is_extern);
+    assert!(function.body.is_empty());
+    assert_eq!(
+        function
+            .params
+            .iter()
+            .map(|param| param.name.as_deref())
+            .collect::<Vec<_>>(),
+        [Some("fd"), Some("buffer"), Some("count")]
+    );
+}
+
+#[test]
+fn extern_functions_reject_unnamed_parameters_and_variadics() {
+    for (source, message) in [
+        (
+            "extern fn f(i32);",
+            "expected a variable name after the type `i32`",
+        ),
+        (
+            "extern fn f(...);",
+            "C variadic functions aren't supported yet",
+        ),
+        (
+            "extern fn f(i32 value, ...);",
+            "C variadic functions aren't supported yet",
+        ),
+    ] {
+        let tokens = lex(source).expect("source should lex");
+        let error = Parser::new(&tokens)
+            .parse_program()
+            .expect_err("extern declaration should be rejected");
+        assert!(error.message.contains(message), "{error}");
+    }
 }
 
 fn returned(src: &str) -> ExprKind {

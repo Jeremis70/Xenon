@@ -63,19 +63,27 @@ pub(super) struct FnItem<'a> {
     pub(super) property_ty: Option<&'a ast::TypeExpr>,
     pub(super) body: &'a [ast::Stmt],
     pub(super) attributes: &'a [ast::Attribute],
+    pub(super) is_extern: bool,
+    pub(super) is_prelude: bool,
     pub(super) span: Span,
     /// The struct whose `impl` declares the function, if any.
     pub(super) owner: Option<StructId>,
-    /// The name of the function in the compiled program. A member is
-    /// `Struct.name`, which no free function can be called: a name has no
-    /// `.`.
+    /// The diagnostic name of the function. A member is `Struct.name`,
+    /// which cannot be called as a free function because names have no `.`.
     pub(super) symbol: String,
+    /// The linker symbol assigned to this function.
+    pub(super) link_name: String,
 }
 
 impl<'a> FnItem<'a> {
     /// The item of the function `function`, declared in the `impl` of
     /// `owner` if it has one.
-    fn function(function: &'a ast::Function, owner: Option<StructId>, symbol: String) -> Self {
+    fn function(
+        function: &'a ast::Function,
+        owner: Option<StructId>,
+        symbol: String,
+        link_name: String,
+    ) -> Self {
         Self {
             name: &function.name,
             receiver: function.receiver,
@@ -84,18 +92,15 @@ impl<'a> FnItem<'a> {
             property_ty: None,
             body: &function.body,
             attributes: &function.attributes,
+            is_extern: function.is_extern,
+            is_prelude: function.is_prelude,
             span: function.span,
             owner,
             symbol,
+            link_name,
         }
     }
 }
-
-/// The struct names the backend needs for itself. A member of a struct is
-/// compiled as `Struct.member`, and the backend already owns two such
-/// prefixes: it renames a function called `main` to `_xe.main`, and LLVM
-/// reserves every name starting with `llvm.` for its intrinsics.
-const RESERVED_STRUCT_NAMES: [&str; 2] = ["_xe", "llvm"];
 
 /// Every struct of a program.
 #[derive(Debug, Default)]
@@ -103,6 +108,43 @@ pub(super) struct StructItems<'a> {
     pub(super) table: StructTable,
     pub(super) ids: HashMap<&'a str, StructId>,
     pub(super) members: IndexVec<StructId, Members<'a>>,
+}
+
+fn same_extern_signature(first: &ast::Function, second: &ast::Function) -> bool {
+    first.params.len() == second.params.len()
+        && first
+            .params
+            .iter()
+            .zip(&second.params)
+            .all(|(first, second)| first.ty == second.ty)
+        && first.returns.len() == second.returns.len()
+        && first
+            .returns
+            .iter()
+            .zip(&second.returns)
+            .all(|(first, second)| first.ty == second.ty)
+}
+
+fn extern_signature(function: &ast::Function) -> String {
+    let params = function
+        .params
+        .iter()
+        .map(|param| param.ty.to_string())
+        .collect::<Vec<_>>()
+        .join(", ");
+    let result = match function.returns.as_slice() {
+        [] => "()".to_owned(),
+        [result] => result.ty.to_string(),
+        results => format!(
+            "({})",
+            results
+                .iter()
+                .map(|result| result.ty.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    };
+    format!("fn({params}) -> {result}")
 }
 
 impl<'a> StructItems<'a> {
@@ -124,12 +166,6 @@ impl<'a> StructItems<'a> {
     /// Gives `decl` its [`StructId`]; its fields come later.
     fn declare(&mut self, decl: &'a ast::StructDecl, program: &ast::Program) -> SemanticResult<()> {
         let name = decl.name.as_str();
-        if RESERVED_STRUCT_NAMES.contains(&name) {
-            return Err(SemanticError::ReservedName {
-                name: decl.name.clone(),
-                span: decl.name_span,
-            });
-        }
         // Anything but "unknown" means the name spells a built-in type, or
         // a malformed one such as an integer that is too wide.
         if !matches!(
@@ -211,11 +247,45 @@ impl<'a> StructItems<'a> {
         &mut self,
         program: &'a ast::Program,
     ) -> SemanticResult<IndexVec<DefId, FnItem<'a>>> {
-        let mut items: IndexVec<DefId, FnItem<'a>> = program
+        let mut items = IndexVec::new();
+        let mut externs: HashMap<&str, &ast::Function> = HashMap::new();
+        let has_user_print = program
             .functions
             .iter()
-            .map(|function| FnItem::function(function, None, function.name.clone()))
-            .collect();
+            .any(|function| !function.is_prelude && function.name == "print");
+        for function in &program.functions {
+            if function.is_prelude && function.name == "print" && has_user_print {
+                continue;
+            }
+            if function.is_extern
+                && let Some(first) = externs.get(function.name.as_str())
+            {
+                if !same_extern_signature(first, function) {
+                    return Err(SemanticError::ConflictingExtern {
+                        name: function.name.clone(),
+                        first_signature: extern_signature(first),
+                        signature: extern_signature(function),
+                        first_span: first.span,
+                        span: function.span,
+                    });
+                }
+                continue;
+            }
+            if function.is_extern {
+                externs.insert(function.name.as_str(), function);
+            }
+            let symbol = function.name.clone();
+            // Overloads can add their parameter-type suffix at this boundary;
+            // external symbols remain exactly as declared.
+            let link_name = if function.is_extern {
+                function.name.clone()
+            } else if function.is_prelude {
+                format!("xe.std.{}", function.name)
+            } else {
+                format!("xe.app.{}", function.name)
+            };
+            items.push(FnItem::function(function, None, symbol, link_name));
+        }
         for block in &program.impls {
             let Some(&owner) = self.ids.get(block.target.as_str()) else {
                 return Err(SemanticError::UnknownImplTarget {
@@ -238,11 +308,14 @@ impl<'a> StructItems<'a> {
                             property_ty: Some(&property.ty),
                             body: &property.body,
                             attributes: &[],
+                            is_extern: false,
+                            is_prelude: false,
                             span: property.span,
                             owner: Some(owner),
                             // `.set` is left for the day properties can be
                             // assigned.
                             symbol: format!("{}.{}.get", block.target, property.name),
+                            link_name: format!("xe.app.{}.{}.get", block.target, property.name),
                         });
                         let member = Member::Property { getter };
                         self.add_member(owner, &property.name, property.span, member)?;
@@ -250,7 +323,8 @@ impl<'a> StructItems<'a> {
                     }
                 };
                 let symbol = format!("{}.{}", block.target, function.name);
-                let def = items.push(FnItem::function(function, Some(owner), symbol));
+                let link_name = format!("xe.app.{}.{}", block.target, function.name);
+                let def = items.push(FnItem::function(function, Some(owner), symbol, link_name));
                 let member = match function.receiver {
                     Some(ast::Receiver::Value(_)) => Member::Method {
                         def,

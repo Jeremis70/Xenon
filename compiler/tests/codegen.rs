@@ -179,6 +179,37 @@ fn llvm_backend_rejects_built_mir() {
 }
 
 #[test]
+fn narrow_integer_and_bool_abi_extensions_appear_on_declarations_and_calls() {
+    let ir = ir_for(
+        "extern fn c_u8(u8 value) -> u8;
+         extern fn c_i8(i8 value) -> i8;
+         extern fn c_bool(bool value) -> bool;
+         fn relay(u8 u, i8 i, bool b) -> u8 {
+             let u8 unsigned = c_u8(u);
+             let i8 signed = c_i8(i);
+             let bool flag = c_bool(b);
+             if flag { return unsigned; }
+             return signed as u8;
+         }",
+    );
+
+    for declaration in [
+        "declare zeroext i8 @c_u8(i8 zeroext)",
+        "declare signext i8 @c_i8(i8 signext)",
+        "declare zeroext i1 @c_bool(i1 zeroext)",
+    ] {
+        assert!(ir.contains(declaration), "{declaration}\n{ir}");
+    }
+    for call in [
+        "call zeroext i8 @c_u8(i8 zeroext",
+        "call signext i8 @c_i8(i8 signext",
+        "call zeroext i1 @c_bool(i1 zeroext",
+    ] {
+        assert!(ir.contains(call), "{call}\n{ir}");
+    }
+}
+
+#[test]
 fn custom_entry_and_user_main_get_a_verified_mir_wrapper() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("entry.ll");
@@ -189,9 +220,15 @@ fn custom_entry_and_user_main_get_a_verified_mir_wrapper() {
     let llvm_ir = emit_ir(&mir, &path);
 
     assert!(llvm_ir.contains("define i32 @main()"), "{llvm_ir}");
-    assert!(llvm_ir.contains("define i8 @start()"), "{llvm_ir}");
-    assert!(llvm_ir.contains("define i32 @_xe.main()"), "{llvm_ir}");
-    assert!(llvm_ir.contains("call i8 @start()"), "{llvm_ir}");
+    assert!(
+        llvm_ir.contains("define zeroext i8 @xe.app.start()"),
+        "{llvm_ir}"
+    );
+    assert!(llvm_ir.contains("define i32 @xe.app.main()"), "{llvm_ir}");
+    assert!(
+        llvm_ir.contains("call zeroext i8 @xe.app.start()"),
+        "{llvm_ir}"
+    );
 }
 
 /// Compiles `source` (without an entry point) to LLVM IR text.
@@ -254,7 +291,9 @@ fn pointer_sized_integers_use_the_target_width() {
     let ir = ir_for("fn f(usize a, isize b)->usize { return a; }");
     let width = TargetSpec::host().pointer_width();
     assert!(
-        ir.contains(&format!("define i{width} @f(i{width} %0, i{width} %1)")),
+        ir.contains(&format!(
+            "define i{width} @xe.app.f(i{width} %0, i{width} %1)"
+        )),
         "{ir}"
     );
 }
@@ -265,8 +304,8 @@ fn zero_sized_integers_are_empty_structs() {
         "fn id(u0 a)->u0 { return a; }\n\
          fn add(i0 a, i0 b)->i0 { return a + b; }\n",
     );
-    assert!(ir.contains("define {} @id({} %0)"), "{ir}");
-    assert!(ir.contains("define {} @add({} %0, {} %1)"), "{ir}");
+    assert!(ir.contains("define {} @xe.app.id({} %0)"), "{ir}");
+    assert!(ir.contains("define {} @xe.app.add({} %0, {} %1)"), "{ir}");
     assert!(!ir.contains("i0"), "{ir}");
 }
 
@@ -278,14 +317,14 @@ fn tuples_lower_to_llvm_structs() {
          fn unit() {}\n",
     );
     assert!(
-        ir.contains("define { i32, i32 } @divmod(i32 %0, i32 %1)"),
+        ir.contains("define { i32, i32 } @xe.app.divmod(i32 %0, i32 %1)"),
         "{ir}"
     );
     assert!(
-        ir.contains("define { i32, i32 } @swap(i32 %0, i32 %1)"),
+        ir.contains("define { i32, i32 } @xe.app.swap(i32 %0, i32 %1)"),
         "{ir}"
     );
-    assert!(ir.contains("define {} @unit()"), "{ir}");
+    assert!(ir.contains("define {} @xe.app.unit()"), "{ir}");
     assert!(ir.contains("insertvalue { i32, i32 }"), "{ir}");
 }
 
@@ -473,8 +512,8 @@ fn struct_field_access_uses_struct_gep() {
     );
     assert!(ir.contains("%Rect = type { double, double }"), "{ir}");
     assert!(ir.contains("%Node = type { i32, ptr }"), "{ir}");
-    assert!(ir.contains("define double @area(%Rect %0)"), "{ir}");
-    assert!(ir.contains("define %Rect @make(double %0)"), "{ir}");
+    assert!(ir.contains("define double @xe.app.area(%Rect %0)"), "{ir}");
+    assert!(ir.contains("define %Rect @xe.app.make(double %0)"), "{ir}");
     assert!(
         ir.contains("getelementptr inbounds nuw %Rect")
             || ir.contains("getelementptr inbounds %Rect"),
@@ -496,15 +535,18 @@ fn methods_have_qualified_symbols() {
          fn f(Rect r0) -> f64 { var Rect r = r0; r.scale(scale(2.0)); return Rect.unit().width_of(); }\n",
     );
     assert!(
-        ir.contains("define {} @Rect.scale(ptr %0, double %1)"),
+        ir.contains("define {} @xe.app.Rect.scale(ptr %0, double %1)"),
         "{ir}"
     );
     assert!(
-        ir.contains("define double @Rect.width_of(%Rect %0)"),
+        ir.contains("define double @xe.app.Rect.width_of(%Rect %0)"),
         "{ir}"
     );
-    assert!(ir.contains("define %Rect @Rect.unit()"), "{ir}");
-    assert!(ir.contains("define double @scale(double %0)"), "{ir}");
+    assert!(ir.contains("define %Rect @xe.app.Rect.unit()"), "{ir}");
+    assert!(
+        ir.contains("define double @xe.app.scale(double %0)"),
+        "{ir}"
+    );
 }
 
 #[test]
@@ -514,8 +556,11 @@ fn getters_have_get_suffix_symbol() {
          impl Rect { f64 area { return self.width * self.height; } }\n\
          fn f(Rect r) -> f64 { return r.area; }\n",
     );
-    assert!(ir.contains("define double @Rect.area.get(ptr %0)"), "{ir}");
-    assert!(ir.contains("call double @Rect.area.get(ptr"), "{ir}");
+    assert!(
+        ir.contains("define double @xe.app.Rect.area.get(ptr %0)"),
+        "{ir}"
+    );
+    assert!(ir.contains("call double @xe.app.Rect.area.get(ptr"), "{ir}");
     // A property takes no room in the struct.
     assert!(ir.contains("%Rect = type { double, double }"), "{ir}");
 }
@@ -544,7 +589,10 @@ fn zero_sized_struct_trees_compile_without_being_expanded() {
     let ir = ir_for(&source);
     // A struct without data is the empty LLVM struct, whatever its fields:
     // LLVM would otherwise walk them one by one.
-    assert!(ir.contains("define i1 @same({} %0, {} %1)"), "{ir}");
+    assert!(
+        ir.contains("define zeroext i1 @xe.app.same({} %0, {} %1)"),
+        "{ir}"
+    );
     assert!(!ir.contains("%S60"), "{ir}");
     // Two values without data are equal, whatever their fields.
     assert!(ir.contains("store i1 true, ptr %_0"), "{ir}");
@@ -587,7 +635,11 @@ fn optimized_ir(source: &str) -> String {
 /// renamed in order of appearance: LLVM numbers the names it invents
 /// across the whole module, so equal code can differ in them.
 fn function_body(ir: &str, name: &str) -> String {
-    let marker = format!("@{name}(");
+    let marker = if ir.contains(&format!("@xe.app.{name}(")) {
+        format!("@xe.app.{name}(")
+    } else {
+        format!("@{name}(")
+    };
     let start = ir
         .lines()
         .position(|line| line.starts_with("define") && line.contains(&marker))

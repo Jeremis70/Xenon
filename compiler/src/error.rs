@@ -270,14 +270,24 @@ pub enum SemanticError {
         ty: String,
         span: Span,
     },
-    #[error("`{name}` is reserved and cannot name a struct")]
-    ReservedName { name: String, span: Span },
     #[error("function `{name}` is defined more than once")]
     DuplicateFunction {
         name: String,
         first_span: Span,
         span: Span,
     },
+    #[error(
+        "extern function `{name}` has conflicting declarations: `{first_signature}` at {first_span:?} and `{signature}` at {span:?}"
+    )]
+    ConflictingExtern {
+        name: String,
+        first_signature: String,
+        signature: String,
+        first_span: Span,
+        span: Span,
+    },
+    #[error("type `{ty}` is not supported in an extern function: {hint}")]
+    InvalidExternType { ty: Type, hint: String, span: Span },
     #[error("expected {expected} value(s), found {found}")]
     TupleArityMismatch {
         expected: usize,
@@ -482,8 +492,9 @@ impl SemanticError {
             | SemanticError::MethodNotCalled { span, .. }
             | SemanticError::PropertyNotAssignable { span, .. }
             | SemanticError::PropertyCalled { span, .. }
-            | SemanticError::ReservedName { span, .. }
-            | SemanticError::DuplicateFunction { span, .. } => Some(*span),
+            | SemanticError::DuplicateFunction { span, .. }
+            | SemanticError::ConflictingExtern { span, .. }
+            | SemanticError::InvalidExternType { span, .. } => Some(*span),
             SemanticError::NoEntryPoint => None,
         }
     }

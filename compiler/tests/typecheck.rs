@@ -196,6 +196,55 @@ fn duplicate_function_is_error() {
 }
 
 #[test]
+fn extern_functions_accept_only_c_compatible_types() {
+    check(
+        "extern fn write(i8 a, i64 b, u64 c, usize d, isize e, bool flag, *u8 p, *mut i32 q) -> i32;",
+    )
+    .expect("C-compatible extern signature should type-check");
+
+    for (source, hint) in [
+        (
+            "extern fn f(u10 value);",
+            "no C equivalent; use u16 and `as`",
+        ),
+        ("extern fn f(&i32 value);", "use `*T` and pass `@x`"),
+        ("extern fn f([2]u8 value);", "pass `.pointer` and `.length`"),
+    ] {
+        let err = error(source);
+        assert!(
+            matches!(err, SemanticError::InvalidExternType { hint: ref found, .. } if found == hint),
+            "{source}: {err}"
+        );
+    }
+}
+
+#[test]
+fn identical_extern_declarations_share_a_function() {
+    let program = check(
+        "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;
+         extern fn write(i32 output, *u8 bytes, usize length) -> isize;",
+    )
+    .expect("identical extern declarations should share one function");
+    assert_eq!(program.functions.len(), 1);
+}
+
+#[test]
+fn conflicting_extern_declarations_name_both_signatures() {
+    let err = error("extern fn write(i32 fd); extern fn write(i64 fd);");
+    assert!(
+        matches!(
+            err,
+            SemanticError::ConflictingExtern {
+                ref first_signature,
+                ref signature,
+                ..
+            } if first_signature == "fn(i32) -> ()" && signature == "fn(i64) -> ()"
+        ),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
 fn calls_resolve_functions_declared_later() {
     let dump = thir("fn a()->i32 { return b(); } fn b()->i32 { return 1; }");
     assert!(dump.contains("return b();"), "{dump}");
@@ -1638,12 +1687,8 @@ fn local_named_like_struct_hides_associated_functions() {
 }
 
 #[test]
-fn reserved_struct_name() {
-    let error = error("struct _xe {}");
-    assert!(
-        matches!(error, SemanticError::ReservedName { .. }),
-        "{error}"
-    );
+fn former_reserved_struct_names_are_allowed() {
+    check("struct _xe {}\nstruct llvm {}").expect("backend prefixes are no longer reserved");
 }
 
 // ── Properties ────────────────────────────────────────────────────────────────
@@ -1799,16 +1844,11 @@ fn overlapping_targets_are_found_through_a_reference() {
 }
 
 #[test]
-fn backend_prefixes_cannot_name_structs() {
-    for name in ["_xe", "llvm"] {
-        let error = error(&format!("struct {name} {{}}"));
-        assert!(
-            matches!(&error, SemanticError::ReservedName { name: found, .. } if found == name),
-            "{name}: {error:?}"
-        );
-    }
-    // Only as a struct name: members are prefixed with it.
-    check("fn llvm() {}\nstruct A { i32 llvm; }\nimpl A { fn trap() {} }").expect("should check");
+fn former_backend_prefixes_are_valid_struct_names() {
+    check("struct _xe {}\nstruct llvm {}\nstruct A { i32 llvm; }\nimpl A { fn trap() {} }")
+        .expect("should check");
+    check("fn llvm() {}\nstruct A { i32 llvm; }\nimpl A { fn trap() {} }")
+        .expect("function and member names remain valid");
 }
 
 #[test]
