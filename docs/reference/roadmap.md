@@ -13,16 +13,25 @@ This page tracks long-term goals currently listed in project notes.
 - More platforms and architectures (including embedded/mobile)
 - JIT compilation and REPL support
 
-## Before modules and FFI
+## Merged
 
-- **Mangle struct and function names.** Compiled symbols are the source
-  names today: a function is `name`, a member of a struct is
-  `Struct.member`, and a property getter is `Struct.property.get`. That
-  leaks backend names into the language, which is why a struct cannot be
-  named `_xe` or `llvm`, and it cannot tell apart two `Point` structs
-  declared in different modules. A mangling scheme has to land before
-  modules; the two reserved struct names are dropped with it. FFI then
-  needs a way to opt a function out of mangling.
+- **Step 2c: borrow checking.** The place-sensitive borrow check and its
+  interprocedural summaries are merged. Remaining known limitations are
+  listed in [Borrow check, later](#borrow-check-later).
+
+## Ordered next steps
+
+3. **Name mangling, `extern fn`, and the first `print`.** Internal symbols
+   use `xe.<package>.<module path>.<name>`; C entry and external symbols
+   remain unmangled. The embedded `std` package provides `print(i128)`.
+3b. **Modules (core):** the compiler takes one entry file and follows imports
+   (`import parser` loads `parser.xe` next to it); `import` / `from ... import`,
+   `pub`, std as a folder of Xenon files; no globals yet (module-level
+   `let`/`var` is a "not supported yet" error).
+4. **Slices and string literals.**
+5. **Enums and `is` narrowing.**
+6. **Generics and traits.**
+7. **Comptime.**
 
 ## Borrow check, later
 

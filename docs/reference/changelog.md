@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- C-compatible `extern fn` declarations with `signext`/`zeroext`, dotted
+  `xe.*` symbols for internal functions, and the embedded `print(i128)`
+  prelude. CLI integration tests can declare expected output with
+  `// stdout: text` comments.
 - The power operator `**` and its compound form `**=`, on integers: the
   exponent is unsigned (a literal exponent is a `u32`), the result has the
   base's type, and overflow is checked like `*`. `-2 ** 2` is `-4`, and
