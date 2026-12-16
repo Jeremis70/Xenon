@@ -47,6 +47,7 @@
 
 # Reference
 
+- [Extern Functions, Mangling, and `print`](reference/externs-mangling-and-print.md)
 - [FAQ](reference/faq.md)
 - [Design Rationale](reference/design-rationale.md)
 - [Roadmap](reference/roadmap.md)
