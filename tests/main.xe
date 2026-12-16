@@ -107,11 +107,9 @@ fn fibonacci(i32 n) -> i32
 {
     return 0 if n <= 0;
     var i32 a, i32 b = 0, 1;
-    var i32 count = 1;
-    while count < n
+    repeat n - 1
     {
         a, b = b, a + b;
-        count++;
     }
     return b;
 }
