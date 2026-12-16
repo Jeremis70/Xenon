@@ -493,6 +493,7 @@ fn compile_and_run(src: &str) -> i32 {
 fn compile_and_run_with(src: &str, args: &[&str]) -> i32 {
     let output = run_output_with(src, args);
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    let stdout = normalize_stdout(&stdout);
     if let Some(expected) = expected_stdout(src) {
         assert_eq!(
             stdout, expected,
@@ -500,6 +501,11 @@ fn compile_and_run_with(src: &str, args: &[&str]) -> i32 {
         );
     }
     output.status.code().expect("process exited with a code")
+}
+
+#[cfg(feature = "llvm-backend")]
+fn normalize_stdout(stdout: &str) -> String {
+    stdout.replace("\r\n", "\n")
 }
 
 #[cfg(feature = "llvm-backend")]
@@ -513,6 +519,13 @@ fn expected_stdout(src: &str) -> Option<String> {
         })
         .collect();
     (!lines.is_empty()).then(|| format!("{}\n", lines.join("\n")))
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn stdout_expectations_accept_windows_line_endings() {
+    let expected = expected_stdout("// stdout: first\n// stdout: second\n").unwrap();
+    assert_eq!(normalize_stdout("first\r\nsecond\r\n"), expected);
 }
 
 /// Compiles `src` and runs the resulting binary, returning how it ended.
@@ -614,6 +627,24 @@ fn user_print_shadows_the_prelude() {
     let output = run_output_with(source, &[]);
     assert!(output.status.success());
     assert!(output.stdout.is_empty());
+}
+
+#[cfg(feature = "llvm-backend")]
+fn nm_has_symbol(symbols: &str, expected_type: &str, expected_name: &str) -> bool {
+    symbols.lines().any(|line| {
+        let mut fields = line.split_whitespace().rev();
+        let name = fields.next().unwrap_or_default();
+        let symbol_type = fields.next().unwrap_or_default();
+        symbol_type == expected_type && name.trim_start_matches('_') == expected_name
+    })
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn nm_symbol_checks_accept_macos_leading_underscores() {
+    let symbols = "                 U _write\n0000000000000a64 T _main\n";
+    assert!(nm_has_symbol(symbols, "U", "write"));
+    assert!(nm_has_symbol(symbols, "T", "main"));
 }
 
 #[cfg(feature = "llvm-backend")]
@@ -720,11 +751,11 @@ fn dotted_symbols_survive_object_emission_and_linking() {
         );
     }
     assert!(
-        symbols.lines().any(|line| line.ends_with(" U write")),
+        nm_has_symbol(&symbols, "U", "write"),
         "unmangled extern symbol `write` not found in:\n{symbols}"
     );
     assert!(
-        symbols.lines().any(|line| line.ends_with(" T main")),
+        nm_has_symbol(&symbols, "T", "main"),
         "C wrapper symbol `main` not found in:\n{symbols}"
     );
 
