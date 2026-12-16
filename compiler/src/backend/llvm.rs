@@ -191,12 +191,24 @@ enum IntExtension {
     Zero,
 }
 
-const C_ABI_HAS_NARROW_INT_EXTENSIONS: bool = cfg!(any(
+#[derive(Debug, Clone, Copy)]
+enum CAbi {
+    NoNarrowExtensions,
+    NarrowExtensions,
+    RiscV64,
+}
+
+const HOST_C_ABI: CAbi = if cfg!(all(target_arch = "riscv64", not(target_os = "windows"))) {
+    CAbi::RiscV64
+} else if cfg!(any(
     all(target_arch = "x86_64", not(target_os = "windows")),
     all(target_arch = "aarch64", target_vendor = "apple"),
     all(target_arch = "riscv32", not(target_os = "windows")),
-    all(target_arch = "riscv64", not(target_os = "windows")),
-));
+)) {
+    CAbi::NarrowExtensions
+} else {
+    CAbi::NoNarrowExtensions
+};
 
 impl IntExtension {
     fn attribute(self) -> u32 {
@@ -215,16 +227,40 @@ struct FunctionAbi {
 
 impl FunctionAbi {
     fn from_signature(signature: &FnSig, is_extern: bool) -> Self {
-        let extension = |ty: &Type| {
-            if !is_extern || C_ABI_HAS_NARROW_INT_EXTENSIONS {
-                int_extension(ty)
-            } else {
-                None
-            }
-        };
+        Self::with_c_abi(signature, is_extern, HOST_C_ABI)
+    }
+
+    fn with_c_abi(signature: &FnSig, is_extern: bool, c_abi: CAbi) -> Self {
         Self {
-            params: signature.inputs.iter().map(extension).collect(),
-            result: extension(&signature.output),
+            params: signature
+                .inputs
+                .iter()
+                .map(|ty| {
+                    if is_extern {
+                        c_abi.extension(ty)
+                    } else {
+                        int_extension(ty)
+                    }
+                })
+                .collect(),
+            result: if is_extern {
+                c_abi.extension(&signature.output)
+            } else {
+                int_extension(&signature.output)
+            },
+        }
+    }
+}
+
+impl CAbi {
+    fn extension(self, ty: &Type) -> Option<IntExtension> {
+        match self {
+            Self::NoNarrowExtensions => None,
+            Self::NarrowExtensions => int_extension(ty),
+            Self::RiscV64 if matches!(ty, Type::Int(32) | Type::UInt(32)) => {
+                Some(IntExtension::Sign)
+            }
+            Self::RiscV64 => int_extension(ty),
         }
     }
 }
@@ -1366,4 +1402,27 @@ fn unsupported(message: String) -> BackendError {
 
 fn llvm_error(operation: &'static str) -> impl FnOnce(BuilderError) -> BackendError {
     move |error| invalid_mir(format!("{operation}: {error:?}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CAbi, FunctionAbi, IntExtension};
+    use crate::middle::mir::FnSig;
+    use crate::types::Type;
+
+    #[test]
+    fn riscv64_sign_extends_i32_and_u32_extern_arguments_and_results() {
+        for ty in [Type::Int(32), Type::UInt(32)] {
+            let abi = FunctionAbi::with_c_abi(
+                &FnSig {
+                    inputs: vec![ty.clone()],
+                    output: ty,
+                },
+                true,
+                CAbi::RiscV64,
+            );
+            assert!(matches!(abi.params.as_slice(), [Some(IntExtension::Sign)]));
+            assert!(matches!(abi.result, Some(IntExtension::Sign)));
+        }
+    }
 }
