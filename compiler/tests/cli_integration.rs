@@ -15,6 +15,42 @@ fn check_succeeds_on_tests_main_xe() {
         .success();
 }
 
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn user_struct_write_does_not_shadow_private_prelude_write() {
+    let source = concat!(
+        "// stdout: 41\n",
+        "struct write {}\n",
+        "#[entry] fn main() { print(41); }\n",
+    );
+    for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
+        assert_eq!(compile_and_run_with(source, args), 0);
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn user_struct_print_shadows_prelude_print() {
+    let source = concat!(
+        "struct print { i32 value; }\n",
+        "#[entry] fn main() -> u8 {\n",
+        "    let print item = print(value = 7);\n",
+        "    return item.value as u8;\n",
+        "}\n",
+    );
+    for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
+        assert_eq!(compile_and_run_with(source, args), 7);
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn shadowed_prelude_print_does_not_reserve_its_write_symbol() {
+    let source = "fn print(i128 value) {}\nextern fn write(i32 fd);\n\
+                  #[entry] fn main() { print(1); }\n";
+    assert_eq!(compile_and_run_with(source, &[]), 0);
+}
+
 /// `-Z borrowck=whole` switches the borrow check back to whole-value
 /// loans: a program only per-field loans accept is rejected again.
 #[test]
@@ -515,7 +551,7 @@ fn expected_stdout(src: &str) -> Option<String> {
         .filter_map(|line| {
             line.trim_start()
                 .strip_prefix("// stdout:")
-                .map(str::trim_start)
+                .map(|line| line.strip_prefix(' ').unwrap_or(line))
         })
         .collect();
     (!lines.is_empty()).then(|| format!("{}\n", lines.join("\n")))
@@ -526,6 +562,24 @@ fn expected_stdout(src: &str) -> Option<String> {
 fn stdout_expectations_accept_windows_line_endings() {
     let expected = expected_stdout("// stdout: first\n// stdout: second\n").unwrap();
     assert_eq!(normalize_stdout("first\r\nsecond\r\n"), expected);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn stdout_expectations_preserve_leading_whitespace() {
+    assert_eq!(
+        expected_stdout("// stdout:  leading space\n// stdout:\ttab\n"),
+        Some(" leading space\n\ttab\n".to_owned())
+    );
+}
+
+#[cfg(feature = "llvm-backend")]
+fn prelude_write_declaration() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "extern fn write(i32 fd, *u8 buffer, u32 count) -> i32;\n"
+    } else {
+        "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;\n"
+    }
 }
 
 /// Compiles `src` and runs the resulting binary, returning how it ended.
@@ -650,13 +704,12 @@ fn nm_symbol_checks_accept_macos_leading_underscores() {
 #[cfg(feature = "llvm-backend")]
 #[test]
 fn matching_user_write_extern_is_shared_with_print() {
-    let source = concat!(
-        "// stdout: 31\n",
-        "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;\n",
-        "#[entry] fn main() { print(31); }\n",
+    let source = format!(
+        "// stdout: 31\n{}#[entry] fn main() {{ print(31); }}\n",
+        prelude_write_declaration()
     );
     for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
-        assert_eq!(compile_and_run_with(source, args), 0);
+        assert_eq!(compile_and_run_with(&source, args), 0);
     }
 }
 
@@ -669,13 +722,72 @@ fn conflicting_user_write_extern_reports_both_signatures() {
         "extern fn write(i64 fd, *u8 buffer, usize count) -> isize;\n#[entry] fn main() {}\n",
     )
     .expect("write source");
+    let prelude_signature = if cfg!(target_os = "windows") {
+        "fn(i32, *u8, u32) -> i32"
+    } else {
+        "fn(i32, *u8, usize) -> isize"
+    };
     Command::cargo_bin("xenonc")
         .expect("cargo_bin xenonc")
         .args(["check", source.to_str().expect("utf8 path")])
         .assert()
         .failure()
         .stderr(predicates::str::contains("fn(i64, *u8, usize) -> isize"))
-        .stderr(predicates::str::contains("fn(i32, *u8, usize) -> isize"));
+        .stderr(predicates::str::contains(prelude_signature))
+        .stderr(predicates::str::contains(format!(
+            "{}:1:8",
+            source.display()
+        )));
+}
+
+#[test]
+fn lexical_errors_in_later_files_use_their_own_source_location() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let first = dir.path().join("first.xe");
+    let second = dir.path().join("second.xe");
+    std::fs::write(&first, "#[entry] fn main() {}\n").expect("write first source");
+    std::fs::write(&second, "fn later() { $ }\n").expect("write second source");
+
+    Command::cargo_bin("xenonc")
+        .expect("cargo_bin xenonc")
+        .args([
+            "check",
+            first.to_str().expect("utf8 path"),
+            second.to_str().expect("utf8 path"),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("lexing error"))
+        .stderr(predicates::str::contains(
+            second.to_str().expect("utf8 path"),
+        ));
+}
+
+#[test]
+fn incomplete_user_functions_are_reported_at_user_eof() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let first = dir.path().join("first.xe");
+    let second = dir.path().join("incomplete.xe");
+    std::fs::write(&first, "#[entry] fn main() {}\n").expect("write first source");
+    std::fs::write(&second, "fn incomplete() {\n").expect("write incomplete source");
+
+    Command::cargo_bin("xenonc")
+        .expect("cargo_bin xenonc")
+        .args([
+            "check",
+            first.to_str().expect("utf8 path"),
+            second.to_str().expect("utf8 path"),
+        ])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("parse error"))
+        .stderr(predicates::str::contains(
+            second.to_str().expect("utf8 path"),
+        ))
+        .stderr(predicates::str::contains(format!(
+            "{}:1:",
+            second.display()
+        )));
 }
 
 #[test]

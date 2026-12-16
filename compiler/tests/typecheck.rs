@@ -208,7 +208,10 @@ fn extern_functions_accept_only_c_compatible_types() {
             "no C equivalent; use u16 and `as`",
         ),
         ("extern fn f(&i32 value);", "use `*T` and pass `@x`"),
-        ("extern fn f([2]u8 value);", "pass `.pointer` and `.length`"),
+        (
+            "extern fn f([2]u8 value);",
+            "pass a raw pointer and an explicit count",
+        ),
     ] {
         let err = error(source);
         assert!(
@@ -219,6 +222,15 @@ fn extern_functions_accept_only_c_compatible_types() {
 }
 
 #[test]
+fn windows_prelude_write_adapter_type_checks() {
+    let source = concat!(
+        include_str!("../src/prelude_io_windows.xe"),
+        include_str!("../src/prelude.xe")
+    );
+    check(source).expect("Windows prelude declarations should type-check");
+}
+
+#[test]
 fn identical_extern_declarations_share_a_function() {
     let program = check(
         "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;
@@ -226,6 +238,17 @@ fn identical_extern_declarations_share_a_function() {
     )
     .expect("identical extern declarations should share one function");
     assert_eq!(program.functions.len(), 1);
+}
+
+#[test]
+fn omitted_and_explicit_unit_extern_results_are_equivalent() {
+    for source in [
+        "extern fn f(); extern fn f() -> ();",
+        "extern fn f() -> (); extern fn f();",
+    ] {
+        let program = check(source).expect("unit extern declarations should share one function");
+        assert_eq!(program.functions.len(), 1);
+    }
 }
 
 #[test]
@@ -240,6 +263,15 @@ fn conflicting_extern_declarations_name_both_signatures() {
                 ..
             } if first_signature == "fn(i32) -> ()" && signature == "fn(i64) -> ()"
         ),
+        "unexpected error: {err}"
+    );
+}
+
+#[test]
+fn extern_main_cannot_claim_the_generated_entry_symbol() {
+    let err = error("extern fn main(); #[entry] fn start() {}");
+    assert!(
+        matches!(err, SemanticError::ExternEntrySymbolConflict { .. }),
         "unexpected error: {err}"
     );
 }
