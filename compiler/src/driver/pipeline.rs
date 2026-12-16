@@ -1,10 +1,12 @@
+use std::ops::Range;
 use std::path::PathBuf;
 
 use crate::backend::contract::{self, ArtifactKind, OutputRequest};
 use crate::backend::link::link_executable;
 use crate::driver::config::{CheckEmitKind, CompileEmitKind, OptLevel, RelocationModel, StopAfter};
 use crate::driver::diagnostics::Emitter;
-use crate::driver::session::Session;
+use crate::driver::session::{Session, SourceFile};
+use crate::error::{LexError, ParseError};
 use crate::frontend::ast::Program;
 use crate::frontend::lexer::lex;
 use crate::frontend::parser::Parser;
@@ -17,8 +19,13 @@ use crate::middle::mir::build::build_mir;
 use crate::middle::mir::pretty::mir_program_to_string;
 use crate::middle::target::TargetSpec;
 use crate::middle::typecheck::{check_program, validate_entry_point};
+use crate::source::Span;
 
 const PRELUDE: &str = include_str!("../prelude.xe");
+#[cfg(target_os = "windows")]
+const PRELUDE_IO: &str = include_str!("../prelude_io_windows.xe");
+#[cfg(not(target_os = "windows"))]
+const PRELUDE_IO: &str = include_str!("../prelude_io_posix.xe");
 
 /// Why a command failed.
 enum Failure {
@@ -216,34 +223,115 @@ struct ParsedSource {
     first_path: String,
 }
 
+fn input_location<'a>(
+    session: &'a Session,
+    ranges: &[Range<usize>],
+    span: Span,
+) -> Option<(&'a SourceFile, Span)> {
+    let (index, range) = ranges
+        .iter()
+        .enumerate()
+        .find(|(_, range)| range.start <= span.start && span.start <= range.end)
+        .or_else(|| {
+            ranges
+                .iter()
+                .enumerate()
+                .find(|(_, range)| range.start >= span.start)
+        })?;
+    let source = session.source.get(index)?;
+    let start = span
+        .start
+        .saturating_sub(range.start)
+        .min(source.content.len());
+    let end = span
+        .end
+        .saturating_sub(range.start)
+        .min(source.content.len())
+        .max(start);
+    Some((source, Span::new(start, end)))
+}
+
+fn emit_input_lex_error(session: &Session, ranges: &[Range<usize>], error: &LexError) {
+    if let Some((source, span)) = input_location(session, ranges, error.span) {
+        let filename = source.path.display().to_string();
+        Emitter::new(session, &filename, &source.content).lex_error(&LexError { span });
+    } else {
+        Emitter::new(session, "<unknown>", "").lex_error(error);
+    }
+}
+
+fn emit_input_parse_error(session: &Session, ranges: &[Range<usize>], error: &ParseError) {
+    if let Some((source, span)) = input_location(session, ranges, error.span) {
+        let filename = source.path.display().to_string();
+        Emitter::new(session, &filename, &source.content).parse_error(&ParseError {
+            message: error.message.clone(),
+            span,
+        });
+    } else {
+        Emitter::new(session, "<unknown>", "").parse_error(error);
+    }
+}
+
 /// Lexes and parses every source file.
 fn parse_source(session: &Session) -> Result<ParsedSource, Failure> {
-    let mut combined_source = String::new();
-    for source in &session.source {
+    let mut user_source = String::new();
+    let mut source_ranges = Vec::with_capacity(session.source.len());
+    for (index, source) in session.source.iter().enumerate() {
         if session.verbose {
             println!("Compiling source file: {:?}", source.path);
         }
-        if !combined_source.is_empty() {
-            combined_source.push('\n');
+        if index > 0 {
+            user_source.push('\n');
         }
-        combined_source.push_str(&source.content);
+        let start = user_source.len();
+        user_source.push_str(&source.content);
+        source_ranges.push(start..user_source.len());
     }
-    let prelude_start = combined_source.len() + 1;
+    let prelude_source = format!("{PRELUDE_IO}\n{PRELUDE}");
+    let prelude_start = user_source.len() + 1;
+    let mut combined_source = user_source.clone();
     combined_source.push('\n');
-    combined_source.push_str(PRELUDE);
+    combined_source.push_str(&prelude_source);
     let first_path = session
         .source
         .first()
         .map_or_else(|| "<unknown>".into(), |s| s.path.display().to_string());
 
-    let emitter = Emitter::new(session, &first_path, &combined_source);
-    let tokens = lex(&combined_source).map_err(|error| {
-        emitter.lex_error(&error);
+    let user_tokens = lex(&user_source).map_err(|error| {
+        emit_input_lex_error(session, &source_ranges, &error);
         Failure::Reported
     })?;
-    let program = Parser::new(&tokens).parse_program().map_err(|error| {
-        emitter.parse_error(&error);
+    Parser::new(&user_tokens).parse_program().map_err(|error| {
+        emit_input_parse_error(session, &source_ranges, &error);
         Failure::Reported
+    })?;
+
+    let prelude_tokens = lex(&prelude_source).map_err(|error| {
+        internal(
+            "prelude-lex",
+            format!("embedded prelude failed to lex: {error}"),
+        )
+    })?;
+    Parser::new(&prelude_tokens)
+        .parse_program()
+        .map_err(|error| {
+            internal(
+                "prelude-parse",
+                format!("embedded prelude failed to parse: {error}"),
+            )
+        })?;
+
+    let tokens = lex(&combined_source).map_err(|error| {
+        internal(
+            "source-lex",
+            format!("combined source failed to lex after input validation: {error}"),
+        )
+    })?;
+    let program = Parser::new(&tokens).parse_program().map_err(|error| {
+        internal(
+            "source-parse",
+            format!("combined source failed to parse after input validation: {error}"),
+        )
     })?;
     let mut program = program;
     for function in &mut program.functions {

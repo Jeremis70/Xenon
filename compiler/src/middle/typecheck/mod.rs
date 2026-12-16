@@ -106,7 +106,11 @@ fn validate_extern_type(ty: &Type, is_result: bool, span: Span) -> SemanticResul
         Type::Int(width) => format!("no C equivalent; use i{} and `as`", c_integer_width(*width)),
         Type::UInt(width) => format!("no C equivalent; use u{} and `as`", c_integer_width(*width)),
         Type::Reference(..) => "use `*T` and pass `@x`".to_owned(),
-        Type::Array(..) | Type::Tuple(_) => "pass `.pointer` and `.length`".to_owned(),
+        Type::Array(..) => "pass a raw pointer and an explicit count".to_owned(),
+        Type::Tuple(_) if is_result => {
+            "use a C-compatible result type or an out-pointer".to_owned()
+        }
+        Type::Tuple(_) => "pass each value as a separate C-compatible argument".to_owned(),
         _ => "use a C-compatible integer, bool, or pointer".to_owned(),
     };
     Err(SemanticError::InvalidExternType {
@@ -198,7 +202,7 @@ impl<'a> GlobalCtxt<'a> {
             if function.owner.is_some() {
                 continue;
             }
-            if function.is_prelude && function.is_extern {
+            if function.is_prelude && function.name != "print" {
                 private_by_name.insert(function.name, def_id);
                 continue;
             }
@@ -245,6 +249,15 @@ impl<'a> GlobalCtxt<'a> {
                 }
                 entry = Some(def_id);
             }
+        }
+        if entry.is_some()
+            && let Some(function) = items
+                .iter()
+                .find(|function| function.is_extern && function.link_name == "main")
+        {
+            return Err(SemanticError::ExternEntrySymbolConflict {
+                span: function.span,
+            });
         }
         Ok(Self {
             target,

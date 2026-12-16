@@ -1,0 +1,5 @@
+extern fn write(i32 fd, *u8 buffer, usize count) -> isize;
+
+fn write_buffer(i32 fd, *u8 buffer, usize count) -> i32 {
+    return write(fd, buffer, count) as i32;
+}

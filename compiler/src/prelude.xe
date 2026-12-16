@@ -1,5 +1,3 @@
-extern fn write(i32 fd, *u8 buffer, usize count) -> isize;
-
 fn print(i128 value) {
     var [41]u8 buffer = [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
@@ -29,7 +27,7 @@ fn print(i128 value) {
     var usize offset = start;
     var usize count = 41 - start;
     while count > 0 {
-        let isize written = write(1, @buffer[offset], count);
+        let i32 written = write_buffer(1, @buffer[offset], count);
         if written <= 0 { return; }
         offset += written as usize;
         count -= written as usize;

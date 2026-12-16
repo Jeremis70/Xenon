@@ -191,6 +191,13 @@ enum IntExtension {
     Zero,
 }
 
+const C_ABI_HAS_NARROW_INT_EXTENSIONS: bool = cfg!(any(
+    all(target_arch = "x86_64", not(target_os = "windows")),
+    all(target_arch = "aarch64", target_vendor = "apple"),
+    all(target_arch = "riscv32", not(target_os = "windows")),
+    all(target_arch = "riscv64", not(target_os = "windows")),
+));
+
 impl IntExtension {
     fn attribute(self) -> u32 {
         Attribute::get_named_enum_kind_id(match self {
@@ -207,10 +214,17 @@ struct FunctionAbi {
 }
 
 impl FunctionAbi {
-    fn from_signature(signature: &FnSig) -> Self {
+    fn from_signature(signature: &FnSig, is_extern: bool) -> Self {
+        let extension = |ty: &Type| {
+            if !is_extern || C_ABI_HAS_NARROW_INT_EXTENSIONS {
+                int_extension(ty)
+            } else {
+                None
+            }
+        };
         Self {
-            params: signature.inputs.iter().map(int_extension).collect(),
-            result: int_extension(&signature.output),
+            params: signature.inputs.iter().map(extension).collect(),
+            result: extension(&signature.output),
         }
     }
 }
@@ -281,15 +295,21 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
     fn declare_functions(&mut self, program: &MirProgram) -> Result<(), BackendError> {
         let symbols = Symbols::for_program(program);
         for (id, declaration) in program.decls().iter_enumerated() {
+            let is_extern = program
+                .metadata(id)
+                .is_some_and(|metadata| metadata.is_extern);
             let params = declaration
                 .sig
                 .inputs
                 .iter()
                 .map(|ty| self.llvm_type(ty).map(BasicMetadataTypeEnum::from))
                 .collect::<Result<Vec<_>, _>>()?;
-            let function_type = self
-                .llvm_type(&declaration.sig.output)?
-                .fn_type(&params, false);
+            let function_type = if is_extern && declaration.sig.output.is_unit() {
+                self.context.void_type().fn_type(&params, false)
+            } else {
+                self.llvm_type(&declaration.sig.output)?
+                    .fn_type(&params, false)
+            };
             let name = symbols
                 .name(id)
                 .ok_or_else(|| invalid_mir(format!("missing symbol for function {id}")))?;
@@ -301,7 +321,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             // behavior" is adopted together with `unsafe`, and the borrow
             // check rules out aliasing `&mut T`.
             let function = self.module.add_function(name, function_type, None);
-            let abi = FunctionAbi::from_signature(&declaration.sig);
+            let abi = FunctionAbi::from_signature(&declaration.sig, is_extern);
             for (index, extension) in abi.params.iter().enumerate() {
                 if let Some(extension) = extension {
                     function.add_attribute(
