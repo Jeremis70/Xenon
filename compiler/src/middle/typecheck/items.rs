@@ -111,18 +111,28 @@ pub(super) struct StructItems<'a> {
 }
 
 fn same_extern_signature(first: &ast::Function, second: &ast::Function) -> bool {
+    let same_returns = if extern_returns_unit(first) && extern_returns_unit(second) {
+        true
+    } else {
+        first.returns.len() == second.returns.len()
+            && first
+                .returns
+                .iter()
+                .zip(&second.returns)
+                .all(|(first, second)| first.ty == second.ty)
+    };
     first.params.len() == second.params.len()
         && first
             .params
             .iter()
             .zip(&second.params)
             .all(|(first, second)| first.ty == second.ty)
-        && first.returns.len() == second.returns.len()
-        && first
-            .returns
-            .iter()
-            .zip(&second.returns)
-            .all(|(first, second)| first.ty == second.ty)
+        && same_returns
+}
+
+fn extern_returns_unit(function: &ast::Function) -> bool {
+    function.returns.is_empty()
+        || matches!(function.returns.as_slice(), [result] if result.ty == Type::unit())
 }
 
 fn extern_signature(function: &ast::Function) -> String {
@@ -252,21 +262,28 @@ impl<'a> StructItems<'a> {
         let has_user_print = program
             .functions
             .iter()
-            .any(|function| !function.is_prelude && function.name == "print");
+            .any(|function| !function.is_prelude && function.name == "print")
+            || program.structs.iter().any(|decl| decl.name == "print");
         for function in &program.functions {
-            if function.is_prelude && function.name == "print" && has_user_print {
+            if function.is_prelude && has_user_print {
                 continue;
             }
             if function.is_extern
                 && let Some(first) = externs.get(function.name.as_str())
             {
                 if !same_extern_signature(first, function) {
+                    let (first_declaration, conflicting_declaration) =
+                        if function.is_prelude && !first.is_prelude {
+                            (function, *first)
+                        } else {
+                            (*first, function)
+                        };
                     return Err(SemanticError::ConflictingExtern {
                         name: function.name.clone(),
-                        first_signature: extern_signature(first),
-                        signature: extern_signature(function),
-                        first_span: first.span,
-                        span: function.span,
+                        first_signature: extern_signature(first_declaration),
+                        signature: extern_signature(conflicting_declaration),
+                        first_span: first_declaration.span,
+                        span: conflicting_declaration.span,
                     });
                 }
                 continue;

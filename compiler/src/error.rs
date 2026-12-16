@@ -286,6 +286,8 @@ pub enum SemanticError {
         first_span: Span,
         span: Span,
     },
+    #[error("extern symbol `main` conflicts with the generated entry point")]
+    ExternEntrySymbolConflict { span: Span },
     #[error("type `{ty}` is not supported in an extern function: {hint}")]
     InvalidExternType { ty: Type, hint: String, span: Span },
     #[error("expected {expected} value(s), found {found}")]
@@ -494,6 +496,7 @@ impl SemanticError {
             | SemanticError::PropertyCalled { span, .. }
             | SemanticError::DuplicateFunction { span, .. }
             | SemanticError::ConflictingExtern { span, .. }
+            | SemanticError::ExternEntrySymbolConflict { span }
             | SemanticError::InvalidExternType { span, .. } => Some(*span),
             SemanticError::NoEntryPoint => None,
         }

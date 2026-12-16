@@ -411,6 +411,10 @@ impl FnCtxt<'_, '_> {
 
     fn check_call(&mut self, name: &str, args: &[ast::Expr], span: Span) -> SemanticResult<Expr> {
         let globals = self.globals;
+        let from_prelude = globals.items[self.def_id].is_prelude;
+        if from_prelude && let Some(&callee) = globals.private_by_name.get(name) {
+            return self.call(callee, name, None, args, span);
+        }
         // A struct is built from named fields; without arguments there is
         // nothing to name, so `Empty()` builds a struct without fields.
         if let Some(ty) = globals.struct_named(name) {
@@ -422,7 +426,6 @@ impl FnCtxt<'_, '_> {
                 span,
             });
         }
-        let from_prelude = globals.items[self.def_id].is_prelude;
         let callee = globals.function_named(name, from_prelude).ok_or_else(|| {
             SemanticError::UndefinedFunction {
                 name: name.to_owned(),
