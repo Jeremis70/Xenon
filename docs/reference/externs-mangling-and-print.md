@@ -19,8 +19,9 @@ result (the unit type `()`). Unsupported types are compile errors:
   width such as `i16` and cast with `as`.
 - References such as `&T` and `&mut T` are not part of the C interface; use
   `*T` and pass `@x`.
-- Arrays and tuples cannot be passed by value; pass a pointer and length
-  instead. This is also the guidance for slices when they are added.
+- Arrays cannot be passed by value; pass a raw pointer and an explicit count.
+  Tuples must be split into separate C-compatible arguments or represented by
+  an explicit pointer.
 - C variadic declarations using `...` are not supported yet.
 
 Repeated `extern fn` declarations with the same name and signature refer to
@@ -29,9 +30,13 @@ identify both signatures. Raw-pointer arguments do not create borrow-check
 loans. Extern calls are internally marked unchecked and have unknown effects;
 those effect annotations are reserved for later safety checking.
 
-Narrow integer parameters and results, and `bool`, use the C ABI's
-`signext` or `zeroext` attributes on declarations and calls. This preserves
-the value in the argument/result registers for C callers and callees.
+Narrow integer parameters and results, and `bool`, use `signext` or `zeroext`
+on declarations and calls when required by the host C ABI. For example, the
+attributes are used on x86-64 SysV, Apple AArch64, and RISC-V, but not Linux
+AArch64 or Windows x64.
+
+An extern symbol named `main` is rejected when the program has an entry point,
+because the generated C wrapper owns that linker symbol.
 
 ## Internal symbols
 
@@ -71,13 +76,18 @@ Convert values of other integer types explicitly, for example:
 
 The prelude retries partial writes and currently ignores write errors. It
 uses a stack buffer and handles the minimum `i128` value without negating it.
+Its private output binding uses the host C library's signature: POSIX
+`write` uses `usize`/`isize`, while Windows uses a 32-bit count and result.
 
 ## Expected stdout in integration tests
 
 Compiler integration-test source can declare expected output with comment
 lines of the form `// stdout: text`. Each directive declares one output line;
-multiple directives are compared in order. The runner compares exact stdout,
-including the final newline, as well as the process exit code. For example:
+multiple directives are compared in order. The runner normalizes CRLF to LF,
+then compares all remaining stdout exactly, including the final newline. One
+optional space after the colon is a separator; any following spaces or tabs
+are expected output. Tests must also assert the exit code returned by their
+run helper.
 
 ```xe
 // stdout: 0
