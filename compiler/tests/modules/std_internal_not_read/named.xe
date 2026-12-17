@@ -1,0 +1,8 @@
+// expect: error
+// args: --std-dir fake_std
+// error: `std` exports no `secret` @ named.xe:5
+// A name imported from std is a name of its API, never an internal file.
+from std import secret;
+
+#[entry]
+fn main() {}

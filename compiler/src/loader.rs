@@ -618,6 +618,11 @@ impl Loader<'_> {
                     self.require(&path, import.path.span)?;
                     for name in names {
                         let child = path.child(&name.name.name);
+                        // `from std import secret;` names std's API, never
+                        // its internal file.
+                        if hidden(&child) {
+                            continue;
+                        }
                         if self.try_require(&child)? {
                             bind(name.local().name.clone(), child, Reach::All);
                         }
