@@ -423,6 +423,12 @@ impl<'a> StructItems<'a> {
                     .map(|elem| self.resolve(elem))
                     .collect::<Result<_, _>>()?,
             ),
+            Kind::Path(segments) => {
+                return Err(SemanticError::UnknownType {
+                    name: segments.join("."),
+                    span: ty.span,
+                });
+            }
             Kind::Named(name) => match self.ids.get(name.as_str()) {
                 Some(id) => self.table.ty(*id),
                 None => {

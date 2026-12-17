@@ -40,6 +40,9 @@ pub enum TokenKind {
     // Keywords
     Fn,
     Extern,
+    Import,
+    Export,
+    Pub,
     Return,
     If,
     Unless,
@@ -201,6 +204,12 @@ enum RawKind {
     Fn,
     #[token("extern")]
     Extern,
+    #[token("import")]
+    Import,
+    #[token("export")]
+    Export,
+    #[token("pub")]
+    Pub,
     #[token("return")]
     Return,
     #[token("true")]
@@ -427,6 +436,9 @@ fn parse_string(lex: &mut logos::Lexer<RawKind>) -> Option<String> {
 fn into_token_parts(raw: RawKind) -> (TokenKind, Option<TokenValue>) {
     match raw {
         RawKind::Fn => (TokenKind::Fn, None),
+        RawKind::Import => (TokenKind::Import, None),
+        RawKind::Export => (TokenKind::Export, None),
+        RawKind::Pub => (TokenKind::Pub, None),
         RawKind::Extern => (TokenKind::Extern, None),
         RawKind::Return => (TokenKind::Return, None),
         RawKind::If => (TokenKind::If, None),

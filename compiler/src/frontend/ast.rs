@@ -29,6 +29,8 @@ pub enum TypeExprKind {
     Array(Box<TypeExpr>, u32),
     /// A user-defined type, by name.
     Named(String),
+    /// A type named through modules, `geo.Rect`: at least two segments.
+    Path(Vec<String>),
 }
 
 impl PartialEq for TypeExpr {
@@ -85,6 +87,7 @@ impl std::fmt::Display for TypeExpr {
                 f.write_str(")")
             }
             TypeExprKind::Named(name) => f.write_str(name),
+            TypeExprKind::Path(segments) => f.write_str(&segments.join(".")),
         }
     }
 }
@@ -617,6 +620,8 @@ pub struct Function {
     pub is_extern: bool,
     /// An item from the embedded standard-library prelude.
     pub is_prelude: bool,
+    /// Declared `pub`: usable from the other files of the package.
+    pub is_pub: bool,
     pub attributes: Vec<Attribute>,
     /// How a method takes the value it is called on; `None` for a function
     /// that is not a method. Not one of `params`.
@@ -652,6 +657,7 @@ impl PartialEq for Function {
             && self.body == other.body
             && self.is_extern == other.is_extern
             && self.is_prelude == other.is_prelude
+            && self.is_pub == other.is_pub
             && self.attributes == other.attributes
             && self.receiver == other.receiver
     }
@@ -669,12 +675,14 @@ impl Function {
 pub struct FieldDecl {
     pub ty: TypeExpr,
     pub name: String,
+    /// Declared `pub`: usable outside the struct's file.
+    pub is_pub: bool,
     pub span: Span,
 }
 
 impl PartialEq for FieldDecl {
     fn eq(&self, other: &Self) -> bool {
-        self.ty == other.ty && self.name == other.name
+        self.ty == other.ty && self.name == other.name && self.is_pub == other.is_pub
     }
 }
 
@@ -684,12 +692,14 @@ pub struct StructDecl {
     pub name: String,
     pub name_span: Span,
     pub fields: Vec<FieldDecl>,
+    /// Declared `pub`: usable from the other files of the package.
+    pub is_pub: bool,
     pub span: Span,
 }
 
 impl PartialEq for StructDecl {
     fn eq(&self, other: &Self) -> bool {
-        self.name == other.name && self.fields == other.fields
+        self.name == other.name && self.fields == other.fields && self.is_pub == other.is_pub
     }
 }
 
@@ -728,19 +738,103 @@ pub struct PropertyDecl {
     pub name: String,
     pub name_span: Span,
     pub body: Vec<Stmt>,
+    /// Declared `pub`: usable outside the struct's file.
+    pub is_pub: bool,
     pub span: Span,
 }
 
 impl PartialEq for PropertyDecl {
     fn eq(&self, other: &Self) -> bool {
-        self.ty == other.ty && self.name == other.name && self.body == other.body
+        self.ty == other.ty
+            && self.name == other.name
+            && self.body == other.body
+            && self.is_pub == other.is_pub
     }
 }
 
-/// Every item of a program, each kind in source order.
-#[derive(Debug, Clone, PartialEq)]
+/// Every item of a file, each kind in source order.
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Program {
+    /// The imports, which come before every other declaration.
+    pub imports: Vec<Import>,
+    /// The `export` lines of an API file.
+    pub exports: Vec<Export>,
     pub functions: Vec<Function>,
     pub structs: Vec<StructDecl>,
     pub impls: Vec<ImplBlock>,
+}
+
+/// A name as written, with where it is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ident {
+    pub name: String,
+    pub span: Span,
+}
+
+/// A module's path from its root, `net.http`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModulePath {
+    /// At least one.
+    pub segments: Vec<Ident>,
+    pub span: Span,
+}
+
+impl ModulePath {
+    /// The path as written, `net.http`.
+    pub fn dotted(&self) -> String {
+        self.segments
+            .iter()
+            .map(|segment| segment.name.as_str())
+            .collect::<Vec<_>>()
+            .join(".")
+    }
+}
+
+/// `import <path> [as <alias>];` or `from <path> import ..;`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Import {
+    pub path: ModulePath,
+    pub kind: ImportKind,
+    pub span: Span,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum ImportKind {
+    /// `import net.tcp;` binds `net`; `import net.tcp as tcp;` binds `tcp`
+    /// to the module itself.
+    Module { alias: Option<Ident> },
+    /// `from net.tcp import Socket, Listener as L;`
+    Names(Vec<ImportedName>),
+    /// `from geometry import *;`, with the span of the `*`.
+    Glob(Span),
+}
+
+/// One name of a `from .. import` list.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedName {
+    pub name: Ident,
+    pub alias: Option<Ident>,
+}
+
+impl ImportedName {
+    /// The name the import binds in its file.
+    pub fn local(&self) -> &Ident {
+        self.alias.as_ref().unwrap_or(&self.name)
+    }
+}
+
+/// `export <name> [as <alias>] from <path>;`, a line of an API file.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Export {
+    pub name: Ident,
+    pub alias: Option<Ident>,
+    pub from: ModulePath,
+    pub span: Span,
+}
+
+impl Export {
+    /// The name other packages import.
+    pub fn public(&self) -> &Ident {
+        self.alias.as_ref().unwrap_or(&self.name)
+    }
 }
