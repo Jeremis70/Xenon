@@ -1,8 +1,9 @@
 use crate::error::{ParseError, ParseResult, TypeError};
 use crate::frontend::ast::{
-    Attribute, BinOp, Binding, Expr, ExprKind, FieldDecl, ForClause, ForHeader, ForIterable,
-    Function, ImplBlock, ImplMember, IncDecOp, Label, LoopCondition, MethodCall, NamedArg, Pattern,
-    Program, PropertyDecl, RangeExpr, RangeStep, Receiver, Stmt, StmtKind, StructDecl, TypeExpr,
+    Attribute, BinOp, Binding, Export, Expr, ExprKind, FieldDecl, ForClause, ForHeader,
+    ForIterable, Function, Ident, ImplBlock, ImplMember, Import, ImportKind, ImportedName,
+    IncDecOp, Label, LoopCondition, MethodCall, ModulePath, NamedArg, Pattern, Program,
+    PropertyDecl, RangeExpr, RangeStep, Receiver, Stmt, StmtKind, StructDecl, TypeExpr,
     TypeExprKind, UnaryOp,
 };
 use crate::frontend::precedence::{AS_BP, OpInfo, PLACE_PREFIX_BP, infix_info};
@@ -166,11 +167,35 @@ impl<'a> Parser<'a> {
     }
 
     pub fn parse_program(&mut self) -> ParseResult<Program> {
-        let mut functions = Vec::new();
-        let mut structs = Vec::new();
-        let mut impls = Vec::new();
-        while self.peek().is_some() {
+        let mut program = Program::default();
+        // Where the first declaration other than an import starts.
+        let mut first_declaration: Option<Span> = None;
+        while let Some(token) = self.peek() {
+            if self.at(TokenKind::Import) || self.at_from() {
+                let import = self.parse_import()?;
+                if first_declaration.is_some() {
+                    return Err(ParseError::new(
+                        "imports must come before every other declaration of the file",
+                        import.span,
+                    ));
+                }
+                program.imports.push(import);
+                continue;
+            }
+            first_declaration.get_or_insert(token.span);
+            if self.at(TokenKind::Export) {
+                program.exports.push(self.parse_export()?);
+                continue;
+            }
+            if self.at(TokenKind::Let) || self.at(TokenKind::Var) {
+                return Err(self.error(
+                    "module-level `let` and `var` (globals) are not supported yet; \
+                     declare the variable inside a function",
+                ));
+            }
             let attributes = self.parse_attributes()?;
+            let pub_span = self.at(TokenKind::Pub).then(|| self.peek_span());
+            let is_pub = self.eat(TokenKind::Pub);
             if !attributes.is_empty() && !self.at(TokenKind::Fn) {
                 let span = attributes.last().unwrap().span;
                 return Err(ParseError::new(
@@ -178,10 +203,26 @@ impl<'a> Parser<'a> {
                     span,
                 ));
             }
+            if let Some(pub_span) = pub_span {
+                let misplaced = if self.at(TokenKind::Impl) {
+                    Some("`pub` goes on the members of an `impl`, not on the `impl` itself")
+                } else if self.at(TokenKind::Import) || self.at_from() {
+                    Some("an import cannot be `pub`: it only names something in its own file")
+                } else if self.at(TokenKind::Export) {
+                    Some("an `export` line is already public: remove the `pub`")
+                } else {
+                    None
+                };
+                if let Some(message) = misplaced {
+                    return Err(ParseError::new(message, pub_span));
+                }
+            }
             if self.at(TokenKind::Struct) {
-                structs.push(self.parse_struct()?);
+                let mut decl = self.parse_struct()?;
+                decl.is_pub = is_pub;
+                program.structs.push(decl);
             } else if self.at(TokenKind::Impl) {
-                impls.push(self.parse_impl()?);
+                program.impls.push(self.parse_impl()?);
             } else if self.eat(TokenKind::Extern) {
                 if !attributes.is_empty() {
                     return Err(ParseError::new(
@@ -189,15 +230,176 @@ impl<'a> Parser<'a> {
                         attributes[0].span,
                     ));
                 }
-                functions.push(self.parse_function(Vec::new(), false, true)?);
+                let mut function = self.parse_function(Vec::new(), false, true)?;
+                function.is_pub = is_pub;
+                program.functions.push(function);
             } else {
-                functions.push(self.parse_function(attributes, false, false)?);
+                let mut function = self.parse_function(attributes, false, false)?;
+                function.is_pub = is_pub;
+                program.functions.push(function);
             }
         }
-        Ok(Program {
-            functions,
-            structs,
-            impls,
+        Ok(program)
+    }
+
+    /// The span of the next token, or of the end of input.
+    fn peek_span(&self) -> Span {
+        self.peek()
+            .map_or_else(|| self.eof_span(), |token| token.span)
+    }
+
+    /// Whether the next token is the `from` that starts an import. `from`
+    /// is a keyword only there, so it can still name a field or variable:
+    /// no declaration starts with a name.
+    fn at_from(&self) -> bool {
+        self.peek()
+            .is_some_and(|t| t.kind == TokenKind::Ident && t.ident_value().ok() == Some("from"))
+    }
+
+    /// Parses a name, for `what` in the error if there is none.
+    fn parse_ident(&mut self, what: &str) -> ParseResult<Ident> {
+        match self.peek() {
+            Some(token) if token.kind == TokenKind::Ident => {
+                self.advance();
+                Ok(Ident {
+                    name: token.ident_value()?.to_owned(),
+                    span: token.span,
+                })
+            }
+            Some(token) => Err(ParseError::new(
+                format!("expected {what}, found {:?}", token.kind),
+                token.span,
+            )),
+            None => Err(self.error(format!("expected {what}, found end of input"))),
+        }
+    }
+
+    /// Parses a module path, `net.http`.
+    fn parse_module_path(&mut self) -> ParseResult<ModulePath> {
+        let mut segments = vec![self.parse_ident("a module name")?];
+        while self.eat(TokenKind::Period) {
+            segments.push(self.parse_ident("a module name after `.`")?);
+        }
+        let span = segments[0]
+            .span
+            .to(segments.last().expect("one segment").span);
+        Ok(ModulePath { segments, span })
+    }
+
+    /// Parses `as <name>` if it comes next.
+    fn parse_alias(&mut self) -> ParseResult<Option<Ident>> {
+        if self.eat(TokenKind::As) {
+            return self.parse_ident("a name after `as`").map(Some);
+        }
+        Ok(None)
+    }
+
+    /// Parses `import <path> [as <name>];` or
+    /// `from <path> import <name> [as <name>], ..;` or `from <path> import *;`.
+    ///
+    /// An import ends at its `;`, so a list may span lines, and may end
+    /// with a comma.
+    fn parse_import(&mut self) -> ParseResult<Import> {
+        let start = self.peek().expect("an import starts here").span.start;
+        if self.eat(TokenKind::Import) {
+            let path = self.parse_module_path()?;
+            let alias = self.parse_alias()?;
+            self.expect_semicolon_after(alias.as_ref().unwrap_or(path.segments.last().unwrap()))?;
+            return Ok(Import {
+                path,
+                kind: ImportKind::Module { alias },
+                span: self.span_since(start),
+            });
+        }
+        self.advance(); // `from`
+        let path = self.parse_module_path()?;
+        self.expect(TokenKind::Import)?;
+        if let Some(star) = self.peek().filter(|t| t.kind == TokenKind::Star) {
+            self.advance();
+            if self.at(TokenKind::Comma) {
+                return Err(self.error(
+                    "`*` imports every name already: it cannot be listed with other names",
+                ));
+            }
+            self.expect(TokenKind::Semicolon)?;
+            return Ok(Import {
+                path,
+                kind: ImportKind::Glob(star.span),
+                span: self.span_since(start),
+            });
+        }
+        let mut names = Vec::new();
+        loop {
+            if self.at(TokenKind::Star) {
+                return Err(self.error(
+                    "`*` imports every name already: it cannot be listed with other names",
+                ));
+            }
+            let name = self.parse_ident("a name to import")?;
+            let alias = self.parse_alias()?;
+            let last = alias.clone().unwrap_or_else(|| name.clone());
+            names.push(ImportedName { name, alias });
+            if self.eat(TokenKind::Semicolon) {
+                break;
+            }
+            if !self.eat(TokenKind::Comma) {
+                return Err(self.after_error(&last));
+            }
+            // A trailing comma before the `;`.
+            if self.eat(TokenKind::Semicolon) {
+                break;
+            }
+        }
+        Ok(Import {
+            path,
+            kind: ImportKind::Names(names),
+            span: self.span_since(start),
+        })
+    }
+
+    /// The error for a list item not followed by `,` or `;`. It points
+    /// just after the item, where the separator is missing, rather than at
+    /// whatever the next line starts with.
+    fn after_error(&self, last: &Ident) -> ParseError {
+        ParseError::new(
+            format!("expected `,` or `;` after `{}`", last.name),
+            Span::new(last.span.end, last.span.end),
+        )
+    }
+
+    /// Expects the `;` that ends a declaration after `last`.
+    fn expect_semicolon_after(&mut self, last: &Ident) -> ParseResult<()> {
+        if self.eat(TokenKind::Semicolon) {
+            return Ok(());
+        }
+        Err(ParseError::new(
+            format!("expected `;` after `{}`", last.name),
+            Span::new(last.span.end, last.span.end),
+        ))
+    }
+
+    /// Parses `export <name> [as <name>] from <path>;`.
+    fn parse_export(&mut self) -> ParseResult<Export> {
+        let start = self.expect(TokenKind::Export)?.span.start;
+        if self.at(TokenKind::Star) {
+            return Err(self.error("there is no `export *`: export each name"));
+        }
+        let name = self.parse_ident("a name to export")?;
+        let alias = self.parse_alias()?;
+        if !self.at_from() {
+            return Err(self.error(format!(
+                "expected `from` after `export {}`",
+                alias.as_ref().unwrap_or(&name).name
+            )));
+        }
+        self.advance();
+        let from = self.parse_module_path()?;
+        self.expect_semicolon_after(from.segments.last().expect("one segment"))?;
+        Ok(Export {
+            name,
+            alias,
+            from,
+            span: self.span_since(start),
         })
     }
 
@@ -205,13 +407,24 @@ impl<'a> Parser<'a> {
     fn parse_impl(&mut self) -> ParseResult<ImplBlock> {
         let start = self.expect(TokenKind::Impl)?.span.start;
         let target_token = self.expect(TokenKind::Ident)?;
+        if self.at(TokenKind::Period) {
+            return Err(ParseError::new(
+                "an `impl` must be in the module of its type: name the type without a path",
+                target_token.span,
+            ));
+        }
         self.expect(TokenKind::LBrace)?;
         let mut members = Vec::new();
         while !self.at(TokenKind::RBrace) {
+            let is_pub = self.eat(TokenKind::Pub);
             members.push(if self.at(TokenKind::Fn) {
-                ImplMember::Function(self.parse_function(Vec::new(), true, false)?)
+                let mut function = self.parse_function(Vec::new(), true, false)?;
+                function.is_pub = is_pub;
+                ImplMember::Function(function)
             } else {
-                ImplMember::Property(self.parse_property()?)
+                let mut property = self.parse_property()?;
+                property.is_pub = is_pub;
+                ImplMember::Property(property)
             });
         }
         self.expect(TokenKind::RBrace)?;
@@ -230,11 +443,13 @@ impl<'a> Parser<'a> {
         self.expect(TokenKind::LBrace)?;
         let mut fields = Vec::new();
         while !self.at(TokenKind::RBrace) {
+            let is_pub = self.eat(TokenKind::Pub);
             let binding = self.parse_typed_binding()?;
             self.expect(TokenKind::Semicolon)?;
             fields.push(FieldDecl {
                 ty: binding.ty,
                 name: binding.name.unwrap_or_default(),
+                is_pub,
                 span: binding.span,
             });
         }
@@ -243,6 +458,7 @@ impl<'a> Parser<'a> {
             name: name_token.ident_value()?.to_string(),
             name_span: name_token.span,
             fields,
+            is_pub: false,
             span: self.span_since(start),
         })
     }
@@ -274,6 +490,7 @@ impl<'a> Parser<'a> {
             name: binding.name.unwrap_or_default(),
             name_span,
             body,
+            is_pub: false,
             span: self.span_since(binding.span.start),
         })
     }
@@ -320,6 +537,7 @@ impl<'a> Parser<'a> {
             body,
             is_extern,
             is_prelude: false,
+            is_pub: false,
             attributes,
             receiver,
             span: self.span_since(start),
@@ -428,7 +646,20 @@ impl<'a> Parser<'a> {
                     Ok(ty) => TypeExprKind::Primitive(ty),
                     // Not a built-in type: the type checker knows whether
                     // the program defines it.
-                    Err(TypeError::Unknown(_)) => TypeExprKind::Named(name.to_owned()),
+                    Err(TypeError::Unknown(_)) => {
+                        // `geo.Rect`: a type named through modules.
+                        let mut segments = vec![name.to_owned()];
+                        while self.at(TokenKind::Period) && self.nth_is(1, TokenKind::Ident) {
+                            self.advance();
+                            let segment = self.expect(TokenKind::Ident)?;
+                            segments.push(segment.ident_value()?.to_owned());
+                        }
+                        if segments.len() == 1 {
+                            TypeExprKind::Named(name.to_owned())
+                        } else {
+                            TypeExprKind::Path(segments)
+                        }
+                    }
                     Err(error) => return Err(ParseError::new(error.to_string(), token.span)),
                 }
             }
@@ -633,6 +864,10 @@ impl<'a> Parser<'a> {
             | TokenKind::LParen
             | TokenKind::Star
             | TokenKind::Pow => self.parse_simple_statement(start),
+            TokenKind::Import => Err(self.error("imports must be at the top of the file")),
+            TokenKind::Pub => {
+                Err(self.error("`pub` applies to declarations of a file, not to statements"))
+            }
             _ => Err(self.error("expected statement")),
         }
     }
@@ -776,6 +1011,10 @@ impl<'a> Parser<'a> {
             TypeExprKind::Named(name) => {
                 ParseError::new(format!("expected a type before `{name}`"), ty.span)
             }
+            TypeExprKind::Path(segments) => ParseError::new(
+                format!("expected a type before `{}`", segments.join(".")),
+                ty.span,
+            ),
             _ => self.error(format!("expected a variable name after the type `{ty}`")),
         }
     }
