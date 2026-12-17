@@ -145,7 +145,7 @@ pub enum SemanticError {
     NonIntegerCounter { ty: Type, span: Span },
     #[error("no `#[entry]` function found")]
     NoEntryPoint,
-    #[error("multiple `#[entry]` functions: first at {first_span:?}, duplicate at {span:?}")]
+    #[error("multiple `#[entry]` functions: a program has one entry point")]
     MultipleEntryPoints { first_span: Span, span: Span },
     #[error("entry function must take no parameters")]
     EntryWithParams { span: Span },
@@ -662,6 +662,12 @@ impl SemanticError {
                 "first declared here",
                 *span,
                 "declared again here",
+            ),
+            SemanticError::MultipleEntryPoints { first_span, span } => pair(
+                *first_span,
+                "the first `#[entry]` function",
+                *span,
+                "another `#[entry]` function",
             ),
             SemanticError::ConflictingExtern {
                 first_span,

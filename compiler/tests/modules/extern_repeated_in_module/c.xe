@@ -1,0 +1,5 @@
+// Declared twice here, and once in `a.xe` before: one symbol.
+extern fn abs(i32 x) -> i32;
+extern fn abs(i32 x) -> i32;
+
+pub fn f() -> i32 { return abs(-3); }

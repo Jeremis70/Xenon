@@ -434,3 +434,20 @@ fn warnings_do_not_depend_on_file_order() {
     assert!(!warnings.is_empty());
     assert_eq!(warnings, check(second.path()));
 }
+
+#[test]
+fn human_diagnostics_name_files_plainly() {
+    let human = |case: &str| {
+        let output = xenonc(&cases_dir().join(case))
+            .args(["check", "--color", "never", "main.xe"])
+            .output()
+            .expect("run xenonc");
+        String::from_utf8_lossy(&output.stderr).into_owned()
+    };
+    let error = human("error_in_imported_file");
+    assert!(error.contains("util.xe:2"), "{error}");
+    assert!(!error.contains("./util.xe"), "{error}");
+    let warning = human("unused_import");
+    assert!(warning.contains("Warning: unused import"), "{warning}");
+    assert!(!warning.contains("warning: warning"), "{warning}");
+}

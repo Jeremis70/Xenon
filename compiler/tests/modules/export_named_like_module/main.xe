@@ -1,0 +1,9 @@
+// expect: error
+// args: --std-dir fake_std
+// error: `io` is both a function and the module `std.io`: rename one @ fake_std/std.xe:1
+from std import io;
+
+#[entry]
+fn main() {
+    io(3);
+}

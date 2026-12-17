@@ -304,9 +304,13 @@ impl<'a> StructItems<'a> {
                             span: function.span,
                         });
                     }
-                    // The same symbol declared again in its module adds
-                    // nothing; in another module it is a name there.
-                    if items[def].module != module {
+                    // The same symbol declared again in a module that
+                    // already has it adds nothing; in another module it
+                    // is a name there.
+                    let known = resolver.namespaces[module]
+                        .get(&function.name)
+                        .is_some_and(|entry| entry.decl == Decl::Fn(def));
+                    if !known {
                         resolver.declare(
                             module,
                             &function.name,
