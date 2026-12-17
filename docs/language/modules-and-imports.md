@@ -59,6 +59,8 @@ from geometry import *;
   `net/`: `net.tcp.Socket` loads `net/tcp.xe`. A file is read only when a
   path reaches it.
 - A variable cannot take the name of a module imported in its file.
+- A module is not a value, so parentheses end a path: `(net).tcp.f()` is
+  an error ("`net` is a module, not a value"); write `net.tcp.f()`.
 - A full path cannot be written without importing it. Using a module of the
   package without its import gets a hint: "`net` is a module; add
   `import net;` at the top".

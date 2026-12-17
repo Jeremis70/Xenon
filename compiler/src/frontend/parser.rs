@@ -1738,8 +1738,14 @@ impl<'a> Parser<'a> {
                 }
                 let first = self.parse_expression()?;
                 if self.eat(TokenKind::RParen) {
+                    // `(net).tcp` is not the path `net.tcp`.
+                    let kind = if first.path_segments().is_some() {
+                        ExprKind::Group(Box::new(first))
+                    } else {
+                        first.kind
+                    };
                     return Ok(Expr {
-                        kind: first.kind,
+                        kind,
                         span: self.span_since(start),
                     });
                 }

@@ -1,0 +1,11 @@
+// expect: run
+// exit: 9
+// Parentheses around a variable change nothing.
+from p import P;
+
+#[entry]
+fn main() -> u8 {
+    var P x = P(v = 4);
+    (x).v = (x).v + 5;
+    return (x).v;
+}

@@ -1,7 +1,7 @@
-// expect: run
-// exit: 8
-// Grouping parentheses do not hide a path: `(net).tcp` is `net.tcp`.
+// expect: error
+// error: `net` is a module, not a value @ main.xe:7
+// A module is not a value: `(net)` is not the start of the path `net.tcp`.
 import net;
 
 #[entry]
-fn main() -> u8 { return (net).tcp.f() + ((net).tcp).f(); }
+fn main() -> u8 { return (net).tcp.f(); }

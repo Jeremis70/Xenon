@@ -627,7 +627,7 @@ impl Loader<'_> {
         let directives: Vec<Span> = (program.imports.iter().map(|import| import.span))
             .chain(program.exports.iter().map(|export| export.span))
             .collect();
-        let chains: Vec<Vec<String>> = module_chains(&ungroup(&tokens))
+        let chains: Vec<Vec<String>> = module_chains(&tokens)
             .into_iter()
             .filter(|(start, _)| {
                 !directives
@@ -667,46 +667,6 @@ impl Loader<'_> {
             }
         }
         Ok(())
-    }
-}
-
-/// `tokens` without the grouping parentheses around a path of names:
-/// `(net).tcp` is the path `net.tcp`, as the parser reads it. A `(` after
-/// a name, `)` or `]` is a call or an index, and stays.
-fn ungroup(tokens: &[Token]) -> Vec<Token> {
-    let mut tokens = tokens.to_vec();
-    loop {
-        let mut removed = false;
-        let mut index = 0;
-        while index < tokens.len() {
-            let grouping = tokens[index].kind == TokenKind::LParen
-                && !(index > 0
-                    && matches!(
-                        tokens[index - 1].kind,
-                        TokenKind::Ident | TokenKind::RParen | TokenKind::RBracket
-                    ));
-            if grouping {
-                let inner = tokens[index + 1..]
-                    .iter()
-                    .take_while(|t| matches!(t.kind, TokenKind::Ident | TokenKind::Period))
-                    .count();
-                let close = index + 1 + inner;
-                if inner > 0
-                    && tokens
-                        .get(close)
-                        .is_some_and(|t| t.kind == TokenKind::RParen)
-                {
-                    tokens.remove(close);
-                    tokens.remove(index);
-                    removed = true;
-                    continue;
-                }
-            }
-            index += 1;
-        }
-        if !removed {
-            return tokens;
-        }
     }
 }
 

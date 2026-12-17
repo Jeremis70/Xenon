@@ -1168,9 +1168,15 @@ fn parse_tuple_types() {
 #[test]
 fn parse_tuple_expressions_and_grouping() {
     assert!(matches!(returned("fn f(){ return (); }"), ExprKind::Tuple(e) if e.is_empty()));
+    // Parentheses around a path stay, so `(net).tcp` is not the path
+    // `net.tcp`; around anything else they leave no trace.
     assert!(matches!(
         returned("fn f(){ return (x); }"),
-        ExprKind::Ident(_)
+        ExprKind::Group(inner) if matches!(inner.kind, ExprKind::Ident(_))
+    ));
+    assert!(matches!(
+        returned("fn f(){ return (x + 1); }"),
+        ExprKind::BinOp { .. }
     ));
     assert!(matches!(returned("fn f(){ return (x,); }"), ExprKind::Tuple(e) if e.len() == 1));
     assert!(matches!(returned("fn f(){ return (x, y, z); }"), ExprKind::Tuple(e) if e.len() == 3));
