@@ -1,0 +1,9 @@
+// expect: error
+// error: `net.secret` is not imported: add `import net;` @ main.xe:8
+// Out of reach comes first: whether `secret` is `pub` does not matter yet.
+import net.tcp;
+
+#[entry]
+fn main() -> u8 {
+    return net.tcp.t() + net.secret();
+}

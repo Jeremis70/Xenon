@@ -47,6 +47,19 @@ impl FnCtxt<'_, '_> {
         else {
             return Ok(None);
         };
+        // From another package, a member is reached only on a struct that
+        // package exports.
+        let owner = globals.resolver.path(globals.structs.modules[id]);
+        if owner.package != globals.resolver.path(self.module).package
+            && !globals.resolver.exports_struct(id)
+        {
+            return Err(SemanticError::StructNotExported {
+                name: name.to_owned(),
+                ty: globals.structs.table.ty(id).to_string(),
+                package: owner.segments[0].clone(),
+                span,
+            });
+        }
         if !entry.is_pub && globals.structs.modules[id] != self.module {
             return Err(SemanticError::PrivateMember {
                 name: name.to_owned(),
@@ -142,10 +155,11 @@ impl FnCtxt<'_, '_> {
                     span,
                 };
                 let reach = self.path_reach(base);
-                let (decl, _) =
+                let (decl, _, last) =
                     globals
                         .resolver
                         .resolve_in_module(self.module, &path, &reach, &[ident])?;
+                self.mark_path(base, &decl, &last);
                 let written = format!("{}.{name}", written_path(base));
                 return Err(not_a_value(written, &decl, span));
             }
@@ -238,12 +252,13 @@ impl FnCtxt<'_, '_> {
                     span: *name_span,
                 };
                 let reach = self.path_reach(receiver);
-                let (decl, _) = self.globals.resolver.resolve_in_module(
+                let (decl, _, last) = self.globals.resolver.resolve_in_module(
                     self.module,
                     &path,
                     &reach,
                     &[ident],
                 )?;
+                self.mark_path(receiver, &decl, &last);
                 if named.is_empty() {
                     return self.call_decl(Some(decl), name, args, span);
                 }
@@ -330,6 +345,15 @@ impl FnCtxt<'_, '_> {
     fn path_reach(&self, expr: &ast::Expr) -> Reach {
         let segments = expr.path_segments().expect("a path of names");
         self.globals.resolver.reach(self.module, &segments[0].name)
+    }
+
+    /// Marks the imports used by the module path `expr` to name `decl`,
+    /// found in the module `last`.
+    fn mark_path(&self, expr: &ast::Expr, decl: &Decl, last: &crate::frontend::modules::ModPath) {
+        let segments = expr.path_segments().expect("a path of names");
+        self.globals
+            .resolver
+            .mark_path(self.module, &segments[0].name, decl, last);
     }
 
     /// What a path `a.b.c` names, when it is a whole path of declarations

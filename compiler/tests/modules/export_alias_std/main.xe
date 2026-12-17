@@ -1,0 +1,7 @@
+// expect: error
+// args: --std-dir fake_std
+// error: `std` is the root of the standard library, so nothing else can take its name; choose another @ fake_std/std.xe:1
+from std import *;
+
+#[entry]
+fn main() {}

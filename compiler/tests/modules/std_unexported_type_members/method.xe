@@ -1,0 +1,7 @@
+// expect: error
+// args: --std-dir fake_std
+// error: `get` is a member of `std.shapes.Hidden`, which std does not export @ method.xe:7
+from std import make;
+
+#[entry]
+fn main() -> u8 { return make().get(); }

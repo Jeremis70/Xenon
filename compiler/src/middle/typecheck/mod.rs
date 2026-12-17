@@ -73,6 +73,9 @@ use scope::Scopes;
 /// `target` resolves the width of `usize`, `isize`, and pointers, which
 /// literal range checks depend on.
 pub fn check_program(program: &ast::Program, target: &TargetSpec) -> SemanticResult<ThirProgram> {
+    if let Some(import) = program.imports.first() {
+        return Err(SemanticError::ImportsInSingleFile { span: import.span });
+    }
     let tree = ModuleTree::single(program.clone());
     check_modules(&tree, &[], target).map(|checked| checked.program)
 }
@@ -146,6 +149,16 @@ fn validate_extern_type(ty: &Type, is_result: bool, span: Span) -> SemanticResul
     })
 }
 
+/// An extern function's signature, as its conflict error shows it.
+fn extern_signature(params: &[Type], return_ty: &Type) -> String {
+    let params = params
+        .iter()
+        .map(Type::to_string)
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("fn({params}) -> {return_ty}")
+}
+
 fn c_integer_width(width: u32) -> u32 {
     [8, 16, 32, 64]
         .into_iter()
@@ -193,7 +206,7 @@ impl<'a> GlobalCtxt<'a> {
         let mut resolver = Resolver::new(tree, std_exports);
         let mut structs = StructItems::default();
         structs.declare_all(&mut resolver)?;
-        let mut items = StructItems::collect_free_functions(&mut resolver)?;
+        let (mut items, repeats) = StructItems::collect_free_functions(&mut resolver)?;
         resolver.add_children()?;
         resolver.build_apis()?;
         resolver.build_scopes()?;
@@ -265,6 +278,32 @@ impl<'a> GlobalCtxt<'a> {
                     });
                 }
                 entry = Some(def_id);
+            }
+        }
+        // A C symbol declared again: its types, resolved in the scope of
+        // its own file, must be those of the first declaration.
+        for repeat in &repeats {
+            let resolve_all = |bindings: &[ast::Binding]| -> SemanticResult<Vec<Type>> {
+                bindings
+                    .iter()
+                    .map(|b| structs.resolve(&resolver, repeat.module, &b.ty))
+                    .collect()
+            };
+            let params = resolve_all(&repeat.function.params)?;
+            let return_ty = match resolve_all(&repeat.function.returns)?.as_slice() {
+                [] => Type::unit(),
+                [single] => single.clone(),
+                results => Type::Tuple(results.to_vec()),
+            };
+            let first = &signatures[repeat.def];
+            if first.params != params || first.return_ty != return_ty {
+                return Err(SemanticError::ConflictingExtern {
+                    name: repeat.function.name.clone(),
+                    first_signature: extern_signature(&first.params, &first.return_ty),
+                    signature: extern_signature(&params, &return_ty),
+                    first_span: items[repeat.def].span,
+                    span: repeat.function.span,
+                });
             }
         }
         if entry.is_some()

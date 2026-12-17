@@ -659,24 +659,23 @@ impl<'a> Parser<'a> {
             TokenKind::Ident => {
                 let token = self.expect(TokenKind::Ident)?;
                 let name = token.ident_value()?;
+                // `i32.Rect` is a path whatever its first name spells.
+                let dotted = self.at(TokenKind::Period) && self.nth_is(1, TokenKind::Ident);
                 match name.parse::<Type>() {
-                    Ok(ty) => TypeExprKind::Primitive(ty),
-                    // Not a built-in type: the type checker knows whether
-                    // the program defines it.
-                    Err(TypeError::Unknown(_)) => {
-                        // `geo.Rect`: a type named through modules.
+                    Ok(ty) if !dotted => TypeExprKind::Primitive(ty),
+                    // `geo.Rect`: a type named through modules. Whether
+                    // the program defines it is for the type checker.
+                    _ if dotted => {
                         let mut segments = vec![name.to_owned()];
                         while self.at(TokenKind::Period) && self.nth_is(1, TokenKind::Ident) {
                             self.advance();
                             let segment = self.expect(TokenKind::Ident)?;
                             segments.push(segment.ident_value()?.to_owned());
                         }
-                        if segments.len() == 1 {
-                            TypeExprKind::Named(name.to_owned())
-                        } else {
-                            TypeExprKind::Path(segments)
-                        }
+                        TypeExprKind::Path(segments)
                     }
+                    Ok(_) => unreachable!("an undotted built-in type is primitive"),
+                    Err(TypeError::Unknown(_)) => TypeExprKind::Named(name.to_owned()),
                     Err(error) => return Err(ParseError::new(error.to_string(), token.span)),
                 }
             }

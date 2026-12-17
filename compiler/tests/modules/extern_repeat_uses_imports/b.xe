@@ -1,0 +1,6 @@
+// `S` is used only by this repeated declaration: still a use.
+from a import S;
+
+extern fn h(*S p);
+
+pub fn n() -> u8 { return 0; }
