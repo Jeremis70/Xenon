@@ -9,16 +9,37 @@ This page documents the currently implemented `xenonc` command-line interface.
 - `compile`
 - `check`
 
-Both require one or more source files.
+Both take exactly **one entry file**: the file holding the `#[entry]`
+function. The other files of the program are found through its imports
+(`import parser` loads `parser.xe` next to it); see
+[Modules and Imports](../language/modules-and-imports.md).
 
 ```bash
-xenonc compile path/to/file.xe
-xenonc check path/to/file.xe
+xenonc compile path/to/main.xe
+xenonc check path/to/main.xe
 ```
+
+Several files are an error with the hint: "pass only the entry file; other
+files are found through their imports (`import parser` loads
+`parser.xe`)".
+
+## Finding std
+
+The standard library is Xenon source, read like any module. The compiler
+looks for the folder holding `std.xe`:
+
+1. `--std-dir <folder>`, if given (and nothing else);
+2. otherwise the `XENON_STD_DIR` environment variable, if set (and nothing
+   else);
+3. otherwise `../lib/xenon` next to the `xenonc` executable, then the
+   repository's `library/` folder (so `cargo run` works from a checkout).
+
+A program that imports nothing from std never needs it. When std is needed
+and not found, the error lists every place searched and how it was chosen.
 
 ## Shared options (`compile` and `check`)
 
-- Input/session: `--crate-name`, `--crate-type`, `--edition`, `--target`, `--sysroot`, `--cfg`, `--feature`, `-I/--include`, `-L`, `--extern`, `--print`
+- Input/session: `--std-dir`, `--crate-name`, `--crate-type`, `--edition`, `--target`, `--sysroot`, `--cfg`, `--feature`, `-I/--include`, `-L`, `--extern`, `--print`
 - Pipeline: `--stage`
 - Output: `--emit`, `--dep-info`
 - Diagnostics: `--error-format`, `--color`, `--warnings-as-errors`, `-v/--verbose`, `-q/--quiet`
@@ -37,6 +58,13 @@ xenonc check path/to/file.xe
 - `check --stage` defaults to `mir`; other check stages are not implemented.
 
 ## Current implementation status
+
+Packages do not exist yet: `--crate-name` is "not supported yet", and
+`--crate-type` accepts only `bin`. `--edition` applies to every file of
+the program, std included; `2026` is the only edition. `--sysroot` and `-I` are accepted and
+unused: modules are found from the entry file's folder and std from
+`--std-dir`. `--warnings-as-errors` makes warnings, such as an unused import,
+fail the build.
 
 `check` type-checks input, lowers it to MIR, runs MIR flow checks, and
 normalizes runtime checks without invoking LLVM. `check --emit=mir` prints

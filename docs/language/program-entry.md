@@ -34,6 +34,13 @@ fn start() -> u8 {   // exits with the returned code
   becomes `0`. A Xenon function literally named `main` is renamed so it does
   not clash with the C symbol.
 
+## Several files
+
+The compiler is given one entry file, and only its `#[entry]` counts. An
+`#[entry]` function in an imported file is an ordinary function there, so a
+folder may hold several programs sharing modules, each built from its own
+entry file. See [Modules and Imports](modules-and-imports.md#the-entry-file).
+
 ## Planned
 
 The `u8` exit code is a stopgap. A cleaner model, such as a dedicated exit

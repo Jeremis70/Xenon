@@ -52,6 +52,7 @@
 - [Design Rationale](reference/design-rationale.md)
 - [Roadmap](reference/roadmap.md)
 - [Changelog](reference/changelog.md)
+- [Friction Log](friction-log.md)
 
 # Compiler Internals
 
