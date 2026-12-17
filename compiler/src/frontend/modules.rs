@@ -215,6 +215,9 @@ pub struct ModuleTree {
     /// another case on disk, with the error to give if the name is not a
     /// declaration either.
     pub case_errors: BTreeMap<ModPath, String>,
+    /// Modules of std behind its API file that a user file names: found
+    /// on disk, never read.
+    pub internal: std::collections::BTreeSet<ModPath>,
 }
 
 impl ModuleTree {
@@ -235,6 +238,7 @@ impl ModuleTree {
             unimported: Default::default(),
             unreached: Default::default(),
             case_errors: Default::default(),
+            internal: Default::default(),
         }
     }
 

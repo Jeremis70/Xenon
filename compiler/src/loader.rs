@@ -373,6 +373,8 @@ struct Loader<'a> {
     /// Why a module a path may name was not found, when its name is
     /// spelled with another case on disk.
     case_errors: BTreeMap<ModPath, String>,
+    /// std modules behind its API file that a user file names.
+    internal: BTreeSet<ModPath>,
 }
 
 /// Loads the entry file and every module it reaches through imports, in a
@@ -403,6 +405,7 @@ pub fn load_program(
         looked_up: BTreeSet::new(),
         unreached: BTreeSet::new(),
         case_errors: BTreeMap::new(),
+        internal: BTreeSet::new(),
     };
     let tree = loader.load(entry);
     *sources = loader.sources;
@@ -431,6 +434,7 @@ impl Loader<'_> {
             unimported: std::mem::take(&mut self.unimported),
             unreached: std::mem::take(&mut self.unreached),
             case_errors: std::mem::take(&mut self.case_errors),
+            internal: std::mem::take(&mut self.internal),
         })
     }
 
@@ -658,6 +662,10 @@ impl Loader<'_> {
             for segment in rest {
                 let child = path.child(segment);
                 if hidden(&child) {
+                    // Refused by name resolution as internal, unread.
+                    if self.locate(&child).is_ok() {
+                        self.internal.insert(child);
+                    }
                     break;
                 }
                 // Beyond what the import reaches, the path is an error

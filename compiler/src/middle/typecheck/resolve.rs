@@ -791,6 +791,11 @@ impl<'a> Resolver<'a> {
         {
             return None;
         }
+        // Found on disk for this path, and not read.
+        let child = path.child(name);
+        if self.tree.internal.contains(&child) {
+            return Some(child);
+        }
         match &self.namespaces[target].get(name)?.decl {
             Decl::Module(child) => Some(child.clone()),
             _ => None,
