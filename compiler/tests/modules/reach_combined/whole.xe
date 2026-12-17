@@ -1,0 +1,10 @@
+// expect: run
+// exit: 31
+// `import net;` reaches everything under `net/`, and `net.xe` itself.
+import net;
+import net.tcp;
+
+#[entry]
+fn main() -> u8 {
+    return net.version() + net.tcp.t() + net.tcp.sub.s() + net.http.h() + net.udp.u();
+}

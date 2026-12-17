@@ -1,0 +1,5 @@
+export Pair, make as pair, first from std.pairs;
+export
+    twice,
+    triple as thrice,
+from std.math;

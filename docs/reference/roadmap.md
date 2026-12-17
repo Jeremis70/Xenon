@@ -56,6 +56,12 @@ This page tracks long-term goals currently listed in project notes.
 - **`xenon test`**: compile every `.xe` file under the package root, so a
   test in a file nothing imports still runs.
 
+## Small fixes
+
+- **`--out-dir` must already exist.** `xenonc compile --out-dir build`
+  fails with "No such file or directory" when `build` is missing; the
+  compiler should create it.
+
 ## Borrow check, later
 
 - **Views behind a reference.** A reference to a whole view, `@p`, keeps

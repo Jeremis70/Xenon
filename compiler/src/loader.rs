@@ -268,12 +268,12 @@ pub fn find_std(candidates: Vec<(PathBuf, &'static str)>) -> Result<PathBuf, Loa
 // ---------------------------------------------------------------------------
 // Loading a whole program.
 
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use crate::error::Diagnosed;
 use crate::frontend::ast::{ImportKind, Program};
 use crate::frontend::lexer::lex_at;
-use crate::frontend::modules::{ModPath, Module, ModuleId, ModuleTree, Package};
+use crate::frontend::modules::{ModPath, Module, ModuleId, ModuleTree, Package, Reach};
 use crate::frontend::parser::Parser;
 use crate::frontend::tokens::{Token, TokenKind};
 use crate::index::IndexVec;
@@ -355,6 +355,12 @@ struct Loader<'a> {
     tokens: BTreeMap<ModuleId, Vec<Token>>,
     queue: VecDeque<ModuleId>,
     verbose: bool,
+    /// Names written as `name.member` without an import that are modules
+    /// of the user's package, and every name already looked up.
+    unimported: BTreeSet<String>,
+    looked_up: BTreeSet<String>,
+    /// Modules on disk named beyond what their import reaches.
+    unreached: BTreeSet<ModPath>,
 }
 
 /// Loads the entry file and every module it reaches through imports, in a
@@ -381,6 +387,9 @@ pub fn load_program(
         tokens: BTreeMap::new(),
         queue: VecDeque::new(),
         verbose,
+        unimported: BTreeSet::new(),
+        looked_up: BTreeSet::new(),
+        unreached: BTreeSet::new(),
     };
     let tree = loader.load(entry);
     *sources = loader.sources;
@@ -406,6 +415,8 @@ impl Loader<'_> {
             modules: std::mem::take(&mut self.modules),
             by_path: std::mem::take(&mut self.by_path),
             entry: root,
+            unimported: std::mem::take(&mut self.unimported),
+            unreached: std::mem::take(&mut self.unreached),
         })
     }
 
@@ -493,6 +504,17 @@ impl Loader<'_> {
 
     /// Loads the module `path` if it exists, and says whether it does: a
     /// name after a module may also be one of its declarations.
+    /// Records `name` if it is a module of the user's package, for the hint
+    /// of an undefined name. Nothing is loaded.
+    fn note_unimported(&mut self, name: &str) {
+        if name == STD || !self.looked_up.insert(name.to_owned()) {
+            return;
+        }
+        if locate_module(&self.user_root, &[name]).is_ok() {
+            self.unimported.insert(name.to_owned());
+        }
+    }
+
     fn try_require(&mut self, path: &ModPath) -> Result<bool, ProgramError> {
         if self.by_path.contains_key(path) {
             return Ok(true);
@@ -511,8 +533,15 @@ impl Loader<'_> {
     /// after an imported module.
     fn load_imports_of(&mut self, id: ModuleId) -> Result<(), ProgramError> {
         let imports = self.modules[id].program.imports.clone();
-        // The names this file binds to modules, and the module each names.
-        let mut roots: BTreeMap<String, ModPath> = BTreeMap::new();
+        // The names this file binds to modules: the module each names, and
+        // how far it reaches.
+        let mut roots: BTreeMap<String, (ModPath, Reach)> = BTreeMap::new();
+        let mut bind = |name: String, path: ModPath, reach: Reach| {
+            roots
+                .entry(name)
+                .and_modify(|(_, known)| known.combine(reach.clone()))
+                .or_insert((path, reach));
+        };
         for import in &imports {
             let segments: Vec<String> = import
                 .path
@@ -528,21 +557,27 @@ impl Loader<'_> {
                         let prefix = ModPath::from_import(segments[..=len].to_vec());
                         self.require(&prefix, import.path.span.to(segment.span))?;
                     }
-                    roots.insert(
+                    let reach = if segments.len() == 1 {
+                        Reach::All
+                    } else {
+                        Reach::Under(vec![path.clone()])
+                    };
+                    bind(
                         segments[0].clone(),
                         ModPath::from_import([segments[0].clone()]),
+                        reach,
                     );
                 }
                 ImportKind::Module { alias: Some(alias) } => {
                     self.require(&path, import.path.span)?;
-                    roots.insert(alias.name.clone(), path);
+                    bind(alias.name.clone(), path, Reach::All);
                 }
                 ImportKind::Names(names) => {
                     self.require(&path, import.path.span)?;
                     for name in names {
                         let child = path.child(&name.name.name);
                         if self.try_require(&child)? {
-                            roots.insert(name.local().name.clone(), child);
+                            bind(name.local().name.clone(), child, Reach::All);
                         }
                     }
                 }
@@ -556,11 +591,27 @@ impl Loader<'_> {
             self.require(&ModPath::from_import(segments), export.from.span)?;
         }
         let tokens = self.tokens.remove(&id).unwrap_or_default();
-        for chain in module_chains(&tokens, &roots) {
+        for chain in module_chains(&tokens) {
             let (root, rest) = chain.split_first().expect("a chain has a root");
-            let mut path = roots[root].clone();
+            let Some((path, reach)) = roots.get(root) else {
+                // `net.udp` without importing `net`: if `net` is a module
+                // of the package, an undefined `net` suggests importing it.
+                if self.modules[id].path.package == Package::App {
+                    self.note_unimported(root);
+                }
+                continue;
+            };
+            let mut path = path.clone();
             for segment in rest {
                 let child = path.child(segment);
+                // Beyond what the import reaches, the path is an error
+                // later; its file is not loaded.
+                if !reach.passes(&child) {
+                    if self.locate(&child).is_ok() {
+                        self.unreached.insert(child);
+                    }
+                    break;
+                }
                 if !self.try_require(&child)? {
                     break;
                 }
@@ -571,9 +622,9 @@ impl Loader<'_> {
     }
 }
 
-/// Every chain of names `root.a.b` in `tokens` that starts with one of
-/// `roots` and is not itself after a `.`.
-fn module_chains(tokens: &[Token], roots: &BTreeMap<String, ModPath>) -> Vec<Vec<String>> {
+/// Every chain of names `root.a.b` in `tokens` that is not itself after a
+/// `.`.
+fn module_chains(tokens: &[Token]) -> Vec<Vec<String>> {
     let name = |token: &Token| token.ident_value().ok().map(str::to_owned);
     let mut chains = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -581,7 +632,7 @@ fn module_chains(tokens: &[Token], roots: &BTreeMap<String, ModPath>) -> Vec<Vec
         if token.kind != TokenKind::Ident || after_period {
             continue;
         }
-        let Some(root) = name(token).filter(|root| roots.contains_key(root)) else {
+        let Some(root) = name(token) else {
             continue;
         };
         let mut chain = vec![root];

@@ -1,0 +1,9 @@
+// expect: error
+// error: `net.version` is not imported: add `import net;` @ main.xe:8
+import net.tcp;
+
+#[entry]
+fn main() -> u8 {
+    // `net.xe` itself is not reached either.
+    return net.tcp.t() + net.version();
+}

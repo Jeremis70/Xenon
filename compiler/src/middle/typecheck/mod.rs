@@ -451,6 +451,9 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
         kind: BindingKind,
         span: Span,
     ) -> SemanticResult<BindingId> {
+        if let Some(name) = &name {
+            resolve::check_not_root(name, span)?;
+        }
         // A name bound to a module in this file is a path's start: no
         // variable can take it.
         if let Some(name) = &name

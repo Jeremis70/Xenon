@@ -1,0 +1,6 @@
+// expect: error
+// error: `std` is the root of the standard library, so nothing else can take its name; choose another @ struct_std.xe:3
+struct std { u8 value; }
+
+#[entry]
+fn main() {}

@@ -21,7 +21,7 @@ use std::collections::BTreeMap;
 
 use crate::error::{SemanticError, SemanticResult, Warning};
 use crate::frontend::ast::{self, ImportKind};
-use crate::frontend::modules::{ModPath, ModuleId, ModuleTree};
+use crate::frontend::modules::{ModPath, ModuleId, ModuleTree, Package, Reach};
 use crate::index::IndexVec;
 use crate::middle::ids::DefId;
 use crate::source::Span;
@@ -76,6 +76,8 @@ struct ScopeEntry {
     span: Span,
     /// The imports that bind it; a use of the name uses them all.
     uses: Vec<usize>,
+    /// For a module, how far paths through the name reach.
+    reach: Reach,
 }
 
 /// One import that can be unused, and whether it was used.
@@ -164,6 +166,7 @@ impl<'a> Resolver<'a> {
         is_pub: bool,
         span: Span,
     ) -> SemanticResult<()> {
+        check_not_root(name, span)?;
         if let Some(first) = self.namespaces[module].get(name) {
             let first_span = first.span.unwrap_or(span);
             return Err(match (&first.decl, &decl) {
@@ -245,9 +248,7 @@ impl<'a> Resolver<'a> {
             let Some(first) = exports.first() else {
                 continue;
             };
-            if info.path.package != crate::frontend::modules::Package::Std
-                || !info.path.is_package_root()
-            {
+            if info.path.package != Package::Std || !info.path.is_package_root() {
                 return Err(SemanticError::ExportOutsideApiFile { span: first.span });
             }
             let mut api: BTreeMap<String, ApiEntry> = BTreeMap::new();
@@ -405,6 +406,7 @@ impl<'a> Resolver<'a> {
                         source: NameSource::Local,
                         span,
                         uses: Vec::new(),
+                        reach: Reach::All,
                     },
                 );
             }
@@ -429,16 +431,19 @@ impl<'a> Resolver<'a> {
             match &import.kind {
                 ImportKind::Module { alias } => {
                     self.check_visible_module(module, &path, None, import.path.span)?;
-                    let (name, bound) = match alias {
-                        Some(alias) => (alias.clone(), path.clone()),
-                        None => (
+                    // `import net.tcp;` binds `net`, reaching `net.tcp`.
+                    let (name, bound, reach) = match alias {
+                        Some(alias) => (alias.clone(), path.clone(), Reach::All),
+                        None if segments.len() > 1 => (
                             import.path.segments[0].clone(),
                             ModPath::from_import([segments[0].clone()]),
+                            Reach::Under(vec![path.clone()]),
                         ),
+                        None => (import.path.segments[0].clone(), path.clone(), Reach::All),
                     };
                     let use_index =
                         scope.add_use(format!("`{}`", import.path.dotted()), import.span);
-                    self.bind(&mut scope, &name, Decl::Module(bound), use_index)?;
+                    self.bind(&mut scope, &name, Decl::Module(bound), reach, use_index)?;
                 }
                 ImportKind::Names(names) => {
                     let first = names.first().map(|name| name.name.name.as_str());
@@ -447,7 +452,7 @@ impl<'a> Resolver<'a> {
                         let decl = self.importable(module, &path, &name.name)?;
                         let local = name.local();
                         let use_index = scope.add_use(format!("`{}`", local.name), local.span);
-                        self.bind(&mut scope, local, decl, use_index)?;
+                        self.bind(&mut scope, local, decl, Reach::All, use_index)?;
                     }
                 }
                 ImportKind::Glob(star) => {
@@ -473,8 +478,16 @@ impl<'a> Resolver<'a> {
         scope: &mut FileScope,
         name: &ast::Ident,
         decl: Decl,
+        reach: Reach,
         use_index: usize,
     ) -> SemanticResult<()> {
+        // `import std;` binds the root itself; nothing else may take its
+        // name.
+        let the_root = matches!(&decl, Decl::Module(path) if path.package == Package::Std
+            && path.is_package_root());
+        if !the_root {
+            check_not_root(&name.name, name.span)?;
+        }
         match scope.names.get_mut(&name.name) {
             None => {
                 scope.names.insert(
@@ -484,6 +497,7 @@ impl<'a> Resolver<'a> {
                         source: NameSource::Explicit,
                         span: name.span,
                         uses: vec![use_index],
+                        reach,
                     },
                 );
                 Ok(())
@@ -498,6 +512,7 @@ impl<'a> Resolver<'a> {
             // The same item through two paths is not a clash.
             Some(entry) if self.same(&entry.decl, &decl) => {
                 entry.uses.push(use_index);
+                entry.reach.combine(reach);
                 Ok(())
             }
             Some(entry) => Err(SemanticError::ImportClash {
@@ -579,6 +594,27 @@ impl<'a> Resolver<'a> {
 
     /// The name `module` binds to a module, if `name` is one: a variable
     /// cannot take it.
+    /// Rejects the undefined `name` with a hint when it is a module of the
+    /// package that the file did not import: `net.udp.u()` without
+    /// `import net;`.
+    pub(super) fn check_imported(&self, name: &str, span: Span) -> SemanticResult<()> {
+        if self.tree.unimported.contains(name) {
+            return Err(SemanticError::ModuleNotImported {
+                name: name.to_owned(),
+                span,
+            });
+        }
+        Ok(())
+    }
+
+    /// How far paths through `name`, in a file of `module`, reach.
+    pub(super) fn reach(&self, module: ModuleId, name: &str) -> Reach {
+        self.scopes[module]
+            .names
+            .get(name)
+            .map_or(Reach::All, |entry| entry.reach.clone())
+    }
+
     pub(super) fn module_binding(&self, module: ModuleId, name: &str) -> Option<Span> {
         match self.scopes[module].names.get(name) {
             Some(ScopeEntry {
@@ -598,6 +634,7 @@ impl<'a> Resolver<'a> {
         &self,
         caller: ModuleId,
         path: &ModPath,
+        reach: &Reach,
         segments: &[ast::Ident],
     ) -> SemanticResult<(Decl, usize)> {
         let mut path = path.clone();
@@ -612,10 +649,33 @@ impl<'a> Resolver<'a> {
                     span: segment.span,
                 });
             }
+            let child = path.child(&segment.name);
+            if self.tree.unreached.contains(&child) && !reach.passes(&child) {
+                return Err(SemanticError::NotImported {
+                    path: child.to_string(),
+                    import: child.to_string(),
+                    span: segment.span,
+                });
+            }
             match self.importable(caller, &path, segment)? {
                 Decl::Module(child) => {
                     self.check_visible_module(caller, &child, None, segment.span)?;
+                    if !reach.passes(&child) {
+                        return Err(SemanticError::NotImported {
+                            path: child.to_string(),
+                            import: child.to_string(),
+                            span: segment.span,
+                        });
+                    }
                     path = child;
+                }
+                // `net.version` with only `import net.tcp;`.
+                _ if !reach.reaches(&path) => {
+                    return Err(SemanticError::NotImported {
+                        path: format!("{path}.{}", segment.name),
+                        import: path.to_string(),
+                        span: segment.span,
+                    });
                 }
                 decl => return Ok((decl, index + 1)),
             }
@@ -657,7 +717,8 @@ impl<'a> Resolver<'a> {
         match self.lookup(module, &first.name, first.span)? {
             None => Ok(None),
             Some(Decl::Module(path)) => {
-                let (decl, used) = self.resolve_in_module(module, &path, rest)?;
+                let reach = self.reach(module, &first.name);
+                let (decl, used) = self.resolve_in_module(module, &path, &reach, rest)?;
                 Ok(Some((decl, used + 1)))
             }
             Some(decl) => Ok(Some((decl, 1))),
@@ -743,4 +804,16 @@ impl FileScope {
         });
         self.uses.len() - 1
     }
+}
+
+/// Rejects `name` if it is the name of a root: `std` always means the
+/// standard library, so no declaration, import or variable may take it.
+pub(super) fn check_not_root(name: &str, span: Span) -> SemanticResult<()> {
+    if name == crate::loader::STD {
+        return Err(SemanticError::RootName {
+            name: name.to_owned(),
+            span,
+        });
+    }
+    Ok(())
 }

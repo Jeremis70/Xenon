@@ -1,0 +1,8 @@
+// expect: error
+// args: --std-dir fake_std
+// error: `std` exports no `triple` @ hidden.xe:5
+// `triple` is exported as `thrice` only.
+from std import triple;
+
+#[entry]
+fn main() -> u8 { return triple(1); }

@@ -49,12 +49,19 @@ from geometry import *;
   forgotten `;` is reported where it is missing: ``expected `,` or `;` after
   `Option` ``.
 - An import affects only its own file.
-- `import net.tcp;` binds `net`: write `net.tcp.Socket`. Inside the user's
-  package, `import net;` reaches every module under `net/`: `net.tcp.Socket`
-  loads `net/tcp.xe`. A variable cannot take the name of a module imported
-  in its file.
-- A full path cannot be written without importing it: `std.io.print(1)`
-  needs the module bound first.
+- `import net.tcp;` binds `net`: write `net.tcp.Socket`. Through that name,
+  only `net.tcp` and the modules below it are reachable: `net.udp.send()`
+  is an error, "`net.udp` is not imported: add `import net.udp;`", and so
+  is `net.version()`, a function of `net.xe` ("add `import net;`").
+  Several imports of one name combine: `import net.tcp; import net.http;`
+  reaches both.
+- Inside the user's package, `import net;` reaches every module under
+  `net/`: `net.tcp.Socket` loads `net/tcp.xe`. A file is read only when a
+  path reaches it.
+- A variable cannot take the name of a module imported in its file.
+- A full path cannot be written without importing it. Using a module of the
+  package without its import gets a hint: "`net` is a module; add
+  `import net;` at the top".
 - `from` is a keyword only where an import starts, so it can still name a
   field or a variable.
 
@@ -92,13 +99,20 @@ C header. For `std`, the API file is `std.xe`:
 ```sketch
 // std.xe
 export print from std.io;
-export write as put from std.io;   // `as` renames
+export write as put from std.io;          // `as` renames
+export Map, Set, List from std.collections;
+export
+    read,
+    read_line as line,                    // `as` for each name
+from std.input;
 ```
 
 - `from std import print;` works; `from std.io import print;` is an error:
   "`std.io` is internal to std; import `print` from `std`".
 - `export Name from module;` and `export Name as Other from module;` name a
-  `pub` declaration of a module of the same package. There is no `export *`.
+  `pub` declaration of a module of the same package. A line may list
+  several names, like an import list: over several lines, with a trailing
+  comma before `from`, and `as` for each name. There is no `export *`.
 - A `pub` declaration written in the API file itself is visible inside the
   package, not to other packages: to publish it, move it into a module and
   export it.
@@ -117,7 +131,10 @@ its imports. These are errors:
 - an explicit import and a declaration of the file with the same name;
 - a module and a declaration with the same name in the same namespace, such
   as a file `parser.xe` and a function `parser` in the entry file;
-- a file importing itself.
+- a file importing itself;
+- a declaration, import or variable named `std`: it is the name of the
+  standard library's root and always means it (`import std;` itself is
+  fine).
 
 The same item reached through two paths is not a clash. An unused import is
 a warning, never an error (`--warnings-as-errors` turns it into one).

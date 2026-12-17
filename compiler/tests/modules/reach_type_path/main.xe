@@ -1,0 +1,8 @@
+// expect: error
+// error: `net.udp` is not imported: add `import net.udp;` @ main.xe:5
+import net.tcp;
+
+fn port(net.udp.Socket s) -> u8 { return s.port; }
+
+#[entry]
+fn main() -> u8 { return net.tcp.t(); }

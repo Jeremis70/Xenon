@@ -1,0 +1,7 @@
+// expect: error
+// error: `std` is the root of the standard library, so nothing else can take its name; choose another @ local_std.xe:5
+#[entry]
+fn main() -> u8 {
+    let u8 std = 1;
+    return std;
+}

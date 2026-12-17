@@ -1,0 +1,6 @@
+// expect: error
+// error: `geo` is a module; add `import geo;` at the top @ type_path.xe:3
+fn width(geo.Rect r) -> u8 { return r.w; }
+
+#[entry]
+fn main() -> u8 { return 0; }

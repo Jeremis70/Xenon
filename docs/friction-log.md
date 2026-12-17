@@ -28,9 +28,10 @@ that prints.
   declare its own `print` or `write` without the special cases the prelude
   needed (a user `print` used to silently replace the prelude's). Several
   tests about that shadowing turned into "a local `print` needs no import".
-- *`export` is one name per line.* Fine for one export, verbose once std
-  has dozens; a list form (`export print, read from std.io;`) may be worth
-  it, keeping "no `export *`".
+- *`export` was one name per line at first.* Fine for one export, verbose
+  once std has dozens; the list form (`export Map, Set from
+  std.collections;`) was added before the step closed, still without
+  `export *`.
 
 **What might change.** A step-3b non-goal was a std prelude, and it stays
 one for now: the explicit import is honest about where `print` comes from,

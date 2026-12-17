@@ -118,6 +118,60 @@ impl ModPath {
     }
 }
 
+impl ModPath {
+    /// Whether this module is `other` or inside it.
+    pub fn is_within(&self, other: &ModPath) -> bool {
+        self.package == other.package && self.segments.starts_with(&other.segments)
+    }
+}
+
+/// How far a name bound to a module reaches. `import net;` reaches every
+/// module under `net/`; `import net.tcp;` binds `net` too, but through it
+/// only `net.tcp` and the modules below it. Several imports of one name
+/// combine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Reach {
+    All,
+    Under(Vec<ModPath>),
+}
+
+impl Reach {
+    /// Adds what another import of the same name reaches.
+    pub fn combine(&mut self, other: Reach) {
+        match (&mut *self, other) {
+            (Reach::All, _) => {}
+            (_, Reach::All) => *self = Reach::All,
+            (Reach::Under(paths), Reach::Under(more)) => {
+                for path in more {
+                    if !paths.contains(&path) {
+                        paths.push(path);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whether a path may go through the module `path`: it leads to, or is
+    /// inside, an imported module.
+    pub fn passes(&self, path: &ModPath) -> bool {
+        match self {
+            Reach::All => true,
+            Reach::Under(paths) => paths
+                .iter()
+                .any(|reached| reached.is_within(path) || path.is_within(reached)),
+        }
+    }
+
+    /// Whether the declarations of the module `path` are reachable: it is
+    /// an imported module or inside one.
+    pub fn reaches(&self, path: &ModPath) -> bool {
+        match self {
+            Reach::All => true,
+            Reach::Under(paths) => paths.iter().any(|reached| path.is_within(reached)),
+        }
+    }
+}
+
 impl fmt::Display for ModPath {
     /// `net.http`; the user's root module, which has no name of its own, is
     /// shown as `the entry file`.
@@ -149,6 +203,14 @@ pub struct ModuleTree {
     /// its file, as another file imports it.
     pub by_path: BTreeMap<ModPath, ModuleId>,
     pub entry: ModuleId,
+    /// Names used as `name.member` in the user's files, not imported there,
+    /// that name a module of the user's package on disk: an undefined
+    /// `name` suggests importing it.
+    pub unimported: std::collections::BTreeSet<String>,
+    /// Modules on disk that a path names beyond what its import reaches
+    /// (`net.udp` with only `import net.tcp;`): not loaded, but known, so
+    /// the error can say which import is missing.
+    pub unreached: std::collections::BTreeSet<ModPath>,
 }
 
 impl ModuleTree {
@@ -166,6 +228,8 @@ impl ModuleTree {
             modules,
             by_path,
             entry,
+            unimported: Default::default(),
+            unreached: Default::default(),
         }
     }
 

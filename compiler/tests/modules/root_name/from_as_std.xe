@@ -1,0 +1,6 @@
+// expect: error
+// error: `std` is the root of the standard library, so nothing else can take its name; choose another @ from_as_std.xe:3
+from a import f as std;
+
+#[entry]
+fn main() -> u8 { return std(); }

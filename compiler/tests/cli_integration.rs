@@ -922,24 +922,23 @@ fn dotted_symbols_survive_object_emission_and_linking() {
     assert_eq!(output.status.code(), Some(0));
 }
 
-#[cfg(feature = "llvm-backend")]
 #[test]
-fn user_std_struct_method_and_std_print_have_distinct_symbols() {
-    let source = concat!(
-        "// stdout: 37\n",
-        "from std import print;\n",
-        "struct std { i32 value; }\n",
-        "impl std { fn print(&self) -> i32 { return self.value; } }\n",
-        "#[entry] fn main() -> u8 {\n",
-        "    let std item = std(value = 1);\n",
-        "    if item.print() != 1 { return 1; }\n",
-        "    print(37);\n",
-        "    return 0;\n",
-        "}\n",
-    );
-    for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
-        assert_eq!(compile_and_run_with(source, args), 0);
-    }
+fn a_struct_cannot_take_the_name_of_the_std_root() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("root.xe");
+    std::fs::write(
+        &source,
+        "struct std { i32 value; }\n#[entry] fn main() {}\n",
+    )
+    .expect("write source");
+    Command::cargo_bin("xenonc")
+        .expect("cargo_bin xenonc")
+        .args(["check", source.to_str().expect("utf8 path")])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "`std` is the root of the standard library",
+        ));
 }
 
 #[cfg(feature = "llvm-backend")]

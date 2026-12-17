@@ -184,7 +184,7 @@ impl<'a> Parser<'a> {
             }
             first_declaration.get_or_insert(token.span);
             if self.at(TokenKind::Export) {
-                program.exports.push(self.parse_export()?);
+                program.exports.extend(self.parse_export()?);
                 continue;
             }
             if self.at(TokenKind::Let) || self.at(TokenKind::Var) {
@@ -378,29 +378,47 @@ impl<'a> Parser<'a> {
         ))
     }
 
-    /// Parses `export <name> [as <name>] from <path>;`.
-    fn parse_export(&mut self) -> ParseResult<Export> {
+    /// Parses `export <name> [as <name>], ... from <path>;`: one
+    /// [`Export`] per name. Like an import list, the list may span lines
+    /// and end with a comma before `from`.
+    fn parse_export(&mut self) -> ParseResult<Vec<Export>> {
         let start = self.expect(TokenKind::Export)?.span.start;
-        if self.at(TokenKind::Star) {
-            return Err(self.error("there is no `export *`: export each name"));
-        }
-        let name = self.parse_ident("a name to export")?;
-        let alias = self.parse_alias()?;
-        if !self.at_from() {
-            return Err(self.error(format!(
-                "expected `from` after `export {}`",
-                alias.as_ref().unwrap_or(&name).name
-            )));
+        let mut names = Vec::new();
+        loop {
+            if self.at(TokenKind::Star) {
+                return Err(self.error("there is no `export *`: export each name"));
+            }
+            let name = self.parse_ident("a name to export")?;
+            let alias = self.parse_alias()?;
+            let last = alias.clone().unwrap_or_else(|| name.clone());
+            names.push((name, alias));
+            if self.at_from() {
+                break;
+            }
+            if !self.eat(TokenKind::Comma) {
+                return Err(ParseError::new(
+                    format!("expected `,` or `from` after `{}`", last.name),
+                    Span::new(last.span.end, last.span.end),
+                ));
+            }
+            // A trailing comma before `from`.
+            if self.at_from() {
+                break;
+            }
         }
         self.advance();
         let from = self.parse_module_path()?;
         self.expect_semicolon_after(from.segments.last().expect("one segment"))?;
-        Ok(Export {
-            name,
-            alias,
-            from,
-            span: self.span_since(start),
-        })
+        let span = self.span_since(start);
+        Ok(names
+            .into_iter()
+            .map(|(name, alias)| Export {
+                name,
+                alias,
+                from: from.clone(),
+                span,
+            })
+            .collect())
     }
 
     /// Parses `impl <name> { <functions> }`.

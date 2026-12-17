@@ -7,6 +7,7 @@
 
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast;
+use crate::frontend::modules::Reach;
 use crate::middle::ops::IndirectionKind;
 use crate::middle::thir::{Expr, ExprKind};
 use crate::source::Span;
@@ -140,9 +141,11 @@ impl FnCtxt<'_, '_> {
                     name: name.to_owned(),
                     span,
                 };
-                let (decl, _) = globals
-                    .resolver
-                    .resolve_in_module(self.module, &path, &[ident])?;
+                let reach = self.path_reach(base);
+                let (decl, _) =
+                    globals
+                        .resolver
+                        .resolve_in_module(self.module, &path, &reach, &[ident])?;
                 let written = format!("{}.{name}", written_path(base));
                 return Err(not_a_value(written, &decl, span));
             }
@@ -234,10 +237,13 @@ impl FnCtxt<'_, '_> {
                     name: name.to_owned(),
                     span: *name_span,
                 };
-                let (decl, _) =
-                    self.globals
-                        .resolver
-                        .resolve_in_module(self.module, &path, &[ident])?;
+                let reach = self.path_reach(receiver);
+                let (decl, _) = self.globals.resolver.resolve_in_module(
+                    self.module,
+                    &path,
+                    &reach,
+                    &[ident],
+                )?;
                 if named.is_empty() {
                     return self.call_decl(Some(decl), name, args, span);
                 }
@@ -317,6 +323,13 @@ impl FnCtxt<'_, '_> {
             Some(Decl::Struct(id)) => Ok(Some(self.globals.struct_ty(id))),
             _ => Ok(None),
         }
+    }
+
+    /// How far the module path `expr` reaches, from the import of its
+    /// first name.
+    fn path_reach(&self, expr: &ast::Expr) -> Reach {
+        let segments = expr.path_segments().expect("a path of names");
+        self.globals.resolver.reach(self.module, &segments[0].name)
     }
 
     /// What a path `a.b.c` names, when it is a whole path of declarations

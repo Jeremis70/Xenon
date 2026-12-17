@@ -34,7 +34,8 @@ the file did not import gets a hint: "`print` is not defined; it's in std:
 
 ## The API file
 
-`std.xe` holds only `export` lines; they are the whole public API of std:
+`std.xe` holds only `export` lines; they are the whole public API of std.
+A line may list several names (`export Map, Set from std.collections;`):
 
 ```sketch
 export print from std.io;
