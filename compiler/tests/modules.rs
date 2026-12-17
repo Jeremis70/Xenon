@@ -12,7 +12,8 @@
 //!   one `// error: <message> @ <file>:<line>` gives; `<file>` is relative
 //!   to the case's folder.
 //! - `// warning: <message> @ <file>:<line>`: one line per warning, all of
-//!   them, in order. Without any, a case must not warn.
+//!   them, in order, in `error` cases too. Without any, a case must not
+//!   warn.
 //! - `// args: <arguments>`: more arguments for `xenonc`. `{case}` is the
 //!   case's folder.
 //! - `// borrowck: places`: check only in the default borrow-check mode.
@@ -137,6 +138,12 @@ fn diagnostics(stderr: &str) -> Vec<Diagnostic> {
 fn xenonc(case: &Path) -> Command {
     let mut command = Command::new(env!("CARGO_BIN_EXE_xenonc"));
     command.current_dir(case);
+    // This checkout's std, whatever the environment names; a case's own
+    // `--std-dir` still wins.
+    command.env(
+        "XENON_STD_DIR",
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../library"),
+    );
     command
 }
 
@@ -203,7 +210,7 @@ fn check(entry: &Path, case: &Path, expected: &Expectation, mode: &str) -> Vec<S
             .all(|(found, wanted)| {
                 same_message(&wanted.0, &found.0) && (&found.1, found.2) == (&wanted.1, wanted.2)
             });
-    if expected.error.is_none() && !same_warnings {
+    if !same_warnings {
         fail(format!(
             "expected warnings {:?}, got {warnings:?}",
             expected.warnings
@@ -447,6 +454,11 @@ fn human_diagnostics_name_files_plainly() {
     let error = human("error_in_imported_file");
     assert!(error.contains("util.xe:2"), "{error}");
     assert!(!error.contains("./util.xe"), "{error}");
+    // Each label shows its own file's line and column, also after text
+    // that takes more bytes than characters.
+    let conflict = human("extern_conflict_utf8");
+    assert!(conflict.contains("─[ b.xe:2:8 ]"), "{conflict}");
+    assert!(conflict.contains("─[ a.xe:2:8 ]"), "{conflict}");
     let warning = human("unused_import");
     assert!(warning.contains("Warning: unused import"), "{warning}");
     assert!(!warning.contains("warning: warning"), "{warning}");

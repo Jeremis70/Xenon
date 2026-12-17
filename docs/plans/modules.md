@@ -234,7 +234,8 @@ summaries, mangling.
   --workspace --all-targets --all-features -- -D warnings`, `cargo fmt
   --all -- --check`, doc-example test, `NEWLY_ACCEPTED`/`NEWLY_REJECTED`
   monotonicity unchanged.
-- Manual: `cargo run -- compile tests/modules/cycle3/main.xe && ./out`,
+- Manual: `cargo run -- compile compiler/tests/modules/cycle_three/main.xe
+  && ./out; echo $?` prints 7, the exit code its header expects,
   `nm out.o | grep xe.` shows `xe.app.parser.helper`, `xe.std.io.print`,
   unmangled `write`.
 - CI on Linux/macOS/Windows for case and platform-file tests.

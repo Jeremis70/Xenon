@@ -1,0 +1,11 @@
+// expect: error
+// error: in `main`: local `x` may be used before it is initialized @ main.xe:10
+// warning: unused import `util` @ main.xe:5
+// The checker passes, so its warnings are shown before the flow error.
+import util;
+
+#[entry]
+fn main() -> u8 {
+    let u8 x;
+    return x;
+}

@@ -58,9 +58,9 @@ This page tracks long-term goals currently listed in project notes.
 
 ## Small fixes
 
-- **`--out-dir` must already exist.** `xenonc compile --out-dir build`
-  fails with "No such file or directory" when `build` is missing; the
-  compiler should create it.
+- **`--out-dir` must already exist.** `xenonc compile main.xe --out-dir
+  build` fails with "No such file or directory" when `build` is missing;
+  the compiler should create it.
 
 ## Borrow check, later
 
