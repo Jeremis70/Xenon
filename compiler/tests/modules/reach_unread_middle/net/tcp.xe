@@ -1,0 +1,2 @@
+// Only an ancestor of `net.tcp.deep`: never read.
+pub fn t() -> u8 { return "broken"; }

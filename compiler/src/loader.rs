@@ -779,6 +779,12 @@ impl Loader<'_> {
                     }
                     break;
                 }
+                // `net.tcp` on the way to `net.tcp.deep`, which the
+                // import reaches: known from the import, not read.
+                if !reach.reaches(&child) && self.by_path.contains_key(&child) {
+                    path = child;
+                    continue;
+                }
                 let Some(child) = self.try_child(&path, segment)? else {
                     break;
                 };

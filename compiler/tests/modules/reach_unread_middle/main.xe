@@ -1,0 +1,6 @@
+// expect: run
+// exit: 2
+import net.tcp.deep;
+
+#[entry]
+fn main() -> u8 { return net.tcp.deep.f(); }
