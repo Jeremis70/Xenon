@@ -1,4 +1,7 @@
-use ariadne::{Color, Label, Report, ReportKind};
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
+
+use ariadne::{Color, Label, Report, ReportKind, Source};
 
 use crate::driver::config::{ColorChoice, ErrorFormat};
 use crate::driver::session::Session;
@@ -34,31 +37,74 @@ struct Diagnostic {
 /// The source map of an emitter without sources.
 static NO_SOURCES: std::sync::LazyLock<SourceMap> = std::sync::LazyLock::new(SourceMap::default);
 
+/// The files of a source map as ariadne reads them, by the path shown,
+/// borrowing their text.
+struct SourceCache<'a> {
+    files: HashMap<String, Source<&'a str>>,
+}
+
+impl<'a> SourceCache<'a> {
+    fn new(sources: &'a SourceMap) -> Self {
+        Self {
+            files: sources
+                .files()
+                .map(|(_, file)| {
+                    (
+                        file.path.display().to_string(),
+                        Source::from(file.text.as_str()),
+                    )
+                })
+                .collect(),
+        }
+    }
+}
+
+impl<'a> ariadne::Cache<String> for SourceCache<'a> {
+    type Storage = &'a str;
+
+    fn fetch(&mut self, id: &String) -> Result<&Source<&'a str>, impl std::fmt::Debug> {
+        self.files
+            .get(id)
+            .ok_or_else(|| format!("Failed to fetch source '{id}'"))
+    }
+
+    fn display<'b>(&self, id: &'b String) -> Option<impl std::fmt::Display + 'b> {
+        Some(id)
+    }
+}
+
 /// Reports diagnostics about the files of a source map in the session's
 /// format. Each span is shown in the file it falls in.
 pub struct Emitter<'a> {
     sources: &'a SourceMap,
     format: ErrorFormat,
     color: ColorChoice,
+    /// What human reports read the files from: built at the first one,
+    /// then shared by all.
+    cache: RefCell<Option<SourceCache<'a>>>,
+    /// How many times `cache` was built.
+    cache_builds: Cell<usize>,
 }
 
 impl<'a> Emitter<'a> {
     /// An emitter for diagnostics located in the files of `sources`.
     pub fn new(session: &Session, sources: &'a SourceMap) -> Self {
+        Self::with_format(sources, session.error_format, session.color)
+    }
+
+    fn with_format(sources: &'a SourceMap, format: ErrorFormat, color: ColorChoice) -> Self {
         Self {
             sources,
-            format: session.error_format,
-            color: session.color,
+            format,
+            color,
+            cache: RefCell::new(None),
+            cache_builds: Cell::new(0),
         }
     }
 
     /// An emitter for errors that are not located in any source.
     pub fn without_source(session: &Session) -> Emitter<'static> {
-        Emitter {
-            sources: &NO_SOURCES,
-            format: session.error_format,
-            color: session.color,
-        }
+        Emitter::with_format(&NO_SOURCES, session.error_format, session.color)
     }
 
     /// Reports a warning at `span`.
@@ -240,11 +286,11 @@ impl<'a> Emitter<'a> {
             ))
         }
         .finish();
-        let cache = ariadne::sources(
-            self.sources
-                .files()
-                .map(|(_, file)| (file.path.display().to_string(), file.text.clone())),
-        );
+        let mut cache = self.cache.borrow_mut();
+        let cache = cache.get_or_insert_with(|| {
+            self.cache_builds.set(self.cache_builds.get() + 1);
+            SourceCache::new(self.sources)
+        });
         if report.eprint(cache).is_err() {
             eprintln!("error: (failed to render rich diagnostic)");
         }
@@ -337,4 +383,26 @@ struct JsonSpan {
     /// The 1-based line of `start`.
     #[serde(skip_serializing_if = "Option::is_none")]
     line: Option<usize>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Human reports share one source cache, however many there are.
+    #[test]
+    fn human_reports_build_the_source_cache_once() {
+        let mut sources = SourceMap::default();
+        let text = "import a;\n".repeat(50);
+        let file = sources.add("main.xe", text);
+        let base = sources.file(file).base;
+        let emitter = Emitter::with_format(&sources, ErrorFormat::Human, ColorChoice::Never);
+        assert_eq!(emitter.cache_builds.get(), 0);
+        for line in 0..50 {
+            let start = base + line * 10;
+            let span = Span::new(start, start + 8);
+            emitter.warning("unused-import", "unused import `a`".to_owned(), span);
+        }
+        assert_eq!(emitter.cache_builds.get(), 1);
+    }
 }
