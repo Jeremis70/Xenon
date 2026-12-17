@@ -120,6 +120,20 @@ impl<'a> Emitter<'a> {
         });
     }
 
+    /// Reports at `span` a warning that `--warnings-as-errors` makes fail
+    /// the build: an error, so that tools reading `"type"` see why.
+    pub fn warning_as_error(&self, code: &'static str, message: String, span: Span) {
+        self.emit(Diagnostic {
+            severity: Severity::Error,
+            code,
+            kind: "warning treated as error",
+            message,
+            span: Some(span),
+            labels: Vec::new(),
+            color: Color::Red,
+        });
+    }
+
     pub fn lex_error(&self, err: &LexError) {
         self.emit(Diagnostic {
             severity: Severity::Error,

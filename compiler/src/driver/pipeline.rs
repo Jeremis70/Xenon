@@ -282,10 +282,14 @@ fn lower_to_runtime_mir(session: &Session, target: &TargetSpec) -> Result<MirPro
         emitter.semantic_error(&error);
         Failure::Reported
     })?;
-    // `--quiet` hides warnings, but not those that fail the build.
-    if !session.quiet || session.warnings_as_errors {
-        for warning in &checked.warnings {
-            emitter.warning(warning.code, warning.message.clone(), warning.span);
+    // `--quiet` hides warnings, but not those that fail the build, which
+    // are errors.
+    for warning in &checked.warnings {
+        let message = warning.message.clone();
+        if session.warnings_as_errors {
+            emitter.warning_as_error(warning.code, message, warning.span);
+        } else if !session.quiet {
+            emitter.warning(warning.code, message, warning.span);
         }
     }
     if session.warnings_as_errors && !checked.warnings.is_empty() {
