@@ -1,0 +1,12 @@
+// expect: run
+// args: --std-dir fake_std
+// exit: 26
+// One `export` line can list several names, each with its own `as`, over
+// several lines with a trailing comma.
+from std import Pair, pair, first, twice, thrice;
+
+#[entry]
+fn main() -> u8 {
+    let Pair p = pair(4, 9);
+    return twice(first(p)) + thrice(p.b) - 9 + 0 * p.a + 0;
+}

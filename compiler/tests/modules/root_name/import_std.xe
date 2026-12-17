@@ -1,0 +1,12 @@
+// expect: run
+// stdout: 5
+// Binding the root itself is fine, and names may contain `std`.
+import std;
+from std import print;
+
+#[entry]
+fn main() {
+    let i128 stdout = 5;
+    print(stdout);
+    if false { std.print(0); }
+}

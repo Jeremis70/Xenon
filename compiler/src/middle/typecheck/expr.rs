@@ -274,6 +274,7 @@ impl FnCtxt<'_, '_> {
                     if let Some(decl @ Decl::Module(_)) = self.lookup(name, span)? {
                         return Err(super::structs::not_a_value(name.clone(), &decl, span));
                     }
+                    self.globals.resolver.check_imported(name, span)?;
                     return Err(SemanticError::UndefinedVariable {
                         name: name.clone(),
                         span,

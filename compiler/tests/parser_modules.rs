@@ -144,8 +144,48 @@ fn exports_parse_and_have_no_star() {
     );
     assert_eq!(
         parse_error("export print std.io;").message,
-        "expected `from` after `export print`"
+        "expected `,` or `from` after `print`"
     );
+    assert_eq!(
+        parse_error("export print, * from std.io;").message,
+        "there is no `export *`: export each name"
+    );
+    assert_eq!(
+        parse_error("export print from std.io").message,
+        "expected `;` after `io`"
+    );
+}
+
+#[test]
+fn export_lists_span_lines_and_rename_each_name() {
+    let program = parse(
+        "export Map, Set as HashSet, List from std.collections;\n\
+         export\n    print,\n    write as put,\nfrom std.io;\n",
+    );
+    let names: Vec<(&str, &str, String)> = program
+        .exports
+        .iter()
+        .map(|export| {
+            (
+                export.name.name.as_str(),
+                export.public().name.as_str(),
+                export.from.dotted(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [
+            ("Map", "Map", "std.collections".to_owned()),
+            ("Set", "HashSet", "std.collections".to_owned()),
+            ("List", "List", "std.collections".to_owned()),
+            ("print", "print", "std.io".to_owned()),
+            ("write", "put", "std.io".to_owned()),
+        ]
+    );
+    let error = parse_error("export Map\n    Set from std.collections;");
+    assert_eq!(error.message, "expected `,` or `from` after `Map`");
+    assert_eq!(error.span.start, "export Map".len());
     // An export is a declaration: imports still come before it.
     assert_eq!(
         parse_error("export print from std.io;\nimport net;").message,

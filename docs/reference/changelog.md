@@ -13,14 +13,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   one entry file. `import net.http;`, `import net.http as h;`,
   `from geo import Rect, area as a;` and `from geo import *;`, with paths
   such as `net.http.get()` and `geo.Rect(width = 1)` in code and types.
-  Import cycles are allowed. `pub` makes a declaration, a field or an
+  Import cycles are allowed. `import net.tcp;` binds `net` but reaches only
+  `net.tcp` and below; `import net;` reaches all of `net/`. Nothing can be
+  named `std`, the standard library's root. `pub` makes a declaration, a field or an
   `impl` member usable from the other files of the package; without it, it
   stays in its file. Unused imports are warnings. Symbols carry the module
   path (`xe.app.net.http.get`). See
   [Modules and Imports](../language/modules-and-imports.md).
 - The standard library is Xenon source in `library/`, found with
   `--std-dir`, `XENON_STD_DIR`, or next to the compiler. Its API file
-  `std.xe` lists what other packages see, with `export` lines.
+  `std.xe` lists what other packages see, with `export` lines
+  (`export Map, Set from std.collections;`).
 - Diagnostics name the file of each error and label; JSON diagnostics
   gain `file` and `line`, and warnings have `"type": "warning"`.
 - C-compatible `extern fn` declarations with `signext`/`zeroext`, dotted

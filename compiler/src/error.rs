@@ -341,6 +341,18 @@ pub enum SemanticError {
         item: Option<String>,
         span: Span,
     },
+    #[error("`{path}` is not imported: add `import {import};`")]
+    NotImported {
+        path: String,
+        import: String,
+        span: Span,
+    },
+    #[error(
+        "`{name}` is the root of the standard library, so nothing else can take its name; choose another"
+    )]
+    RootName { name: String, span: Span },
+    #[error("`{name}` is a module; add `import {name};` at the top")]
+    ModuleNotImported { name: String, span: Span },
     #[error("a file cannot import itself (`{module}`)")]
     SelfImport { module: String, span: Span },
     #[error("`{name}` is both imported and declared in this file; rename the import with `as`")]
@@ -621,6 +633,9 @@ impl SemanticError {
             | SemanticError::ExportNotPub { span, .. }
             | SemanticError::DuplicateExport { span, .. }
             | SemanticError::NotExported { span, .. }
+            | SemanticError::NotImported { span, .. }
+            | SemanticError::RootName { span, .. }
+            | SemanticError::ModuleNotImported { span, .. }
             | SemanticError::PrivateItem { span, .. }
             | SemanticError::InternalModule { span, .. }
             | SemanticError::SelfImport { span, .. }

@@ -1,0 +1,6 @@
+// expect: error
+// error: `net` is a module; add `import net;` at the top @ main.xe:5
+#[entry]
+fn main() -> u8 {
+    return net.udp.u();
+}

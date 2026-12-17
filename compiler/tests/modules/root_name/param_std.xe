@@ -1,0 +1,6 @@
+// expect: error
+// error: `std` is the root of the standard library, so nothing else can take its name; choose another @ param_std.xe:3
+fn f(u8 std) -> u8 { return std; }
+
+#[entry]
+fn main() -> u8 { return f(1); }

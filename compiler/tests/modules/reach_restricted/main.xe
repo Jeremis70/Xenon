@@ -1,0 +1,10 @@
+// expect: error
+// error: `net.udp` is not imported: add `import net.udp;` @ main.xe:9
+// `import net.tcp;` binds `net`, but through it reaches only `net.tcp`.
+// `net/udp.xe` is not even read: its syntax error is never reported.
+import net.tcp;
+
+#[entry]
+fn main() -> u8 {
+    return net.tcp.t() + net.udp.u();
+}

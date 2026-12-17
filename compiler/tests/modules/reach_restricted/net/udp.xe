@@ -1,0 +1,2 @@
+// Never loaded: nothing imports it.
+pub fn u() -> u8 { return "not even parsed"; }

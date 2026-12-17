@@ -1,0 +1,12 @@
+// expect: error
+// error: `net.udp` is not imported: add `import net.udp;` @ main.xe:11
+// `other.xe` loads `net/udp.xe`; this file still reaches only what its
+// own imports reach.
+import net.tcp;
+import other;
+
+#[entry]
+fn main() -> u8 {
+    let u8 fine = other.via();
+    return net.tcp.t() + net.udp.u() + fine;
+}

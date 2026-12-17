@@ -1,0 +1,3 @@
+pub struct Pair { pub u8 a; pub u8 b; }
+pub fn make(u8 a, u8 b) -> Pair { return Pair(a = a, b = b); }
+pub fn first(Pair p) -> u8 { return p.a; }

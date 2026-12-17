@@ -1,0 +1,11 @@
+// expect: run
+// exit: 14
+// Two imports of `net` combine; below an imported module, everything is
+// reached (`net.tcp.sub`).
+import net.tcp;
+import net.http;
+
+#[entry]
+fn main() -> u8 {
+    return net.tcp.t() + net.tcp.sub.s() + net.http.h();
+}

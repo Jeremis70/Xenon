@@ -523,6 +523,9 @@ impl<'a> StructItems<'a> {
                     })
                     .collect();
                 let decl = resolver.resolve_path(module, &idents)?;
+                if decl.is_none() {
+                    resolver.check_imported(&segments[0], ty.span)?;
+                }
                 self.named_type(resolver, &segments.join("."), decl, ty.span)?
             }
         })
