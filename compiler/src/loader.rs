@@ -44,6 +44,8 @@ pub enum LoadError {
         user_path: PathBuf,
         root_path: PathBuf,
     },
+    /// A module path without any name.
+    EmptyPath,
     /// No standard library in any of the places searched.
     StdNotFound { tried: Vec<(PathBuf, &'static str)> },
     /// A file could not be read.
@@ -72,6 +74,7 @@ impl fmt::Display for LoadError {
                 path.display()
             ),
             LoadError::NotAFile { path } => write!(f, "`{}` is not a file", path.display()),
+            LoadError::EmptyPath => write!(f, "a module path needs at least one name"),
             LoadError::RootClash {
                 root,
                 user_path,
@@ -149,7 +152,9 @@ pub struct ModuleLocation {
 /// last segment, then the last one's file and folder. At least one of the
 /// two must exist.
 pub fn locate_module(root: &Path, segments: &[&str]) -> Result<ModuleLocation, LoadError> {
-    let (last, parents) = segments.split_last().expect("a module path has a segment");
+    let Some((last, parents)) = segments.split_last() else {
+        return Err(LoadError::EmptyPath);
+    };
     let module = segments.join(".");
     let mut tried = root.to_path_buf();
     for parent in parents {
@@ -178,6 +183,9 @@ pub fn locate_module(root: &Path, segments: &[&str]) -> Result<ModuleLocation, L
     }
 
     let file_name = format!("{last}.{EXTENSION}");
+    // An exact folder is the module even beside a file spelled with
+    // another case (`Net.xe` next to `net/`): that file is another name.
+    let exact_folder = matches!(entry(&dir, last), Entry::Exact) && dir.join(last).is_dir();
     let file = match entry(&dir, &file_name) {
         Entry::Exact if dir.join(&file_name).is_file() => Some(dir.join(&file_name)),
         Entry::Exact => {
@@ -185,6 +193,7 @@ pub fn locate_module(root: &Path, segments: &[&str]) -> Result<ModuleLocation, L
                 path: dir.join(&file_name),
             });
         }
+        Entry::OtherCase(_) if exact_folder => None,
         Entry::OtherCase(found) => {
             return Err(LoadError::WrongCase {
                 module,
@@ -361,6 +370,9 @@ struct Loader<'a> {
     looked_up: BTreeSet<String>,
     /// Modules on disk named beyond what their import reaches.
     unreached: BTreeSet<ModPath>,
+    /// Why a module a path may name was not found, when its name is
+    /// spelled with another case on disk.
+    case_errors: BTreeMap<ModPath, String>,
 }
 
 /// Loads the entry file and every module it reaches through imports, in a
@@ -390,6 +402,7 @@ pub fn load_program(
         unimported: BTreeSet::new(),
         looked_up: BTreeSet::new(),
         unreached: BTreeSet::new(),
+        case_errors: BTreeMap::new(),
     };
     let tree = loader.load(entry);
     *sources = loader.sources;
@@ -417,6 +430,7 @@ impl Loader<'_> {
             entry: root,
             unimported: std::mem::take(&mut self.unimported),
             unreached: std::mem::take(&mut self.unreached),
+            case_errors: std::mem::take(&mut self.case_errors),
         })
     }
 
@@ -524,6 +538,12 @@ impl Loader<'_> {
                 self.add_module(path.clone(), location.file)?;
                 Ok(true)
             }
+            // The name may still be a declaration; if it is not, the
+            // misspelled file is the better error.
+            Err(error @ LoadError::WrongCase { .. }) => {
+                self.case_errors.insert(path.clone(), error.to_string());
+                Ok(false)
+            }
             Err(_) => Ok(false),
         }
     }
@@ -533,6 +553,12 @@ impl Loader<'_> {
     /// after an imported module.
     fn load_imports_of(&mut self, id: ModuleId) -> Result<(), ProgramError> {
         let imports = self.modules[id].program.imports.clone();
+        // A file of the user's package sees only std's API file: the
+        // modules behind it are refused by name resolution, never read for
+        // it.
+        let from_app = self.modules[id].path.package == Package::App;
+        let hidden =
+            |path: &ModPath| from_app && path.package == Package::Std && !path.is_package_root();
         // The names this file binds to modules: the module each names, and
         // how far it reaches.
         let mut roots: BTreeMap<String, (ModPath, Reach)> = BTreeMap::new();
@@ -555,6 +581,9 @@ impl Loader<'_> {
                     // `import net.tcp;` binds `net`: every prefix must exist.
                     for (len, segment) in import.path.segments.iter().enumerate() {
                         let prefix = ModPath::from_import(segments[..=len].to_vec());
+                        if hidden(&prefix) {
+                            break;
+                        }
                         self.require(&prefix, import.path.span.to(segment.span))?;
                     }
                     let reach = if segments.len() == 1 {
@@ -568,6 +597,7 @@ impl Loader<'_> {
                         reach,
                     );
                 }
+                _ if hidden(&path) => {}
                 ImportKind::Module { alias: Some(alias) } => {
                     self.require(&path, import.path.span)?;
                     bind(alias.name.clone(), path, Reach::All);
@@ -591,7 +621,22 @@ impl Loader<'_> {
             self.require(&ModPath::from_import(segments), export.from.span)?;
         }
         let tokens = self.tokens.remove(&id).unwrap_or_default();
-        for chain in module_chains(&tokens) {
+        // The paths of the file's own imports and exports are not uses of
+        // the names they bind.
+        let program = &self.modules[id].program;
+        let directives: Vec<Span> = (program.imports.iter().map(|import| import.span))
+            .chain(program.exports.iter().map(|export| export.span))
+            .collect();
+        let chains: Vec<Vec<String>> = module_chains(&ungroup(&tokens))
+            .into_iter()
+            .filter(|(start, _)| {
+                !directives
+                    .iter()
+                    .any(|span| span.start <= *start && *start < span.end)
+            })
+            .map(|(_, chain)| chain)
+            .collect();
+        for chain in chains {
             let (root, rest) = chain.split_first().expect("a chain has a root");
             let Some((path, reach)) = roots.get(root) else {
                 // `net.udp` without importing `net`: if `net` is a module
@@ -604,6 +649,9 @@ impl Loader<'_> {
             let mut path = path.clone();
             for segment in rest {
                 let child = path.child(segment);
+                if hidden(&child) {
+                    break;
+                }
                 // Beyond what the import reaches, the path is an error
                 // later; its file is not loaded.
                 if !reach.passes(&child) {
@@ -622,9 +670,49 @@ impl Loader<'_> {
     }
 }
 
+/// `tokens` without the grouping parentheses around a path of names:
+/// `(net).tcp` is the path `net.tcp`, as the parser reads it. A `(` after
+/// a name, `)` or `]` is a call or an index, and stays.
+fn ungroup(tokens: &[Token]) -> Vec<Token> {
+    let mut tokens = tokens.to_vec();
+    loop {
+        let mut removed = false;
+        let mut index = 0;
+        while index < tokens.len() {
+            let grouping = tokens[index].kind == TokenKind::LParen
+                && !(index > 0
+                    && matches!(
+                        tokens[index - 1].kind,
+                        TokenKind::Ident | TokenKind::RParen | TokenKind::RBracket
+                    ));
+            if grouping {
+                let inner = tokens[index + 1..]
+                    .iter()
+                    .take_while(|t| matches!(t.kind, TokenKind::Ident | TokenKind::Period))
+                    .count();
+                let close = index + 1 + inner;
+                if inner > 0
+                    && tokens
+                        .get(close)
+                        .is_some_and(|t| t.kind == TokenKind::RParen)
+                {
+                    tokens.remove(close);
+                    tokens.remove(index);
+                    removed = true;
+                    continue;
+                }
+            }
+            index += 1;
+        }
+        if !removed {
+            return tokens;
+        }
+    }
+}
+
 /// Every chain of names `root.a.b` in `tokens` that is not itself after a
-/// `.`.
-fn module_chains(tokens: &[Token]) -> Vec<Vec<String>> {
+/// `.`, with where it starts.
+fn module_chains(tokens: &[Token]) -> Vec<(usize, Vec<String>)> {
     let name = |token: &Token| token.ident_value().ok().map(str::to_owned);
     let mut chains = Vec::new();
     for (index, token) in tokens.iter().enumerate() {
@@ -649,7 +737,7 @@ fn module_chains(tokens: &[Token]) -> Vec<Vec<String>> {
             next += 2;
         }
         if chain.len() > 1 {
-            chains.push(chain);
+            chains.push((token.span.start, chain));
         }
     }
     chains

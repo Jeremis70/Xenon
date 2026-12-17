@@ -177,3 +177,19 @@ fn std_is_searched_in_order_and_explicit_choices_are_final() {
         Ok(present.path().to_path_buf())
     );
 }
+
+#[test]
+fn an_empty_module_path_is_an_error_not_a_panic() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    assert_eq!(locate_module(dir.path(), &[]), Err(LoadError::EmptyPath));
+}
+
+#[test]
+fn an_exact_folder_wins_over_a_file_spelled_otherwise() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    touch(&dir.path().join("Net.xe"));
+    fs::create_dir(dir.path().join("net")).expect("mkdir");
+    let location = locate_module(dir.path(), &["net"]).expect("the folder is the module");
+    assert_eq!(location.file, None);
+    assert_eq!(location.folder, Some(dir.path().join("net")));
+}

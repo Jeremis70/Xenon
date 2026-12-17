@@ -1,0 +1,6 @@
+// expect: error
+// error: no module `net.tcp`: `tcp.xe` is spelled `Tcp.xe` on disk (`net/Tcp.xe`); the case of a path must match exactly @ main.xe:6
+import net;
+
+#[entry]
+fn main() -> u8 { return net.tcp.f() + net.udp.other(); }

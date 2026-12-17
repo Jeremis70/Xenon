@@ -1,0 +1,8 @@
+// expect: run
+// exit: 5
+// `net/` is spelled exactly; `Net.xe` beside it is another name, not a
+// misspelled `net.xe`.
+import net.http;
+
+#[entry]
+fn main() -> u8 { return net.http.get(); }

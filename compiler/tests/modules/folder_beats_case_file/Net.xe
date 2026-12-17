@@ -1,0 +1,2 @@
+// Not `net.xe`: the module `net` is the folder.
+pub fn wrong() {}

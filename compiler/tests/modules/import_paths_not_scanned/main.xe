@@ -1,0 +1,8 @@
+// expect: run
+// exit: 3
+// The path of an import is not a use of the names it binds: `net.tcp`
+// here does not mean `net.tcp.tcp` through the alias `net`.
+import net.tcp as net;
+
+#[entry]
+fn main() -> u8 { return net.f(); }

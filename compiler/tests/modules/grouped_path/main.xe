@@ -1,0 +1,7 @@
+// expect: run
+// exit: 8
+// Grouping parentheses do not hide a path: `(net).tcp` is `net.tcp`.
+import net;
+
+#[entry]
+fn main() -> u8 { return (net).tcp.f() + ((net).tcp).f(); }

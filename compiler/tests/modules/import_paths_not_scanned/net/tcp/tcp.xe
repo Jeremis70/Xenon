@@ -1,0 +1,2 @@
+// Nothing names `net.tcp.tcp`: never read.
+pub fn g() -> u8 { return "broken"; }
