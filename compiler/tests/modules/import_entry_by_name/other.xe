@@ -1,5 +1,9 @@
 // expect: run
 // exit: 12
+// symbol: T xe.app.start
+// symbol: T xe.app.main.helper
+// symbol: T xe.app.parser.parse
+// no symbol: xe.app.helper
 // A second program from the same folder: here `main.xe` is an ordinary
 // module, `main`. Its entry cannot be called `main` too: a module and a
 // declaration of the same namespace cannot share a name.

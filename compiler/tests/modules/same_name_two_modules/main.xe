@@ -1,0 +1,21 @@
+// expect: run
+// exit: 22
+// symbol: T xe.app.main
+// symbol: T xe.app.helper
+// symbol: T xe.app.a.helper
+// symbol: T xe.app.net.http.helper
+// symbol: T xe.app.net.http.Rect.area
+// symbol: U abs
+// One name in three modules: three functions, three symbols. The C name
+// `abs`, declared twice with one signature, stays unmangled.
+import a;
+import net.http;
+
+fn helper() -> u8 { return 4; }
+
+#[entry]
+fn main() -> u8 {
+    let net.http.Rect r = net.http.Rect(width = 3);
+    // 4 + 1 + 2 + (9 + 1) + 5
+    return helper() + a.helper() + net.http.helper() + r.area() + a.distance(-5);
+}
