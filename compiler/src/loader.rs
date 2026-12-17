@@ -440,7 +440,11 @@ impl Loader<'_> {
                     },
                     span: None,
                 })?;
-                let id = self.sources.add(file, text);
+                // Shown as `util.xe`, like the entry file, not `./util.xe`.
+                let shown = file
+                    .strip_prefix(".")
+                    .map_or(file.clone(), Path::to_path_buf);
+                let id = self.sources.add(shown, text);
                 let source = self.sources.file(id);
                 let tokens = lex_at(&source.text, source.base)
                     .map_err(|error| ProgramError::Syntax(Diagnosed::Lex(error)))?;

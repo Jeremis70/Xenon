@@ -1,0 +1,10 @@
+// expect: run
+// exit: 5
+// symbol: U abs
+import a;
+import c;
+
+#[entry]
+fn main() -> u8 {
+    return (c.f() + a.abs(-2)) as u8;
+}

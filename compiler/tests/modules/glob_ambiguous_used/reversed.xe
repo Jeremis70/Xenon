@@ -1,0 +1,10 @@
+// expect: error
+// error: `f` is ambiguous: both `a.*` and `b.*` bring it; import it by name, or rename one with `as` @ reversed.xe:9
+// The same imports in the other order give the same message.
+from b import *;
+from a import *;
+
+#[entry]
+fn main() -> u8 {
+    return ga() + gb() + f();
+}

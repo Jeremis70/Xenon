@@ -1,0 +1,1 @@
+pub extern fn abs(i32 x) -> i32;

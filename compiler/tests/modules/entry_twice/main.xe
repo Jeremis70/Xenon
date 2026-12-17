@@ -1,0 +1,7 @@
+// expect: error
+// error: multiple `#[entry]` functions: a program has one entry point @ main.xe:7
+#[entry]
+fn a() {}
+
+#[entry]
+fn b() {}

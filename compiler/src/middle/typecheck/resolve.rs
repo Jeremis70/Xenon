@@ -285,6 +285,20 @@ impl<'a> Resolver<'a> {
                     });
                 }
                 let public = export.public();
+                // `export print as io from std.io;` would make `std.io`
+                // name both a module and a function.
+                if let Some(NsEntry {
+                    decl: Decl::Module(child),
+                    ..
+                }) = self.namespaces[module].get(&public.name)
+                {
+                    return Err(SemanticError::ModuleItemClash {
+                        name: public.name.clone(),
+                        what: entry.decl.describe(),
+                        module: child.to_string(),
+                        span: public.span,
+                    });
+                }
                 let decl = entry.decl.clone();
                 if let Some(first) = api.get(&public.name)
                     && !self.same(&first.decl, &decl)
@@ -530,6 +544,8 @@ impl<'a> Resolver<'a> {
                 found.push((decl, glob));
             }
         }
+        // Import order never decides, not even the order of a message.
+        found.sort_by(|(_, a), (_, b)| a.path.cmp(&b.path));
         match found.as_slice() {
             [] => Ok(None),
             [(decl, _)] => {

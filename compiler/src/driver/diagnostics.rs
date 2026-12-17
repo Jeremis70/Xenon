@@ -194,12 +194,16 @@ impl<'a> Emitter<'a> {
             Severity::Error => ReportKind::Error,
             Severity::Warning => ReportKind::Warning,
         };
+        // ariadne already writes "Warning:"; an error names its kind.
+        let headline = match diagnostic.severity {
+            Severity::Error => format!("{}: {}", diagnostic.kind, diagnostic.message),
+            Severity::Warning => diagnostic.message.clone(),
+        };
         let Some(primary) = diagnostic.span.and_then(|span| self.locate(span)) else {
-            eprintln!("{}: {}", diagnostic.kind, diagnostic.message);
+            eprintln!("{headline}");
             return;
         };
         let Diagnostic {
-            kind,
             message,
             labels,
             color,
@@ -207,7 +211,7 @@ impl<'a> Emitter<'a> {
         } = diagnostic;
         let builder = Report::build(report_kind, primary.clone())
             .with_config(self.config())
-            .with_message(format!("{kind}: {message}"));
+            .with_message(headline);
         let report = if labels.is_empty() {
             builder.with_label(Label::new(primary).with_message(message).with_color(color))
         } else {
