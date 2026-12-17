@@ -1660,7 +1660,9 @@ fn method_call_parses() {
     assert!(message.contains("invalid assignment target"), "{message}");
     let (message, _) = parse_error("fn f(){ r.scale(2) = 1; }");
     assert!(message.contains("invalid assignment target"), "{message}");
-    let (message, _) = parse_error("fn f(){ r.scale(k = 2); }");
+    // After a path of names, `geo.Rect(width = 1)` may build a struct
+    // through a module; the type checker decides.
+    let (message, _) = parse_error("fn f(){ r().scale(k = 2); }");
     assert_eq!(
         message,
         "named arguments are only allowed when building a struct"

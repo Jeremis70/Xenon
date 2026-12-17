@@ -85,9 +85,7 @@ impl FnCtxt<'_, '_> {
             Ast::Ident(_) | Ast::Deref(_) => self.check_place(expr),
             Ast::Field { base, index } => self.check_field(base, *index, Access::Value, span),
             Ast::Member { base, name, .. } => self.check_member(base, name, Access::Value, span),
-            Ast::MethodCall(call) => {
-                self.check_method_call(&call.receiver, &call.name, &call.args, span)
-            }
+            Ast::MethodCall(call) => self.check_method_call(call, span),
             Ast::NamedCall { name, args } => match self.lookup(name, span)? {
                 Some(Decl::Struct(id)) => {
                     let ty = self.globals.struct_ty(id);
@@ -269,16 +267,18 @@ impl FnCtxt<'_, '_> {
         let span = expr.span;
         match &expr.kind {
             Ast::Ident(name) => {
-                let binding = self.scopes.lookup(name).ok_or_else(|| {
+                let Some(binding) = self.scopes.lookup(name) else {
                     if name == SELF_NAME {
-                        SemanticError::SelfOutsideMethod { span }
-                    } else {
-                        SemanticError::UndefinedVariable {
-                            name: name.clone(),
-                            span,
-                        }
+                        return Err(SemanticError::SelfOutsideMethod { span });
                     }
-                })?;
+                    if let Some(decl @ Decl::Module(_)) = self.lookup(name, span)? {
+                        return Err(super::structs::not_a_value(name.clone(), &decl, span));
+                    }
+                    return Err(SemanticError::UndefinedVariable {
+                        name: name.clone(),
+                        span,
+                    });
+                };
                 Ok(Expr {
                     kind: ExprKind::Binding(binding),
                     ty: self.bindings[binding].ty.clone(),

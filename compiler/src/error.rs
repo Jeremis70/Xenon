@@ -373,6 +373,14 @@ pub enum SemanticError {
         what: &'static str,
         span: Span,
     },
+    #[error("`{name}` is {what}, not a value")]
+    NotAValue {
+        name: String,
+        what: &'static str,
+        span: Span,
+    },
+    #[error("named arguments are only allowed when building a struct")]
+    NamedArgsOnMethod { span: Span },
     #[error("`{name}` is {what}, not a type")]
     NotAType {
         name: String,
@@ -622,6 +630,8 @@ impl SemanticError {
             | SemanticError::NotDefinedInStd { span, .. }
             | SemanticError::ModuleNotValue { span, .. }
             | SemanticError::NotAType { span, .. }
+            | SemanticError::NotAValue { span, .. }
+            | SemanticError::NamedArgsOnMethod { span }
             | SemanticError::VariableShadowsModule { span, .. }
             | SemanticError::ImplOutsideModule { span, .. }
             | SemanticError::PrivateMember { span, .. } => Some(*span),

@@ -443,6 +443,32 @@ pub struct Expr {
     pub span: Span,
 }
 
+impl Expr {
+    /// The names of a path `a.b.c`, each with its span, if this
+    /// expression is one: a name, or a member of a path.
+    pub fn path_segments(&self) -> Option<Vec<Ident>> {
+        match &self.kind {
+            ExprKind::Ident(name) => Some(vec![Ident {
+                name: name.clone(),
+                span: self.span,
+            }]),
+            ExprKind::Member {
+                base,
+                name,
+                name_span,
+            } => {
+                let mut segments = base.path_segments()?;
+                segments.push(Ident {
+                    name: name.clone(),
+                    span: *name_span,
+                });
+                Some(segments)
+            }
+            _ => None,
+        }
+    }
+}
+
 /// `<receiver>.<name>(<args>)`. Whether `receiver` is a value or names a
 /// struct is for the type checker to say.
 #[derive(Debug, Clone)]
@@ -451,11 +477,18 @@ pub struct MethodCall {
     pub name: String,
     pub name_span: Span,
     pub args: Vec<Expr>,
+    /// Named arguments, as in `geo.Rect(width = 1)`: only for building a
+    /// struct named through a module. The parser accepts them only after a
+    /// path of names; one of the two lists is empty.
+    pub named: Vec<NamedArg>,
 }
 
 impl PartialEq for MethodCall {
     fn eq(&self, other: &Self) -> bool {
-        self.receiver == other.receiver && self.name == other.name && self.args == other.args
+        self.receiver == other.receiver
+            && self.name == other.name
+            && self.args == other.args
+            && self.named == other.named
     }
 }
 
