@@ -243,41 +243,25 @@ fn both_std_platform_files_type_check_on_any_host() {
     }
 }
 
+/// One file declares an extern once: a repeat is a duplicate, whatever its
+/// signature or visibility. Repeats across modules are in the module
+/// fixtures (`extern_same`, `extern_unit_result`, `extern_conflict`).
 #[test]
-fn identical_extern_declarations_share_a_function() {
-    let program = check(
+fn an_extern_declared_twice_in_one_file_is_a_duplicate() {
+    for source in [
         "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;
          extern fn write(i32 output, *u8 bytes, usize length) -> isize;",
-    )
-    .expect("identical extern declarations should share one function");
-    assert_eq!(program.functions.len(), 1);
-}
-
-#[test]
-fn omitted_and_explicit_unit_extern_results_are_equivalent() {
-    for source in [
         "extern fn f(); extern fn f() -> ();",
-        "extern fn f() -> (); extern fn f();",
+        "extern fn write(i32 fd); extern fn write(i64 fd);",
+        "extern fn f(); pub extern fn f();",
+        "pub extern fn f(); extern fn f();",
     ] {
-        let program = check(source).expect("unit extern declarations should share one function");
-        assert_eq!(program.functions.len(), 1);
+        let err = error(source);
+        assert!(
+            matches!(err, SemanticError::DuplicateFunction { ref name, .. } if name == "f" || name == "write"),
+            "{source}: unexpected error: {err}"
+        );
     }
-}
-
-#[test]
-fn conflicting_extern_declarations_name_both_signatures() {
-    let err = error("extern fn write(i32 fd); extern fn write(i64 fd);");
-    assert!(
-        matches!(
-            err,
-            SemanticError::ConflictingExtern {
-                ref first_signature,
-                ref signature,
-                ..
-            } if first_signature == "fn(i32) -> ()" && signature == "fn(i64) -> ()"
-        ),
-        "unexpected error: {err}"
-    );
 }
 
 #[test]

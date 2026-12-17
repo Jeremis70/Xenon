@@ -1,0 +1,7 @@
+// expect: ok
+// No result and `-> ()` are the same signature.
+import a;
+import b;
+
+#[entry]
+fn main() { a.a(); b.b(); }

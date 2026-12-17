@@ -1,6 +1,6 @@
-// expect: run
-// exit: 5
-// symbol: U abs
+// expect: error
+// error: function `abs` is defined more than once @ c.xe:3
+// `a.xe` declares the same C function once: that is allowed.
 import a;
 import c;
 

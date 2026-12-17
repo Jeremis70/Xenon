@@ -23,16 +23,17 @@ result (the unit type `()`). Unsupported types are compile errors:
   an explicit pointer.
 - C variadic declarations using `...` are not supported yet.
 
-Repeated `extern fn` declarations with the same name and signature refer to
-one linker symbol, in one module or across modules: a C name is global to
-the program. Signatures are compared once their types are resolved, each in
+A module declares an `extern fn` once: a second declaration of the same
+name in one module is a duplicate, like two functions of one name, whatever
+the signatures or `pub`. Declarations with the same name and signature in
+several modules refer to one linker symbol: a C name is global to the
+program. Signatures are compared once their types are resolved, each in
 its own file: `*S` and `*T` agree when `T` is `S` imported under another
 name, and two structs both written `S` in different files do not. No result
 and `-> ()` are the same. Declarations with different signatures are errors that
 identify both signatures and point at both declarations, in whichever files
 they are. An `extern fn` follows the visibility rules of any function: `pub`
-lets other files of the package call it; declared twice in one file, it is
-`pub` if either declaration is. Raw-pointer arguments do not create borrow-check
+lets other files of the package call it. Raw-pointer arguments do not create borrow-check
 loans. Extern calls are internally marked unchecked and have unknown effects;
 those effect annotations are reserved for later safety checking.
 

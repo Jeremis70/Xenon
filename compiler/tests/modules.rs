@@ -463,3 +463,38 @@ fn human_diagnostics_name_files_plainly() {
     assert!(warning.contains("Warning: unused import"), "{warning}");
     assert!(!warning.contains("warning: warning"), "{warning}");
 }
+
+/// An extern declared twice in one file is a duplicate, and the error
+/// points at both declarations.
+#[test]
+fn a_repeated_extern_in_one_file_names_both_lines() {
+    let output = xenonc(&cases_dir().join("extern_repeated_in_module"))
+        .args(["check", "--error-format", "json", "main.xe"])
+        .output()
+        .expect("run xenonc");
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    let error: serde_json::Value = stderr
+        .lines()
+        .find_map(|line| serde_json::from_str(line).ok())
+        .unwrap_or_else(|| panic!("no diagnostic in {stderr}"));
+    let labels: Vec<(String, u64, String)> = error["labels"]
+        .as_array()
+        .expect("labels")
+        .iter()
+        .map(|label| {
+            (
+                normalize(label["span"]["file"].as_str().unwrap_or("")),
+                label["span"]["line"].as_u64().unwrap_or(0),
+                label["message"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            ("c.xe".to_owned(), 3, "declared again here".to_owned()),
+            ("c.xe".to_owned(), 2, "first declared here".to_owned()),
+        ],
+        "{stderr}"
+    );
+}
