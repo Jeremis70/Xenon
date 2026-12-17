@@ -1,0 +1,4 @@
+// expect: error
+// error: `std.xe` would shadow the `std` root... @ :0
+#[entry]
+fn main() -> u8 { return 0; }

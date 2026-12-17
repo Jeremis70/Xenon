@@ -1,0 +1,6 @@
+// expect: error
+// error: module-level `let` and `var` (globals) are not supported yet; declare the variable inside a function @ util.xe:1
+import util;
+
+#[entry]
+fn main() -> u8 { return util.f(); }

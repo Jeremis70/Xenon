@@ -1,0 +1,9 @@
+// expect: error
+// error: `geo` names a module imported in this file; choose another name for the variable @ main.xe:7
+import geo;
+
+#[entry]
+fn main() -> u8 {
+    let u8 geo = 1;
+    return geo;
+}

@@ -1,0 +1,13 @@
+from a import Counter;
+
+pub fn step(u8 n) -> u8 { return n + 2; }
+
+pub fn run(u8 times) -> u8 {
+    var Counter c = Counter(n = 0);
+    var u8 i = 0;
+    while i < times {
+        c.bump();
+        i += 1;
+    }
+    return c.get();
+}

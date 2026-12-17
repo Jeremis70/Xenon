@@ -1,0 +1,7 @@
+// expect: error
+// error: extern function `abs` has conflicting declarations: `fn(i32) -> i32` and `fn(i64) -> i64`; every declaration of one C symbol needs the same signature @ b.xe:1
+import a;
+import b;
+
+#[entry]
+fn main() -> u8 { return 0; }

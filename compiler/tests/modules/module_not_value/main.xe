@@ -1,0 +1,8 @@
+// expect: error
+// error: `geo` is a module, not a value @ main.xe:7
+import geo;
+
+#[entry]
+fn main() -> u8 {
+    return geo;
+}

@@ -1,0 +1,2 @@
+pub fn f() -> u8 { return 10; }
+pub fn gb() -> u8 { return 20; }

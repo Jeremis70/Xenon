@@ -1,0 +1,3 @@
+// expect: error
+// error: no `#[entry]` function found @ :0
+fn helper() -> u8 { return 0; }

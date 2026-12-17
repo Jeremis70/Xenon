@@ -1,0 +1,12 @@
+// expect: run
+// exit: 12
+// A second program from the same folder: here `main.xe` is an ordinary
+// module, `main`. Its entry cannot be called `main` too: a module and a
+// declaration of the same namespace cannot share a name.
+from main import helper;
+from parser import parse;
+
+#[entry]
+fn start() -> u8 {
+    return helper() + parse();
+}

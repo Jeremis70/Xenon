@@ -1,0 +1,3 @@
+import a;
+
+pub fn write(&mut a.Pair p) { p.a = 9; }

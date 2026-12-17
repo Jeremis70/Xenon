@@ -1,0 +1,6 @@
+// expect: error
+// error: type mismatch: expected `u8`, found `bool` @ util.xe:2
+import util;
+
+#[entry]
+fn main() -> u8 { return util.f(); }

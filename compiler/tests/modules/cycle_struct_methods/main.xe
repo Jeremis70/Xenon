@@ -1,0 +1,11 @@
+// expect: run
+// exit: 11
+import a;
+import b;
+
+#[entry]
+fn main() -> u8 {
+    var a.Counter c = a.Counter(n = 1);
+    c.bump();
+    return c.get() + b.run(4);
+}

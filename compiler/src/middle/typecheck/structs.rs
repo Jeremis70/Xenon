@@ -76,6 +76,12 @@ impl FnCtxt<'_, '_> {
             .table
             .get(ty.id)
             .expect("a resolved struct type is defined");
+        // Outside the struct's file, building it needs every field to be
+        // visible: it would otherwise set a private one.
+        for field in &def.fields {
+            let named = args.iter().find(|arg| arg.name == field.name);
+            self.lookup_member(ty.id, &field.name, named.map_or(span, |arg| arg.name_span))?;
+        }
         let mut given: Vec<Option<Span>> = vec![None; def.fields.len()];
         let mut fields = Vec::with_capacity(args.len());
         for arg in args {
@@ -131,11 +137,15 @@ impl FnCtxt<'_, '_> {
                     name: name.to_owned(),
                     span,
                 };
-                let (decl, _) = globals.resolver.resolve_in_module(self.module, &path, &[ident])?;
+                let (decl, _) = globals
+                    .resolver
+                    .resolve_in_module(self.module, &path, &[ident])?;
                 let written = format!("{}.{name}", written_path(base));
                 return Err(not_a_value(written, &decl, span));
             }
-            Some(decl @ Decl::Fn(_)) => return Err(not_a_value(written_path(base), &decl, base.span)),
+            Some(decl @ Decl::Fn(_)) => {
+                return Err(not_a_value(written_path(base), &decl, base.span));
+            }
             Some(Decl::Struct(_)) | None => {}
         }
         if let Some(struct_ty) = self.named_struct(base)? {
@@ -197,7 +207,11 @@ impl FnCtxt<'_, '_> {
     ///
     /// A method is an ordinary function whose first argument is the value
     /// it is called on, or a reference to it for a `&self` method.
-    pub(super) fn check_method_call(&mut self, call: &ast::MethodCall, span: Span) -> SemanticResult<Expr> {
+    pub(super) fn check_method_call(
+        &mut self,
+        call: &ast::MethodCall,
+        span: Span,
+    ) -> SemanticResult<Expr> {
         let ast::MethodCall {
             receiver,
             name,
@@ -215,7 +229,9 @@ impl FnCtxt<'_, '_> {
                     span: *name_span,
                 };
                 let (decl, _) =
-                    self.globals.resolver.resolve_in_module(self.module, &path, &[ident])?;
+                    self.globals
+                        .resolver
+                        .resolve_in_module(self.module, &path, &[ident])?;
                 if named.is_empty() {
                     return self.call_decl(Some(decl), name, args, span);
                 }

@@ -1,0 +1,8 @@
+// expect: run
+// exit: 43
+import net;
+
+#[entry]
+fn main() -> u8 {
+    return net.version() + net.http.get();
+}

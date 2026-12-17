@@ -1,0 +1,3 @@
+from main import helper;
+
+pub fn parse() -> u8 { return helper(); }

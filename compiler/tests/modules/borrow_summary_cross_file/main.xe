@@ -1,0 +1,10 @@
+// expect: ok
+import lib;
+
+#[entry]
+fn main() -> u8 {
+    var lib.Pair pair = lib.Pair(a = 1, b = 2);
+    let &u8 r = @pair.b;
+    lib.set_a(@pair);
+    return r;
+}

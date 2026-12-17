@@ -1,0 +1,6 @@
+// expect: error
+// error: Expected expression, found Semicolon @ util.xe:2
+import util;
+
+#[entry]
+fn main() -> u8 { return util.f(); }

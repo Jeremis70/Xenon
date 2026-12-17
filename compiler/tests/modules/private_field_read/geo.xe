@@ -1,0 +1,5 @@
+pub struct Rect { pub u8 width; pub u8 height; u8 secret; }
+
+impl Rect {
+    pub fn make() -> Rect { return Rect(width = 1, height = 2, secret = 3); }
+}

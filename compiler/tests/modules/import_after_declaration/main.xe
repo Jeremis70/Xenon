@@ -1,0 +1,7 @@
+// expect: error
+// error: imports must come before every other declaration of the file @ main.xe:4
+fn other() -> u8 { return 2; }
+import util;
+
+#[entry]
+fn main() -> u8 { return util.f(); }

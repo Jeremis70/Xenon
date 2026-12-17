@@ -1,0 +1,9 @@
+// expect: run
+// exit: 31
+from geo import Rect;
+
+#[entry]
+fn main() -> u8 {
+    let Rect r = Rect(width = 5, height = 6);
+    return r.area() + Rect.unit().area();
+}

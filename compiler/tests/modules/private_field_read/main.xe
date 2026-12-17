@@ -1,0 +1,8 @@
+// expect: error
+// error: `secret` is private to the file of `geo.Rect`: mark it `pub` to use it from another file @ main.xe:7
+from geo import Rect;
+
+#[entry]
+fn main() -> u8 {
+    return Rect.make().secret;
+}

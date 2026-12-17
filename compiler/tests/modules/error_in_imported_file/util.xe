@@ -1,0 +1,4 @@
+pub fn f() -> u8 {
+    let u8 x = true;
+    return x;
+}

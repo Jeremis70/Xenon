@@ -1,0 +1,11 @@
+// expect: run
+// exit: 31
+from a import *;
+from b import f;
+
+fn g() -> u8 { return 20; }
+
+#[entry]
+fn main() -> u8 {
+    return f() + g() + h();
+}

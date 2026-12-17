@@ -1,0 +1,10 @@
+// expect: run
+// exit: 14
+from parser import parse;
+
+pub fn helper() -> u8 { return 6; }
+
+#[entry]
+fn main() -> u8 {
+    return parse() + 8;
+}
