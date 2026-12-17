@@ -114,6 +114,7 @@ pub enum RelocationModel {
 #[derive(Debug, Clone)]
 pub struct CompileConfig {
     pub source: Vec<PathBuf>,
+    pub std_dir: Option<PathBuf>,
     pub crate_name: Option<String>,
     pub crate_type: CrateType,
     pub edition: Edition,
@@ -152,6 +153,7 @@ pub struct CompileConfig {
 #[derive(Debug, Clone)]
 pub struct CheckConfig {
     pub source: Vec<PathBuf>,
+    pub std_dir: Option<PathBuf>,
     pub crate_name: Option<String>,
     pub crate_type: CrateType,
     pub edition: Edition,
@@ -337,6 +339,7 @@ impl From<&cli::CompileArgs> for CompileConfig {
     fn from(args: &cli::CompileArgs) -> Self {
         Self {
             source: args.input.source.clone(),
+            std_dir: args.input.std_dir.clone(),
             crate_name: args.input.crate_name.clone(),
             crate_type: args.input.crate_type.into(),
             edition: args.input.edition.into(),
@@ -378,6 +381,7 @@ impl From<&cli::CheckArgs> for CheckConfig {
     fn from(args: &cli::CheckArgs) -> Self {
         Self {
             source: args.input.source.clone(),
+            std_dir: args.input.std_dir.clone(),
             crate_name: args.input.crate_name.clone(),
             crate_type: args.input.crate_type.into(),
             edition: args.input.edition.into(),
