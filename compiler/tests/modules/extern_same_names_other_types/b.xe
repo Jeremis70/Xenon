@@ -1,0 +1,3 @@
+pub struct S { pub u16 v; }
+
+extern fn g(*S p);

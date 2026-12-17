@@ -371,7 +371,7 @@ pub enum SemanticError {
     },
     #[error(
         "`{name}` is ambiguous: both `{first}.*` and `{second}.*` bring it; \
-         import it by name, or rename one with `as`"
+         import it by name from one of them (to use both, import them by name and rename one with `as`)"
     )]
     AmbiguousGlob {
         name: String,
@@ -393,6 +393,18 @@ pub enum SemanticError {
         what: &'static str,
         span: Span,
     },
+    #[error("`{name}` is a member of `{ty}`, which {package} does not export")]
+    StructNotExported {
+        name: String,
+        ty: String,
+        package: String,
+        span: Span,
+    },
+    #[error(
+        "`check_program` checks one file without imports; load the program with \
+         `load_program` and check it with `check_modules`"
+    )]
+    ImportsInSingleFile { span: Span },
     #[error("named arguments are only allowed when building a struct")]
     NamedArgsOnMethod { span: Span },
     #[error("`{name}` is {what}, not a type")]
@@ -652,7 +664,9 @@ impl SemanticError {
             | SemanticError::NamedArgsOnMethod { span }
             | SemanticError::VariableShadowsModule { span, .. }
             | SemanticError::ImplOutsideModule { span, .. }
-            | SemanticError::PrivateMember { span, .. } => Some(*span),
+            | SemanticError::PrivateMember { span, .. }
+            | SemanticError::StructNotExported { span, .. }
+            | SemanticError::ImportsInSingleFile { span } => Some(*span),
             SemanticError::NoEntryPoint => None,
         }
     }

@@ -113,6 +113,9 @@ from std.input;
   `pub` declaration of a module of the same package. A line may list
   several names, like an import list: over several lines, with a trailing
   comma before `from`, and `as` for each name. There is no `export *`.
+- The members of a struct are reached from another package only if the
+  struct itself is exported: a function std exports may return a struct it
+  does not, but the caller cannot use its fields or methods.
 - A `pub` declaration written in the API file itself is visible inside the
   package, not to other packages: to publish it, move it into a module and
   export it.

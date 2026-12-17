@@ -1,0 +1,8 @@
+from a import S as T;
+
+// The same C symbol, its type named through another name.
+extern fn f(*T p) -> i32;
+
+pub fn call(*T p) -> i32 { return f(p); }
+
+pub fn n() -> u8 { return 0; }

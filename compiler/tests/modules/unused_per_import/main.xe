@@ -1,0 +1,8 @@
+// expect: ok
+// warning: unused import `net.http` @ main.xe:5
+// Both bind `net`, but only `net.tcp` is used through it.
+import net.tcp;
+import net.http;
+
+#[entry]
+fn main() -> u8 { return net.tcp.t(); }

@@ -1,0 +1,1 @@
+fn secret() -> u8 { return 1; }

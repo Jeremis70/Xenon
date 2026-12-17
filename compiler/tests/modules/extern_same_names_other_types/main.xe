@@ -1,0 +1,8 @@
+// expect: error
+// error: extern function `g` has conflicting declarations: `fn(*a.S) -> ()` and `fn(*b.S) -> ()`; every declaration of one C symbol needs the same signature @ b.xe:3
+// Written alike, but `S` is another struct in each file.
+import a;
+import b;
+
+#[entry]
+fn main() -> u8 { return 0; }

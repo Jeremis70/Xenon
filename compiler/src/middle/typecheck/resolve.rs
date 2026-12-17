@@ -74,9 +74,12 @@ struct ScopeEntry {
     source: NameSource,
     /// Where the name is bound: its declaration or its import.
     span: Span,
-    /// The imports that bind it; a use of the name uses them all.
-    uses: Vec<usize>,
-    /// For a module, how far paths through the name reach.
+    /// The imports that bind it, each with how far it reaches. A use of
+    /// the name uses them all, but a path through a module uses only
+    /// those that reach where the path goes.
+    uses: Vec<(usize, Reach)>,
+    /// For a module, how far paths through the name reach: all of `uses`
+    /// together.
     reach: Reach,
 }
 
@@ -286,6 +289,7 @@ impl<'a> Resolver<'a> {
                     });
                 }
                 let public = export.public();
+                check_not_root(&public.name, public.span)?;
                 // `export print as io from std.io;` would make `std.io`
                 // name both a module and a function.
                 if let Some(NsEntry {
@@ -510,7 +514,7 @@ impl<'a> Resolver<'a> {
                         decl,
                         source: NameSource::Explicit,
                         span: name.span,
-                        uses: vec![use_index],
+                        uses: vec![(use_index, reach.clone())],
                         reach,
                     },
                 );
@@ -525,7 +529,7 @@ impl<'a> Resolver<'a> {
             }
             // The same item through two paths is not a clash.
             Some(entry) if self.same(&entry.decl, &decl) => {
-                entry.uses.push(use_index);
+                entry.uses.push((use_index, reach.clone()));
                 entry.reach.combine(reach);
                 Ok(())
             }
@@ -559,8 +563,14 @@ impl<'a> Resolver<'a> {
     ) -> SemanticResult<Option<(Decl, NameSource)>> {
         let scope = &self.scopes[module];
         if let Some(entry) = scope.names.get(name) {
-            for &index in &entry.uses {
-                scope.uses[index].used.set(true);
+            // Several imports of one module (`import net.tcp;` and
+            // `import net.http;`): the path the name starts decides which
+            // are used, in [`Self::mark_path`].
+            let deferred = matches!(entry.decl, Decl::Module(_)) && entry.uses.len() > 1;
+            if !deferred {
+                for (index, _) in &entry.uses {
+                    scope.uses[*index].used.set(true);
+                }
             }
             return Ok(Some((entry.decl.clone(), entry.source)));
         }
@@ -621,6 +631,26 @@ impl<'a> Resolver<'a> {
         Ok(())
     }
 
+    /// Marks as used the imports of the module `name`, in a file of
+    /// `module`, that reach `decl`, found in the module `last` by a path
+    /// starting with `name`.
+    pub(super) fn mark_path(&self, module: ModuleId, name: &str, decl: &Decl, last: &ModPath) {
+        let scope = &self.scopes[module];
+        let Some(entry) = scope.names.get(name) else {
+            return;
+        };
+        let reaches = |reach: &Reach| match decl {
+            Decl::Module(path) => reach.passes(path),
+            _ => reach.reaches(last),
+        };
+        let any = entry.uses.iter().any(|(_, reach)| reaches(reach));
+        for (index, reach) in &entry.uses {
+            if !any || reaches(reach) {
+                scope.uses[*index].used.set(true);
+            }
+        }
+    }
+
     /// How far paths through `name`, in a file of `module`, reach.
     pub(super) fn reach(&self, module: ModuleId, name: &str) -> Reach {
         self.scopes[module]
@@ -642,15 +672,15 @@ impl<'a> Resolver<'a> {
 
     /// Resolves the rest of a path after the module `path`, used in a file
     /// of `caller`: each segment is a child module or, last, a
-    /// declaration. Returns what the path denotes and how many segments it
-    /// used.
+    /// declaration. Returns what the path denotes, how many segments it
+    /// used, and the last module it went through.
     pub(super) fn resolve_in_module(
         &self,
         caller: ModuleId,
         path: &ModPath,
         reach: &Reach,
         segments: &[ast::Ident],
-    ) -> SemanticResult<(Decl, usize)> {
+    ) -> SemanticResult<(Decl, usize, ModPath)> {
         let mut path = path.clone();
         for (index, segment) in segments.iter().enumerate() {
             // `std.io.print` from another package: `std.io` exists but is
@@ -668,6 +698,20 @@ impl<'a> Resolver<'a> {
                 return Err(SemanticError::NotImported {
                     path: child.to_string(),
                     import: child.to_string(),
+                    span: segment.span,
+                });
+            }
+            // `net.secret` with only `import net.tcp;`: out of reach, so
+            // whether `secret` is `pub` does not matter yet.
+            let declared = self
+                .module_at(&path)
+                .and_then(|target| self.namespaces[target].get(&segment.name));
+            if declared.is_some_and(|entry| !matches!(entry.decl, Decl::Module(_)))
+                && !reach.reaches(&path)
+            {
+                return Err(SemanticError::NotImported {
+                    path: format!("{path}.{}", segment.name),
+                    import: path.to_string(),
                     span: segment.span,
                 });
             }
@@ -691,10 +735,10 @@ impl<'a> Resolver<'a> {
                         span: segment.span,
                     });
                 }
-                decl => return Ok((decl, index + 1)),
+                decl => return Ok((decl, index + 1, path)),
             }
         }
-        Ok((Decl::Module(path), segments.len()))
+        Ok((Decl::Module(path.clone()), segments.len(), path))
     }
 
     /// The child module `name` of `path`, when `path` is in another
@@ -732,7 +776,11 @@ impl<'a> Resolver<'a> {
             None => Ok(None),
             Some(Decl::Module(path)) => {
                 let reach = self.reach(module, &first.name);
-                let (decl, used) = self.resolve_in_module(module, &path, &reach, rest)?;
+                let (decl, used, last) = self.resolve_in_module(module, &path, &reach, rest)?;
+                // A path to a module is used by what is named after it.
+                if !matches!(decl, Decl::Module(_)) {
+                    self.mark_path(module, &first.name, &decl, &last);
+                }
                 Ok(Some((decl, used + 1)))
             }
             Some(decl) => Ok(Some((decl, 1))),
@@ -787,6 +835,14 @@ impl<'a> Resolver<'a> {
             }
         }
         exported
+    }
+
+    /// Whether an API file exports the struct `id`.
+    pub(super) fn exports_struct(&self, id: StructId) -> bool {
+        self.apis
+            .values()
+            .flat_map(BTreeMap::values)
+            .any(|entry| entry.decl == Decl::Struct(id))
     }
 
     /// Whether std exports `name`, for the hint of an undefined name.

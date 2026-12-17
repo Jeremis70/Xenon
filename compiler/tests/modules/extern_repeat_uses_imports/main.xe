@@ -1,0 +1,5 @@
+// expect: ok
+import b;
+
+#[entry]
+fn main() -> u8 { return b.n(); }

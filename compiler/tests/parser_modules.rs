@@ -287,3 +287,27 @@ fn an_impl_names_its_type_without_a_path() {
         "an `impl` must be in the module of its type: name the type without a path"
     );
 }
+
+#[test]
+fn a_built_in_type_name_can_start_a_type_path() {
+    let program = parse("fn f(i32.Rect r, i32 n) {}");
+    let params = &program.functions[0].params;
+    assert_eq!(
+        params[0].ty.kind,
+        TypeExprKind::Path(vec!["i32".into(), "Rect".into()])
+    );
+    assert_eq!(params[1].ty.to_string(), "i32");
+}
+
+#[test]
+fn check_program_rejects_imports_instead_of_panicking() {
+    use xenonc::error::SemanticError;
+    use xenonc::middle::target::TargetSpec;
+    use xenonc::middle::typecheck::check_program;
+    let program = parse("import util;\n#[entry] fn main() {}\n");
+    let result = check_program(&program, &TargetSpec::host());
+    assert!(
+        matches!(result, Err(SemanticError::ImportsInSingleFile { .. })),
+        "{result:?}"
+    );
+}

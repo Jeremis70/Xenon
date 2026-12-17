@@ -126,51 +126,14 @@ pub(super) struct StructItems<'a> {
     decls: IndexVec<StructId, &'a ast::StructDecl>,
 }
 
-fn same_extern_signature(first: &ast::Function, second: &ast::Function) -> bool {
-    let same_returns = if extern_returns_unit(first) && extern_returns_unit(second) {
-        true
-    } else {
-        first.returns.len() == second.returns.len()
-            && first
-                .returns
-                .iter()
-                .zip(&second.returns)
-                .all(|(first, second)| first.ty == second.ty)
-    };
-    first.params.len() == second.params.len()
-        && first
-            .params
-            .iter()
-            .zip(&second.params)
-            .all(|(first, second)| first.ty == second.ty)
-        && same_returns
-}
-
-fn extern_returns_unit(function: &ast::Function) -> bool {
-    function.returns.is_empty()
-        || matches!(function.returns.as_slice(), [result] if result.ty == Type::unit())
-}
-
-fn extern_signature(function: &ast::Function) -> String {
-    let params = function
-        .params
-        .iter()
-        .map(|param| param.ty.to_string())
-        .collect::<Vec<_>>()
-        .join(", ");
-    let result = match function.returns.as_slice() {
-        [] => "()".to_owned(),
-        [result] => result.ty.to_string(),
-        results => format!(
-            "({})",
-            results
-                .iter()
-                .map(|result| result.ty.to_string())
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-    };
-    format!("fn({params}) -> {result}")
+/// An `extern fn` declared again for a C symbol that already has its
+/// [`DefId`]: its types are compared with the first declaration's once
+/// every file's names are known.
+#[derive(Debug)]
+pub(super) struct ExternRepeat<'a> {
+    pub(super) module: ModuleId,
+    pub(super) function: &'a ast::Function,
+    pub(super) def: DefId,
 }
 
 impl<'a> StructItems<'a> {
@@ -283,34 +246,34 @@ impl<'a> StructItems<'a> {
     /// position is its [`DefId`].
     ///
     /// Every `extern fn` of one name is one C symbol: its declarations,
-    /// in any module, must agree, and share the [`DefId`] of the first.
+    /// in any module, share the [`DefId`] of the first. The others are
+    /// returned, to check that they agree with it.
     pub(super) fn collect_free_functions(
         resolver: &mut Resolver<'a>,
-    ) -> SemanticResult<IndexVec<DefId, FnItem<'a>>> {
+    ) -> SemanticResult<(IndexVec<DefId, FnItem<'a>>, Vec<ExternRepeat<'a>>)> {
         let tree = resolver.tree;
         let mut items: IndexVec<DefId, FnItem<'a>> = IndexVec::new();
-        let mut externs: HashMap<&str, (&ast::Function, DefId)> = HashMap::new();
+        let mut externs: HashMap<&str, DefId> = HashMap::new();
+        let mut repeats = Vec::new();
         for (module, info) in tree.modules.iter_enumerated() {
             for function in &info.program.functions {
                 if function.is_extern
-                    && let Some(&(first, def)) = externs.get(function.name.as_str())
+                    && let Some(&def) = externs.get(function.name.as_str())
                 {
-                    if !same_extern_signature(first, function) {
-                        return Err(SemanticError::ConflictingExtern {
-                            name: function.name.clone(),
-                            first_signature: extern_signature(first),
-                            signature: extern_signature(function),
-                            first_span: first.span,
-                            span: function.span,
-                        });
-                    }
+                    repeats.push(ExternRepeat {
+                        module,
+                        function,
+                        def,
+                    });
                     // The same symbol declared again in a module that
-                    // already has it adds nothing; in another module it
-                    // is a name there.
-                    let known = resolver.namespaces[module]
-                        .get(&function.name)
-                        .is_some_and(|entry| entry.decl == Decl::Fn(def));
-                    if !known {
+                    // already has it adds nothing but its `pub`; in
+                    // another module it is a name there.
+                    if let Some(entry) = resolver.namespaces[module]
+                        .get_mut(&function.name)
+                        .filter(|entry| entry.decl == Decl::Fn(def))
+                    {
+                        entry.is_pub |= function.is_pub;
+                    } else {
                         resolver.declare(
                             module,
                             &function.name,
@@ -331,7 +294,7 @@ impl<'a> StructItems<'a> {
                 };
                 let def = items.push(FnItem::function(function, None, module, symbol, link_name));
                 if function.is_extern {
-                    externs.insert(function.name.as_str(), (function, def));
+                    externs.insert(function.name.as_str(), def);
                 }
                 resolver.declare(
                     module,
@@ -342,7 +305,7 @@ impl<'a> StructItems<'a> {
                 )?;
             }
         }
-        Ok(items)
+        Ok((items, repeats))
     }
 
     /// Adds the members of every `impl` to `items`, in module order then

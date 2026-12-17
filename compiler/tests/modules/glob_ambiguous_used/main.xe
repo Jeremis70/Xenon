@@ -1,5 +1,5 @@
 // expect: error
-// error: `f` is ambiguous: both `a.*` and `b.*` bring it; import it by name, or rename one with `as` @ main.xe:8
+// error: `f` is ambiguous: both `a.*` and `b.*` bring it; import it by name from one of them (to use both, import them by name and rename one with `as`) @ main.xe:8
 from a import *;
 from b import *;
 
