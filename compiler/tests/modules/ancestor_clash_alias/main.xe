@@ -1,0 +1,12 @@
+// expect: error
+// error: `A` is both a struct and the module `A`: rename one @ main.xe:8
+// The alias does not hide `A`: both would make the symbol `xe.app.A.p.get`.
+import A.p as q;
+
+#[entry]
+fn main() -> u8 { return q.get(); }
+struct A { u8 v; }
+
+impl A {
+    u8 p { return self.v; }
+}

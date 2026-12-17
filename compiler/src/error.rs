@@ -296,6 +296,17 @@ pub enum SemanticError {
         module: String,
         span: Span,
     },
+    #[error(
+        "`{first}` and `{second}` are both the module `{name}` of the entry file, \
+         which is also the module `{alias}`; rename one"
+    )]
+    ModuleClash {
+        name: String,
+        first: String,
+        second: String,
+        alias: String,
+        span: Option<Span>,
+    },
     #[error("`export` lines are only allowed in std's API file `std.xe` for now")]
     ExportOutsideApiFile { span: Span },
     #[error("an API file exports only from its own package, not from `{module}`")]
@@ -668,6 +679,7 @@ impl SemanticError {
             | SemanticError::StructNotExported { span, .. }
             | SemanticError::ImportsInSingleFile { span } => Some(*span),
             SemanticError::NoEntryPoint => None,
+            SemanticError::ModuleClash { span, .. } => *span,
         }
     }
 }

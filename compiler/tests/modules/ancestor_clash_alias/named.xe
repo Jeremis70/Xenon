@@ -1,0 +1,12 @@
+// expect: error
+// error: `A` is both a struct and the module `A`: rename one @ named.xe:8
+// Through a named import too.
+from A.p import get;
+
+#[entry]
+fn main() -> u8 { return get(); }
+struct A { u8 v; }
+
+impl A {
+    u8 p { return self.v; }
+}

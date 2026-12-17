@@ -504,7 +504,9 @@ impl Loader<'_> {
         locate_module(&root, &segments)
     }
 
-    /// Loads the module `path` if it is not loaded yet.
+    /// Loads the module `path` if it is not loaded yet, after the modules
+    /// around it: every loaded module is in its parent's namespace, where
+    /// a clash with a declaration is found, however it was imported.
     fn require(&mut self, path: &ModPath, span: Span) -> Result<ModuleId, ProgramError> {
         if let Some(&id) = self.by_path.get(path) {
             return Ok(id);
@@ -513,6 +515,12 @@ impl Loader<'_> {
             error,
             span: Some(span),
         })?;
+        if let Some(parent) = path
+            .parent()
+            .filter(|parent| parent.package == Package::App || !parent.segments.is_empty())
+        {
+            self.require(&parent, span)?;
+        }
         self.add_module(path.clone(), location.file)
     }
 
