@@ -721,9 +721,19 @@ impl Loader<'_> {
                 }
             }
         }
+        // Only std's API file may export, and only from std: any other
+        // `export` line is an error of name resolution, and what it names
+        // is not read.
+        let api_file = {
+            let path = &self.modules[id].path;
+            path.package == Package::Std && path.is_package_root()
+        };
         for export in self.modules[id].program.exports.clone() {
             let segments = export.from.segments.iter().map(|s| s.name.clone());
-            self.require(&ModPath::from_import(segments), export.from.span)?;
+            let from = ModPath::from_import(segments);
+            if api_file && from.package == Package::Std {
+                self.require(&from, export.from.span)?;
+            }
         }
         let tokens = self.tokens.remove(&id).unwrap_or_default();
         // The paths of the file's own imports and exports are not uses of

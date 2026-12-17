@@ -1,0 +1,7 @@
+// expect: error
+// args: --std-dir fake_std
+// error: `export` lines are only allowed in std's API file `std.xe` for now @ typo.xe:4
+export helper from utl;
+
+#[entry]
+fn main() {}

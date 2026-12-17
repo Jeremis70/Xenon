@@ -1,0 +1,8 @@
+// expect: error
+// args: --std-dir fake_std
+// error: `export` lines are only allowed in std's API file `std.xe` for now @ main.xe:5
+// Rejected before anything it names is read.
+export print from std.io;
+
+#[entry]
+fn main() {}
