@@ -621,6 +621,22 @@ impl Loader<'_> {
         }
     }
 
+    /// Loads the child `name` of the module `parent` if it exists, and
+    /// returns its path. Through the entry file's other name (`main` for
+    /// `main.xe`), a child is also one of the root module's: `main.util`
+    /// is `main/util.xe` or else `util.xe`.
+    fn try_child(&mut self, parent: &ModPath, name: &str) -> Result<Option<ModPath>, ProgramError> {
+        let child = parent.child(name);
+        if self.try_require(&child)? {
+            return Ok(Some(child));
+        }
+        let real = match self.by_path.get(parent) {
+            Some(&id) if self.modules[id].path != *parent => self.modules[id].path.child(name),
+            _ => return Ok(None),
+        };
+        Ok(self.try_require(&real)?.then_some(real))
+    }
+
     /// Loads every module the module `id` names: those its imports name,
     /// and those reached through a path such as `net.tcp.Socket` written
     /// after an imported module.
@@ -695,7 +711,7 @@ impl Loader<'_> {
                         if hidden(&child) {
                             continue;
                         }
-                        if self.try_require(&child)? {
+                        if let Some(child) = self.try_child(&path, &name.name.name)? {
                             bind(name.local().name.clone(), child, Reach::All);
                         }
                     }
@@ -753,9 +769,9 @@ impl Loader<'_> {
                     }
                     break;
                 }
-                if !self.try_require(&child)? {
+                let Some(child) = self.try_child(&path, segment)? else {
                     break;
-                }
+                };
                 path = child;
             }
         }

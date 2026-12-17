@@ -1,0 +1,4 @@
+// `main` is the entry file: its `util` is `util.xe`, not `main/util.xe`.
+from main import util;
+
+pub fn run() -> u8 { return util.child.f(); }

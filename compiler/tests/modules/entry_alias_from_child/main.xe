@@ -1,0 +1,8 @@
+// expect: run
+// exit: 6
+// Only `worker.xe` reaches `util.child`, through the entry file's name.
+import util;
+import worker;
+
+#[entry]
+fn main() -> u8 { return worker.run() + util.g(); }
