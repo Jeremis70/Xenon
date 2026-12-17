@@ -399,6 +399,9 @@ pub enum ExprKind {
     MethodCall(Box<MethodCall>),
     /// `_`. Only valid as an assignment target, where it discards a value.
     Wildcard,
+    /// A path in parentheses, `(net)` or `(geo.Rect)`: a value, never the
+    /// start of a longer path. Other parentheses leave no trace.
+    Group(Box<Expr>),
 
     // Function call
     Call {
@@ -521,6 +524,7 @@ impl Expr {
     pub fn is_place(&self) -> bool {
         match &self.kind {
             ExprKind::Ident(_) | ExprKind::Deref(_) => true,
+            ExprKind::Group(inner) => inner.is_place(),
             ExprKind::Field { base, .. } | ExprKind::Member { base, .. } => base.is_place(),
             ExprKind::Index { base, indices } => indices.len() == 1 && base.is_place(),
             _ => false,

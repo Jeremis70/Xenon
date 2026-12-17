@@ -1,0 +1,6 @@
+// expect: error
+// error: `net.tcp` is a module, not a value @ whole.xe:6
+import net;
+
+#[entry]
+fn main() -> u8 { return (net.tcp).f(); }

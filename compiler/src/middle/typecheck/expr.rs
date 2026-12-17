@@ -112,6 +112,8 @@ impl FnCtxt<'_, '_> {
                 self.check_index(base, &indices[0], span)
             }
             Ast::Wildcard => Err(SemanticError::WildcardAsValue { span }),
+            // `(x)` is `x`, but `(net)` is a module used as a value.
+            Ast::Group(inner) => self.check_expr_raw(inner, expected),
             Ast::AddressOf(operand) => {
                 // The destination picks the flavor, `&T`, `&mut T`, `*T`
                 // or `*mut T`, as it picks the type of a literal.
@@ -266,6 +268,7 @@ impl FnCtxt<'_, '_> {
     pub(super) fn check_place(&mut self, expr: &ast::Expr) -> SemanticResult<Expr> {
         let span = expr.span;
         match &expr.kind {
+            Ast::Group(inner) => self.check_place(inner),
             Ast::Ident(name) => {
                 let Some(binding) = self.scopes.lookup(name) else {
                     if name == SELF_NAME {
