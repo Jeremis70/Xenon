@@ -1,0 +1,1 @@
+pub extern fn f(i32 std) -> i32;

@@ -298,6 +298,22 @@ impl<'a> GlobalCtxt<'a> {
         // A C symbol declared again: its types, resolved in the scope of
         // its own file, must be those of the first declaration.
         for repeat in &repeats {
+            // Its names, as the first declaration's are when its body is
+            // checked.
+            let function = repeat.function;
+            for binding in function.params.iter().chain(&function.returns) {
+                let Some(name) = &binding.name else {
+                    continue;
+                };
+                resolve::check_not_root(name, binding.span)?;
+                if let Some(first_span) = resolver.module_binding(repeat.module, name) {
+                    return Err(SemanticError::VariableShadowsModule {
+                        name: name.clone(),
+                        first_span,
+                        span: binding.span,
+                    });
+                }
+            }
             let resolve_all = |bindings: &[ast::Binding]| -> SemanticResult<Vec<Type>> {
                 bindings
                     .iter()
