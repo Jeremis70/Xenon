@@ -212,6 +212,21 @@ impl<'a> GlobalCtxt<'a> {
         resolver.build_scopes()?;
         structs.define_all(&resolver)?;
         structs.collect_members(&resolver, &mut items)?;
+        // Symbols are module paths and names joined by `.`, so two
+        // spellings can meet: a property `g` of the struct `main` in the
+        // entry file, also the module `main`, and a function `get` of
+        // `main/g.xe` are both `xe.app.main.g.get`.
+        let mut symbols: std::collections::HashMap<&str, DefId> = Default::default();
+        for (def, item) in items.iter_enumerated() {
+            if let Some(&first) = symbols.get(item.link_name.as_str()) {
+                return Err(SemanticError::SymbolClash {
+                    symbol: item.link_name.clone(),
+                    first_span: items[first].span,
+                    span: item.span,
+                });
+            }
+            symbols.insert(&item.link_name, def);
+        }
 
         let mut signatures: IndexVec<DefId, Signature> = IndexVec::with_capacity(items.len());
         let mut entry: Option<DefId> = None;

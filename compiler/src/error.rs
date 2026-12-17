@@ -287,6 +287,12 @@ pub enum SemanticError {
         first_span: Span,
         span: Span,
     },
+    #[error("two functions get the symbol `{symbol}`; rename one")]
+    SymbolClash {
+        symbol: String,
+        first_span: Span,
+        span: Span,
+    },
     #[error("extern symbol `main` conflicts with the generated entry point")]
     ExternEntrySymbolConflict { span: Span },
     #[error("`{name}` is both {what} and the module `{module}`: rename one")]
@@ -649,6 +655,7 @@ impl SemanticError {
             | SemanticError::DuplicateFunction { span, .. }
             | SemanticError::ConflictingExtern { span, .. }
             | SemanticError::ExternEntrySymbolConflict { span }
+            | SemanticError::SymbolClash { span, .. }
             | SemanticError::InvalidExternType { span, .. }
             | SemanticError::ModuleItemClash { span, .. }
             | SemanticError::ExportOutsideApiFile { span }
@@ -725,6 +732,9 @@ impl SemanticError {
                 *span,
                 &format!("declared as `{signature}` here"),
             ),
+            SemanticError::SymbolClash {
+                first_span, span, ..
+            } => pair(*first_span, "gets the symbol", *span, "gets it too"),
             SemanticError::ImportClash {
                 first_span, span, ..
             } => pair(

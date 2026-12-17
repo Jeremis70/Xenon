@@ -61,6 +61,10 @@ Internal functions use package- and module-qualified dotted symbols,
   the module path of the file declaring `Rect`: `xe.app.geo.Rect.area`.
 - A property getter `Rect.area` is `xe.app.Rect.area.get`.
 - The user's `main` function is `xe.app.main`.
+- Two functions that would get one symbol are an error naming both, such
+  as a property `g` of a struct `main` in the entry file `main.xe`, also the
+  module `main`, and a function `get` of `main/g.xe`: both
+  `xe.app.main.g.get`.
 - Standard library functions use package `std`, for example
   `xe.std.io.print`.
 
