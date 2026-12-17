@@ -1,0 +1,13 @@
+// expect: error
+// error: two functions get the symbol `xe.app.main.g.get`; rename one @ main.xe:12
+// The entry file is also the module `main`: its struct `main`'s property
+// `g` and the function `get` of `main/g.xe` would share a symbol.
+import main.g as m;
+
+#[entry]
+fn start() -> u8 { return m.get() as u8; }
+struct main { i32 x; }
+
+impl main {
+    i32 g { return self.x; }
+}
