@@ -222,6 +222,21 @@ impl<'a> Resolver<'a> {
                 continue;
             };
             let name = path.segments.last().expect("a child has a name");
+            // `http.xe` and `net/http.xe` beside the entry file `net.xe`:
+            // both are `http` in the entry file.
+            if let Some(NsEntry {
+                decl: Decl::Module(first),
+                ..
+            }) = self.namespaces[parent].get(name)
+            {
+                return Err(SemanticError::ModuleClash {
+                    name: name.clone(),
+                    first: first.to_string(),
+                    second: path.to_string(),
+                    alias: self.entry_alias(),
+                    span: self.import_span(path),
+                });
+            }
             if let Some(item) = self.namespaces[parent].get(name) {
                 return Err(SemanticError::ModuleItemClash {
                     name: name.clone(),
@@ -240,6 +255,26 @@ impl<'a> Resolver<'a> {
             );
         }
         Ok(())
+    }
+
+    /// The name the entry file is also known by, its file name.
+    fn entry_alias(&self) -> String {
+        self.tree
+            .by_path
+            .iter()
+            .find(|&(path, &id)| id == self.tree.entry && self.tree.modules[id].path != *path)
+            .map_or_else(String::new, |(path, _)| path.to_string())
+    }
+
+    /// The first import, in module order, that names the module `path`.
+    fn import_span(&self, path: &ModPath) -> Option<Span> {
+        self.tree.modules.iter().find_map(|module| {
+            module.program.imports.iter().find_map(|import| {
+                let named =
+                    ModPath::from_import(import.path.segments.iter().map(|s| s.name.clone()));
+                (named == *path).then_some(import.path.span)
+            })
+        })
     }
 
     /// Checks every `export` line and records what each API file exports.

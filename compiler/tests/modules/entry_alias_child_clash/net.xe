@@ -1,0 +1,8 @@
+// expect: error
+// error: `http` and `net.http` are both the module `http` of the entry file, which is also the module `net`; rename one @ net.xe:5
+// `net.xe` is the entry file and also the module `net`.
+import http;
+import net.http;
+
+#[entry]
+fn main() -> u8 { return http.h(); }
