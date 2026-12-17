@@ -737,11 +737,12 @@ impl<'a> Resolver<'a> {
                 });
             }
             // `net.secret` with only `import net.tcp;`: out of reach, so
-            // whether `secret` is `pub` does not matter yet.
+            // whether `secret` is `pub`, or declared at all in a file not
+            // read, does not matter yet.
             let declared = self
                 .module_at(&path)
                 .and_then(|target| self.namespaces[target].get(&segment.name));
-            if declared.is_some_and(|entry| !matches!(entry.decl, Decl::Module(_)))
+            if !declared.is_some_and(|entry| matches!(entry.decl, Decl::Module(_)))
                 && !reach.reaches(&path)
             {
                 return Err(SemanticError::NotImported {
