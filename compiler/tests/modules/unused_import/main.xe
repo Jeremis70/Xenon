@@ -1,0 +1,8 @@
+// expect: ok
+// warning: unused import `helper` @ main.xe:4
+// warning: unused import `util.*` @ main.xe:5
+from util import helper;
+from util import *;
+
+#[entry]
+fn main() {}

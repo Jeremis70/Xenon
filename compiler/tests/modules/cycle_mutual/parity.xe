@@ -1,0 +1,5 @@
+from odd import is_odd;
+
+pub fn is_even(u32 n) -> bool {
+    return true if n == 0 else is_odd(n - 1);
+}

@@ -27,7 +27,7 @@ impl FnCtxt<'_, '_> {
         ty: &ast::TypeExpr,
         span: Span,
     ) -> SemanticResult<Expr> {
-        let ty = &self.globals.resolve(ty)?;
+        let ty = &self.resolve_ty(ty)?;
         let hint = literal_class(operand)
             .filter(|class| class.accepts(ty))
             .map(|_| ty);

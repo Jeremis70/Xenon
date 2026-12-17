@@ -11,8 +11,11 @@ use std::collections::hash_map::Entry;
 
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast;
+use crate::frontend::modules::{ModPath, ModuleId};
 use crate::index::IndexVec;
 use crate::middle::ids::DefId;
+
+use super::resolve::{Decl, NsEntry, Resolver};
 use crate::source::Span;
 use crate::types::{FieldDef, Mutability, StructDef, StructId, StructTable, Type};
 
@@ -40,10 +43,18 @@ pub(super) enum ReceiverKind {
     Reference(Mutability),
 }
 
-/// The members of one struct by name, each with where it is declared.
-/// Fields, methods, associated functions, and properties share this one
-/// namespace.
-pub(super) type Members<'a> = HashMap<&'a str, (Member, Span)>;
+/// One member of a struct: what it is, where it is declared, and whether
+/// it is usable outside the struct's file.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct MemberEntry {
+    pub(super) member: Member,
+    pub(super) span: Span,
+    pub(super) is_pub: bool,
+}
+
+/// The members of one struct by name. Fields, methods, associated
+/// functions, and properties share this one namespace.
+pub(super) type Members<'a> = HashMap<&'a str, MemberEntry>;
 
 /// A function of the program: a free function, a member function of an
 /// `impl`, or the getter of a property.
@@ -68,6 +79,9 @@ pub(super) struct FnItem<'a> {
     pub(super) span: Span,
     /// The struct whose `impl` declares the function, if any.
     pub(super) owner: Option<StructId>,
+    /// The module whose file declares the function: its names are those
+    /// of that file.
+    pub(super) module: ModuleId,
     /// The diagnostic name of the function. A member is `Struct.name`,
     /// which cannot be called as a free function because names have no `.`.
     pub(super) symbol: String,
@@ -81,6 +95,7 @@ impl<'a> FnItem<'a> {
     fn function(
         function: &'a ast::Function,
         owner: Option<StructId>,
+        module: ModuleId,
         symbol: String,
         link_name: String,
     ) -> Self {
@@ -96,6 +111,7 @@ impl<'a> FnItem<'a> {
             is_prelude: function.is_prelude,
             span: function.span,
             owner,
+            module,
             symbol,
             link_name,
         }
@@ -106,8 +122,10 @@ impl<'a> FnItem<'a> {
 #[derive(Debug, Default)]
 pub(super) struct StructItems<'a> {
     pub(super) table: StructTable,
-    pub(super) ids: HashMap<&'a str, StructId>,
     pub(super) members: IndexVec<StructId, Members<'a>>,
+    /// The module that declares each struct.
+    pub(super) modules: IndexVec<StructId, ModuleId>,
+    decls: IndexVec<StructId, &'a ast::StructDecl>,
 }
 
 fn same_extern_signature(first: &ast::Function, second: &ast::Function) -> bool {
@@ -158,23 +176,27 @@ fn extern_signature(function: &ast::Function) -> String {
 }
 
 impl<'a> StructItems<'a> {
-    /// Collects the structs of `program`.
-    pub(super) fn collect(program: &'a ast::Program) -> SemanticResult<Self> {
-        let mut items = Self::default();
-        for decl in &program.structs {
-            items.declare(decl, program)?;
+    /// Gives every struct of every module its [`StructId`], in module
+    /// order, and declares it in its module. Fields come later, once names
+    /// can be resolved.
+    pub(super) fn declare_all(&mut self, resolver: &mut Resolver<'a>) -> SemanticResult<()> {
+        let tree = resolver.tree;
+        for (module, info) in tree.modules.iter_enumerated() {
+            for decl in &info.program.structs {
+                self.declare(module, &info.path, decl, resolver)?;
+            }
         }
-        for (index, decl) in program.structs.iter().enumerate() {
-            items.define_fields(StructId::from_u32(index as u32), decl)?;
-        }
-        for (index, decl) in program.structs.iter().enumerate() {
-            items.check_not_recursive(StructId::from_u32(index as u32), decl)?;
-        }
-        Ok(items)
+        Ok(())
     }
 
     /// Gives `decl` its [`StructId`]; its fields come later.
-    fn declare(&mut self, decl: &'a ast::StructDecl, program: &ast::Program) -> SemanticResult<()> {
+    fn declare(
+        &mut self,
+        module: ModuleId,
+        path: &ModPath,
+        decl: &'a ast::StructDecl,
+        resolver: &mut Resolver<'a>,
+    ) -> SemanticResult<()> {
         let name = decl.name.as_str();
         // Anything but "unknown" means the name spells a built-in type, or
         // a malformed one such as an integer that is too wide.
@@ -188,33 +210,37 @@ impl<'a> StructItems<'a> {
             });
         }
         let id = self.table.push(StructDef {
-            name: name.into(),
+            name: path.qualify(name).into(),
             fields: Vec::new(),
             span: decl.span,
         });
         self.members.push(Members::new());
-        match self.ids.entry(name) {
-            Entry::Vacant(entry) => {
-                entry.insert(id);
-            }
-            Entry::Occupied(entry) => {
-                let first = &program.structs[entry.get().as_u32() as usize];
-                return Err(SemanticError::DuplicateStruct {
-                    name: decl.name.clone(),
-                    first_span: first.name_span,
-                    span: decl.name_span,
-                });
-            }
+        self.modules.push(module);
+        self.decls.push(decl);
+        resolver.declare(module, name, Decl::Struct(id), decl.is_pub, decl.name_span)
+    }
+
+    /// Resolves the fields of every struct, in the scope of its file, then
+    /// rejects structs that contain themselves.
+    pub(super) fn define_all(&mut self, resolver: &Resolver<'a>) -> SemanticResult<()> {
+        for id in self.decls.indices() {
+            self.define_fields(id, resolver)?;
+        }
+        for id in self.decls.indices() {
+            self.check_not_recursive(id, self.decls[id])?;
         }
         Ok(())
     }
 
-    /// Resolves the fields of `decl`, whose every type name now has an id.
-    fn define_fields(&mut self, id: StructId, decl: &'a ast::StructDecl) -> SemanticResult<()> {
+    /// Resolves the fields of struct `id`, whose every type name now has an id.
+    fn define_fields(&mut self, id: StructId, resolver: &Resolver<'a>) -> SemanticResult<()> {
+        let decl = self.decls[id];
+        let module = self.modules[id];
         let mut fields = Vec::with_capacity(decl.fields.len());
         for (index, field) in decl.fields.iter().enumerate() {
-            let ty = self.resolve(&field.ty)?;
-            self.add_member(id, &field.name, field.span, Member::Field(index as u32))?;
+            let ty = self.resolve(resolver, module, &field.ty)?;
+            let member = Member::Field(index as u32);
+            self.add_member(id, &field.name, field.span, field.is_pub, member)?;
             fields.push(FieldDef {
                 name: field.name.clone(),
                 ty,
@@ -233,130 +259,211 @@ impl<'a> StructItems<'a> {
         id: StructId,
         name: &'a str,
         span: Span,
+        is_pub: bool,
         member: Member,
     ) -> SemanticResult<()> {
         match self.members[id].entry(name) {
             Entry::Vacant(entry) => {
-                entry.insert((member, span));
+                entry.insert(MemberEntry {
+                    member,
+                    span,
+                    is_pub,
+                });
                 Ok(())
             }
             Entry::Occupied(entry) => Err(SemanticError::DuplicateMember {
                 name: name.to_owned(),
                 ty: self.table.ty(id).to_string(),
-                first_span: entry.get().1,
+                first_span: entry.get().span,
                 span,
             }),
         }
     }
 
-    /// Lists every function of `program`, free functions first and then
-    /// the members of each `impl` in source order, and adds the members to
-    /// the namespace of their struct. A function's position is its
-    /// [`DefId`].
-    pub(super) fn collect_functions(
-        &mut self,
-        program: &'a ast::Program,
+    /// Lists the free functions of every module, in module order then
+    /// source order, and declares them in their module. A function's
+    /// position is its [`DefId`].
+    ///
+    /// Every `extern fn` of one name is one C symbol: its declarations,
+    /// in any module, must agree, and share the [`DefId`] of the first.
+    pub(super) fn collect_free_functions(
+        resolver: &mut Resolver<'a>,
     ) -> SemanticResult<IndexVec<DefId, FnItem<'a>>> {
-        let mut items = IndexVec::new();
-        let mut externs: HashMap<&str, &ast::Function> = HashMap::new();
-        let has_user_print = program
-            .functions
-            .iter()
-            .any(|function| !function.is_prelude && function.name == "print")
-            || program.structs.iter().any(|decl| decl.name == "print");
-        for function in &program.functions {
-            if function.is_prelude && has_user_print {
-                continue;
-            }
-            if function.is_extern
-                && let Some(first) = externs.get(function.name.as_str())
-            {
-                if !same_extern_signature(first, function) {
-                    let (first_declaration, conflicting_declaration) =
-                        if function.is_prelude && !first.is_prelude {
-                            (function, *first)
-                        } else {
-                            (*first, function)
-                        };
-                    return Err(SemanticError::ConflictingExtern {
-                        name: function.name.clone(),
-                        first_signature: extern_signature(first_declaration),
-                        signature: extern_signature(conflicting_declaration),
-                        first_span: first_declaration.span,
-                        span: conflicting_declaration.span,
-                    });
+        let tree = resolver.tree;
+        let mut items: IndexVec<DefId, FnItem<'a>> = IndexVec::new();
+        let mut externs: HashMap<&str, (&ast::Function, DefId)> = HashMap::new();
+        for (module, info) in tree.modules.iter_enumerated() {
+            let program = &info.program;
+            let has_user_print = program
+                .functions
+                .iter()
+                .any(|function| !function.is_prelude && function.name == "print")
+                || program.structs.iter().any(|decl| decl.name == "print");
+            for function in &program.functions {
+                if function.is_prelude && has_user_print {
+                    continue;
                 }
-                continue;
-            }
-            if function.is_extern {
-                externs.insert(function.name.as_str(), function);
-            }
-            let symbol = function.name.clone();
-            // Overloads can add their parameter-type suffix at this boundary;
-            // external symbols remain exactly as declared.
-            let link_name = if function.is_extern {
-                function.name.clone()
-            } else if function.is_prelude {
-                format!("xe.std.{}", function.name)
-            } else {
-                format!("xe.app.{}", function.name)
-            };
-            items.push(FnItem::function(function, None, symbol, link_name));
-        }
-        for block in &program.impls {
-            let Some(&owner) = self.ids.get(block.target.as_str()) else {
-                return Err(SemanticError::UnknownImplTarget {
-                    name: block.target.clone(),
-                    span: block.target_span,
-                });
-            };
-            for member in &block.members {
-                let function = match member {
-                    ast::ImplMember::Function(function) => function,
-                    ast::ImplMember::Property(property) => {
-                        let getter = items.push(FnItem {
-                            name: &property.name,
-                            receiver: Some(ast::Receiver::Reference(
-                                Mutability::Not,
-                                property.name_span,
-                            )),
-                            params: &[],
-                            returns: &[],
-                            property_ty: Some(&property.ty),
-                            body: &property.body,
-                            attributes: &[],
-                            is_extern: false,
-                            is_prelude: false,
-                            span: property.span,
-                            owner: Some(owner),
-                            // `.set` is left for the day properties can be
-                            // assigned.
-                            symbol: format!("{}.{}.get", block.target, property.name),
-                            link_name: format!("xe.app.{}.{}.get", block.target, property.name),
+                if function.is_extern
+                    && let Some(&(first, def)) = externs.get(function.name.as_str())
+                {
+                    if !same_extern_signature(first, function) {
+                        let (first_declaration, conflicting_declaration) =
+                            if function.is_prelude && !first.is_prelude {
+                                (function, first)
+                            } else {
+                                (first, function)
+                            };
+                        return Err(SemanticError::ConflictingExtern {
+                            name: function.name.clone(),
+                            first_signature: extern_signature(first_declaration),
+                            signature: extern_signature(conflicting_declaration),
+                            first_span: first_declaration.span,
+                            span: conflicting_declaration.span,
                         });
-                        let member = Member::Property { getter };
-                        self.add_member(owner, &property.name, property.span, member)?;
-                        continue;
                     }
+                    // The same symbol declared again in its module adds
+                    // nothing; in another module it is a name there.
+                    if items[def].module != module && !function.is_prelude {
+                        resolver.declare(
+                            module,
+                            &function.name,
+                            Decl::Fn(def),
+                            function.is_pub,
+                            function.span,
+                        )?;
+                    }
+                    continue;
+                }
+                let symbol = info.path.qualify(&function.name);
+                // Overloads can add their parameter-type suffix at this
+                // boundary; external symbols remain exactly as declared.
+                let link_name = if function.is_extern {
+                    function.name.clone()
+                } else if function.is_prelude {
+                    format!("xe.std.{}", function.name)
+                } else {
+                    format!("{}.{}", info.path.symbol_prefix(), function.name)
                 };
-                let symbol = format!("{}.{}", block.target, function.name);
-                let link_name = format!("xe.app.{}.{}", block.target, function.name);
-                let def = items.push(FnItem::function(function, Some(owner), symbol, link_name));
-                let member = match function.receiver {
-                    Some(ast::Receiver::Value(_)) => Member::Method {
-                        def,
-                        receiver: ReceiverKind::Value,
-                    },
-                    Some(ast::Receiver::Reference(mutability, _)) => Member::Method {
-                        def,
-                        receiver: ReceiverKind::Reference(mutability),
-                    },
-                    None => Member::AssocFn(def),
-                };
-                self.add_member(owner, &function.name, function.span, member)?;
+                let def = items.push(FnItem::function(function, None, module, symbol, link_name));
+                if function.is_extern {
+                    externs.insert(function.name.as_str(), (function, def));
+                }
+                // Prelude implementation items are not names of the
+                // program: they are found only from prelude bodies.
+                if function.is_prelude && function.name != "print" {
+                    continue;
+                }
+                resolver.declare(
+                    module,
+                    &function.name,
+                    Decl::Fn(def),
+                    function.is_pub,
+                    function.span,
+                )?;
             }
         }
         Ok(items)
+    }
+
+    /// Adds the members of every `impl` to `items`, in module order then
+    /// source order, and to the namespace of their struct. An `impl` must
+    /// be in the module that declares its struct.
+    pub(super) fn collect_members(
+        &mut self,
+        resolver: &Resolver<'a>,
+        items: &mut IndexVec<DefId, FnItem<'a>>,
+    ) -> SemanticResult<()> {
+        let tree = resolver.tree;
+        for (module, info) in tree.modules.iter_enumerated() {
+            for block in &info.program.impls {
+                let owner = match resolver.namespaces[module].get(&block.target) {
+                    Some(NsEntry {
+                        decl: Decl::Struct(owner),
+                        ..
+                    }) => *owner,
+                    _ => {
+                        let imported = resolver.lookup(module, &block.target, block.target_span)?;
+                        return Err(match imported {
+                            Some(Decl::Struct(_)) => SemanticError::ImplOutsideModule {
+                                name: block.target.clone(),
+                                span: block.target_span,
+                            },
+                            _ => SemanticError::UnknownImplTarget {
+                                name: block.target.clone(),
+                                span: block.target_span,
+                            },
+                        });
+                    }
+                };
+                let prefix = format!("{}.{}", info.path.symbol_prefix(), block.target);
+                let qualified = info.path.qualify(&block.target);
+                for member in &block.members {
+                    let function = match member {
+                        ast::ImplMember::Function(function) => function,
+                        ast::ImplMember::Property(property) => {
+                            let getter = items.push(FnItem {
+                                name: &property.name,
+                                receiver: Some(ast::Receiver::Reference(
+                                    Mutability::Not,
+                                    property.name_span,
+                                )),
+                                params: &[],
+                                returns: &[],
+                                property_ty: Some(&property.ty),
+                                body: &property.body,
+                                attributes: &[],
+                                is_extern: false,
+                                is_prelude: false,
+                                span: property.span,
+                                owner: Some(owner),
+                                module,
+                                // `.set` is left for the day properties can
+                                // be assigned.
+                                symbol: format!("{qualified}.{}.get", property.name),
+                                link_name: format!("{prefix}.{}.get", property.name),
+                            });
+                            let member = Member::Property { getter };
+                            self.add_member(
+                                owner,
+                                &property.name,
+                                property.span,
+                                property.is_pub,
+                                member,
+                            )?;
+                            continue;
+                        }
+                    };
+                    let symbol = format!("{qualified}.{}", function.name);
+                    let link_name = format!("{prefix}.{}", function.name);
+                    let def = items.push(FnItem::function(
+                        function,
+                        Some(owner),
+                        module,
+                        symbol,
+                        link_name,
+                    ));
+                    let member = match function.receiver {
+                        Some(ast::Receiver::Value(_)) => Member::Method {
+                            def,
+                            receiver: ReceiverKind::Value,
+                        },
+                        Some(ast::Receiver::Reference(mutability, _)) => Member::Method {
+                            def,
+                            receiver: ReceiverKind::Reference(mutability),
+                        },
+                        None => Member::AssocFn(def),
+                    };
+                    self.add_member(
+                        owner,
+                        &function.name,
+                        function.span,
+                        function.is_pub,
+                        member,
+                    )?;
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The type a method of struct `owner` gives its receiver.
@@ -405,39 +512,71 @@ impl<'a> StructItems<'a> {
         }
     }
 
-    /// Resolves a type written in the source to the type it names.
-    pub(super) fn resolve(&self, ty: &ast::TypeExpr) -> SemanticResult<Type> {
+    /// Resolves a type written in a file of `module` to the type it names.
+    pub(super) fn resolve(
+        &self,
+        resolver: &Resolver<'_>,
+        module: ModuleId,
+        ty: &ast::TypeExpr,
+    ) -> SemanticResult<Type> {
         use ast::TypeExprKind as Kind;
+        let resolve = |inner: &ast::TypeExpr| self.resolve(resolver, module, inner);
         Ok(match &ty.kind {
             Kind::Primitive(ty) => ty.clone(),
             Kind::Pointer(inner, mutability) => {
-                Type::Pointer(Box::new(self.resolve(inner)?), *mutability)
+                Type::Pointer(Box::new(resolve(inner)?), *mutability)
             }
             Kind::Reference(inner, mutability) => {
-                Type::Reference(Box::new(self.resolve(inner)?), *mutability)
+                Type::Reference(Box::new(resolve(inner)?), *mutability)
             }
-            Kind::Array(elem, len) => Type::Array(Box::new(self.resolve(elem)?), *len),
-            Kind::Tuple(elems) => Type::Tuple(
-                elems
-                    .iter()
-                    .map(|elem| self.resolve(elem))
-                    .collect::<Result<_, _>>()?,
-            ),
+            Kind::Array(elem, len) => Type::Array(Box::new(resolve(elem)?), *len),
+            Kind::Tuple(elems) => Type::Tuple(elems.iter().map(resolve).collect::<Result<_, _>>()?),
+            Kind::Named(name) => {
+                let decl = resolver.lookup(module, name, ty.span)?;
+                self.named_type(resolver, name, decl, ty.span)?
+            }
             Kind::Path(segments) => {
-                return Err(SemanticError::UnknownType {
-                    name: segments.join("."),
-                    span: ty.span,
-                });
-            }
-            Kind::Named(name) => match self.ids.get(name.as_str()) {
-                Some(id) => self.table.ty(*id),
-                None => {
-                    return Err(SemanticError::UnknownType {
+                let idents: Vec<ast::Ident> = segments
+                    .iter()
+                    .map(|name| ast::Ident {
                         name: name.clone(),
                         span: ty.span,
-                    });
-                }
-            },
+                    })
+                    .collect();
+                let decl = resolver.resolve_path(module, &idents)?;
+                self.named_type(resolver, &segments.join("."), decl, ty.span)?
+            }
         })
+    }
+
+    /// The type `decl`, found for the name `name`, denotes.
+    fn named_type(
+        &self,
+        resolver: &Resolver<'_>,
+        name: &str,
+        decl: Option<Decl>,
+        span: Span,
+    ) -> SemanticResult<Type> {
+        match decl {
+            Some(Decl::Struct(id)) => Ok(self.table.ty(id)),
+            Some(Decl::Module(_)) => Err(SemanticError::ModuleNotValue {
+                name: name.to_owned(),
+                what: "a type",
+                span,
+            }),
+            Some(other) => Err(SemanticError::NotAType {
+                name: name.to_owned(),
+                what: other.describe(),
+                span,
+            }),
+            None if resolver.std_exports(name) => Err(SemanticError::NotDefinedInStd {
+                name: name.to_owned(),
+                span,
+            }),
+            None => Err(SemanticError::UnknownType {
+                name: name.to_owned(),
+                span,
+            }),
+        }
     }
 }

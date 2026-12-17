@@ -14,22 +14,47 @@ use crate::types::{Mutability, StructId, StructTy, Type};
 
 use super::expr::Access;
 use super::items::{Member, ReceiverKind};
+use super::resolve::Decl;
 use super::{FnCtxt, GlobalCtxt};
 
 impl GlobalCtxt<'_> {
-    /// What `name` denotes on a value of struct `id`, if anything.
-    pub(super) fn lookup_member(&self, id: StructId, name: &str) -> Option<&Member> {
-        let (member, _) = self.structs.members.get(id)?.get(name)?;
-        Some(member)
-    }
-
-    /// The struct named `name`, if the program defines one.
-    pub(super) fn struct_named(&self, name: &str) -> Option<StructTy> {
-        let id = *self.structs.ids.get(name)?;
+    /// The type of struct `id`.
+    pub(super) fn struct_ty(&self, id: StructId) -> StructTy {
         match self.structs.table.ty(id) {
-            Type::Struct(struct_ty) => Some(struct_ty),
-            _ => None,
+            Type::Struct(struct_ty) => struct_ty,
+            _ => unreachable!("a struct id names a struct type"),
         }
+    }
+}
+
+impl FnCtxt<'_, '_> {
+    /// What `name`, used at `span`, denotes on a value of struct `id`, if
+    /// anything. A member without `pub` is usable only in the struct's
+    /// own file.
+    pub(super) fn lookup_member(
+        &self,
+        id: StructId,
+        name: &str,
+        span: Span,
+    ) -> SemanticResult<Option<Member>> {
+        let globals = self.globals;
+        let Some(entry) = globals
+            .structs
+            .members
+            .get(id)
+            .and_then(|members| members.get(name))
+        else {
+            return Ok(None);
+        };
+        if !entry.is_pub && globals.structs.modules[id] != self.module {
+            return Err(SemanticError::PrivateMember {
+                name: name.to_owned(),
+                ty: globals.structs.table.ty(id).to_string(),
+                decl_span: entry.span,
+                span,
+            });
+        }
+        Ok(Some(entry.member))
     }
 }
 
@@ -98,10 +123,10 @@ impl FnCtxt<'_, '_> {
         span: Span,
     ) -> SemanticResult<Expr> {
         let globals = self.globals;
-        if let Some(struct_ty) = self.named_struct(base) {
+        if let Some(struct_ty) = self.named_struct(base)? {
             // Only functions are reached through the name of a struct, and
             // a function is called.
-            return Err(match globals.lookup_member(struct_ty.id, name) {
+            return Err(match self.lookup_member(struct_ty.id, name, span)? {
                 Some(Member::AssocFn(_) | Member::Method { .. }) => {
                     not_called(name, &struct_ty, span)
                 }
@@ -113,18 +138,18 @@ impl FnCtxt<'_, '_> {
         let Type::Struct(struct_ty) = &base.ty else {
             return Err(no_such_member(name, &base.ty.to_string(), span));
         };
-        match globals.lookup_member(struct_ty.id, name) {
+        match self.lookup_member(struct_ty.id, name, span)? {
             Some(Member::Field(index)) => {
                 let ty = globals
                     .structs
                     .table
-                    .field_ty(&base.ty, *index)
+                    .field_ty(&base.ty, index)
                     .expect("a field member has a definition")
                     .clone();
                 Ok(Expr {
                     kind: ExprKind::Field {
                         base: Box::new(base),
-                        index: *index,
+                        index,
                     },
                     ty,
                     span,
@@ -133,7 +158,7 @@ impl FnCtxt<'_, '_> {
             // A read runs the getter on a reference to the value.
             Some(Member::Property { getter }) => match access {
                 Access::Value => self.call(
-                    *getter,
+                    getter,
                     name,
                     Some(reference_to(base, Mutability::Not)),
                     &[],
@@ -164,10 +189,9 @@ impl FnCtxt<'_, '_> {
         args: &[ast::Expr],
         span: Span,
     ) -> SemanticResult<Expr> {
-        let globals = self.globals;
-        if let Some(struct_ty) = self.named_struct(receiver) {
-            return match globals.lookup_member(struct_ty.id, name) {
-                Some(Member::AssocFn(def)) => self.call(*def, name, None, args, span),
+        if let Some(struct_ty) = self.named_struct(receiver)? {
+            return match self.lookup_member(struct_ty.id, name, span)? {
+                Some(Member::AssocFn(def)) => self.call(def, name, None, args, span),
                 Some(Member::Method { .. } | Member::Property { .. }) => {
                     Err(needs_receiver(name, &struct_ty, span))
                 }
@@ -178,7 +202,7 @@ impl FnCtxt<'_, '_> {
         let Type::Struct(struct_ty) = &receiver.ty else {
             return Err(no_such_member(name, &receiver.ty.to_string(), span));
         };
-        match globals.lookup_member(struct_ty.id, name) {
+        match self.lookup_member(struct_ty.id, name, span)? {
             Some(Member::Method {
                 def,
                 receiver: kind,
@@ -189,10 +213,10 @@ impl FnCtxt<'_, '_> {
                         if mutability.is_mut() {
                             self.check_mut_receiver(&receiver, name)?;
                         }
-                        reference_to(receiver, *mutability)
+                        reference_to(receiver, mutability)
                     }
                 };
-                self.call(*def, name, Some(receiver), args, span)
+                self.call(def, name, Some(receiver), args, span)
             }
             Some(Member::Property { .. }) => Err(SemanticError::PropertyCalled {
                 name: name.to_owned(),
@@ -210,12 +234,15 @@ impl FnCtxt<'_, '_> {
 
     /// The struct `expr` names, if it is the name of a struct and not of
     /// a variable: a variable hides a struct of the same name.
-    fn named_struct(&self, expr: &ast::Expr) -> Option<StructTy> {
+    fn named_struct(&self, expr: &ast::Expr) -> SemanticResult<Option<StructTy>> {
         match &expr.kind {
             ast::ExprKind::Ident(name) if self.scopes.lookup(name).is_none() => {
-                self.globals.struct_named(name)
+                match self.lookup(name, expr.span)? {
+                    Some(Decl::Struct(id)) => Ok(Some(self.globals.struct_ty(id))),
+                    _ => Ok(None),
+                }
             }
-            _ => None,
+            _ => Ok(None),
         }
     }
 }

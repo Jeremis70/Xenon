@@ -1,0 +1,6 @@
+// expect: error
+// error: `secret` is private to `util`: mark it `pub` to use it from another file @ main.xe:3
+from util import secret;
+
+#[entry]
+fn main() {}

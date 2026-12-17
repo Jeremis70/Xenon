@@ -98,6 +98,20 @@ impl<'a> Emitter<'a> {
         });
     }
 
+    /// Reports a file that could not be found or read, at the import that
+    /// needs it if there is one.
+    pub fn load_error(&self, err: &crate::loader::LoadError, span: Option<Span>) {
+        self.emit(Diagnostic {
+            severity: Severity::Error,
+            code: "load",
+            kind: "module error",
+            message: err.to_string(),
+            span,
+            labels: Vec::new(),
+            color: Color::Red,
+        });
+    }
+
     pub fn semantic_error(&self, err: &SemanticError) {
         self.emit(Diagnostic {
             severity: Severity::Error,
@@ -105,7 +119,7 @@ impl<'a> Emitter<'a> {
             kind: "semantic error",
             message: err.to_string(),
             span: err.span(),
-            labels: Vec::new(),
+            labels: err.labels(),
             color: Color::Yellow,
         });
     }

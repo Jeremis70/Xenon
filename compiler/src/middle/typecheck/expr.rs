@@ -12,6 +12,7 @@ use crate::types::{Mutability, Type};
 
 use super::literal::{LiteralClass, literal_class};
 use super::place::{convert, deref_all, deref_to};
+use super::resolve::Decl;
 use super::tuple::tuple_expr;
 use super::{Expectation, FnCtxt, SELF_NAME};
 
@@ -87,22 +88,22 @@ impl FnCtxt<'_, '_> {
             Ast::MethodCall(call) => {
                 self.check_method_call(&call.receiver, &call.name, &call.args, span)
             }
-            Ast::NamedCall { name, args } => {
-                if let Some(ty) = self.globals.struct_named(name) {
-                    return self.check_construct(ty, args, span);
+            Ast::NamedCall { name, args } => match self.lookup(name, span)? {
+                Some(Decl::Struct(id)) => {
+                    let ty = self.globals.struct_ty(id);
+                    self.check_construct(ty, args, span)
                 }
-                Err(if self.globals.by_name.contains_key(name.as_str()) {
-                    SemanticError::NamedArgsOnFunction {
-                        name: name.clone(),
-                        span,
-                    }
-                } else {
-                    SemanticError::UndefinedFunction {
-                        name: name.clone(),
-                        span,
-                    }
-                })
-            }
+                Some(Decl::Fn(_)) => Err(SemanticError::NamedArgsOnFunction {
+                    name: name.clone(),
+                    span,
+                }),
+                Some(Decl::Module(_)) => Err(SemanticError::ModuleNotValue {
+                    name: name.clone(),
+                    what: "a struct",
+                    span,
+                }),
+                None => Err(self.undefined_function(name, span)),
+            },
             Ast::Tuple(elems) => self.check_tuple(elems, expected, span),
             Ast::Array(elems) => self.check_array(elems, expected, span),
             Ast::Index { base, indices } => {
@@ -415,24 +416,61 @@ impl FnCtxt<'_, '_> {
         if from_prelude && let Some(&callee) = globals.private_by_name.get(name) {
             return self.call(callee, name, None, args, span);
         }
-        // A struct is built from named fields; without arguments there is
-        // nothing to name, so `Empty()` builds a struct without fields.
-        if let Some(ty) = globals.struct_named(name) {
-            if args.is_empty() {
-                return self.check_construct(ty, &[], span);
+        let decl = self.lookup(name, span)?;
+        // A prelude body sees the program's `extern fn`s, nothing else of it.
+        let decl = match decl {
+            Some(Decl::Fn(def)) if from_prelude && !globals.items[def].is_extern => None,
+            Some(Decl::Struct(_) | Decl::Module(_)) if from_prelude => None,
+            decl => decl,
+        };
+        self.call_decl(decl, name, args, span)
+    }
+
+    /// Checks the call `name(args)` of what `name` denotes, `decl`.
+    pub(super) fn call_decl(
+        &mut self,
+        decl: Option<Decl>,
+        name: &str,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> SemanticResult<Expr> {
+        match decl {
+            // A struct is built from named fields; without arguments there
+            // is nothing to name, so `Empty()` builds a struct without
+            // fields.
+            Some(Decl::Struct(id)) => {
+                if args.is_empty() {
+                    let ty = self.globals.struct_ty(id);
+                    return self.check_construct(ty, &[], span);
+                }
+                Err(SemanticError::PositionalStructArgs {
+                    ty: name.to_owned(),
+                    span,
+                })
             }
-            return Err(SemanticError::PositionalStructArgs {
-                ty: name.to_owned(),
+            Some(Decl::Fn(callee)) => self.call(callee, name, None, args, span),
+            Some(Decl::Module(_)) => Err(SemanticError::ModuleNotValue {
+                name: name.to_owned(),
+                what: "a function",
                 span,
-            });
+            }),
+            None => Err(self.undefined_function(name, span)),
         }
-        let callee = globals.function_named(name, from_prelude).ok_or_else(|| {
-            SemanticError::UndefinedFunction {
+    }
+
+    /// The error for a call of `name`, which nothing defines: with the
+    /// import to add if std has it.
+    pub(super) fn undefined_function(&self, name: &str, span: Span) -> SemanticError {
+        if self.globals.resolver.std_exports(name) {
+            return SemanticError::NotDefinedInStd {
                 name: name.to_owned(),
                 span,
-            }
-        })?;
-        self.call(callee, name, None, args, span)
+            };
+        }
+        SemanticError::UndefinedFunction {
+            name: name.to_owned(),
+            span,
+        }
     }
 
     /// Builds the call of `callee`, written `name`, checking `args` against

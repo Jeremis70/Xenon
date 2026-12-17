@@ -44,17 +44,18 @@ mod items;
 mod literal;
 mod operator;
 mod place;
+mod resolve;
 mod scope;
 mod stmt;
 mod structs;
 mod tuple;
 
 use std::collections::HashMap;
-use std::collections::hash_map::Entry;
 use std::sync::Arc;
 
-use crate::error::{SemanticError, SemanticResult};
+use crate::error::{SemanticError, SemanticResult, Warning};
 use crate::frontend::ast;
+use crate::frontend::modules::{ModuleId, ModuleTree};
 use crate::index::IndexVec;
 use crate::middle::ids::{BindingId, DefId};
 use crate::middle::target::TargetSpec;
@@ -64,22 +65,48 @@ use crate::types::{Mutability, Type};
 
 pub use entry::{is_entry_return_type, validate_entry_point};
 use items::{FnItem, StructItems};
+use resolve::{Decl, Resolver};
 use scope::Scopes;
 
-/// Type-checks `program` for `target` and returns its THIR.
+/// Type-checks `program`, a program of one file that imports nothing, for
+/// `target` and returns its THIR.
 ///
 /// `target` resolves the width of `usize`, `isize`, and pointers, which
 /// literal range checks depend on.
 pub fn check_program(program: &ast::Program, target: &TargetSpec) -> SemanticResult<ThirProgram> {
-    let globals = GlobalCtxt::collect(program, target)?;
+    let tree = ModuleTree::single(program.clone());
+    check_modules(&tree, &[], target).map(|checked| checked.program)
+}
+
+/// A checked program, and what is worth a warning in it.
+#[derive(Debug)]
+pub struct Checked {
+    pub program: ThirProgram,
+    pub warnings: Vec<Warning>,
+}
+
+/// Type-checks every module of `tree` for `target` into one THIR program.
+///
+/// `std_exports` are the names std exports, to suggest the import of a
+/// name that is not defined.
+pub fn check_modules(
+    tree: &ModuleTree,
+    std_exports: &[String],
+    target: &TargetSpec,
+) -> SemanticResult<Checked> {
+    let globals = GlobalCtxt::collect(tree, std_exports, target)?;
     let mut functions = IndexVec::with_capacity(globals.items.len());
     for def_id in globals.items.indices() {
         functions.push(FnCtxt::new(&globals, def_id).check_function()?);
     }
-    Ok(ThirProgram {
-        functions,
-        entry: globals.entry,
-        structs: Arc::new(globals.structs.table),
+    let warnings = globals.resolver.unused_imports();
+    Ok(Checked {
+        program: ThirProgram {
+            functions,
+            entry: globals.entry,
+            structs: Arc::new(globals.structs.table),
+        },
+        warnings,
     })
 }
 
@@ -143,10 +170,11 @@ struct Signature {
 struct GlobalCtxt<'a> {
     target: &'a TargetSpec,
     signatures: IndexVec<DefId, Signature>,
-    by_name: HashMap<&'a str, DefId>,
+    /// Every name of every module and file.
+    resolver: Resolver<'a>,
     /// Prelude implementation items are callable only from prelude bodies.
     private_by_name: HashMap<&'a str, DefId>,
-    /// The function marked `#[entry]`, if any.
+    /// The function marked `#[entry]` in the entry file, if any.
     entry: Option<DefId>,
     structs: StructItems<'a>,
     /// Every function, free or member of an `impl`.
@@ -154,19 +182,35 @@ struct GlobalCtxt<'a> {
 }
 
 impl<'a> GlobalCtxt<'a> {
-    /// Collects the structs, then assigns a [`DefId`] to every function:
-    /// free functions in source order, then the members of `impl` blocks.
-    /// Checks names and attributes.
-    fn collect(program: &'a ast::Program, target: &'a TargetSpec) -> SemanticResult<Self> {
-        let mut structs = StructItems::collect(program)?;
-        let items = structs.collect_functions(program)?;
+    /// Collects the structs and assigns a [`DefId`] to every function:
+    /// free functions in module then source order, then the members of
+    /// `impl` blocks. Builds every file's scope, resolves the field types
+    /// and signatures, and checks names and attributes.
+    fn collect(
+        tree: &'a ModuleTree,
+        std_exports: &'a [String],
+        target: &'a TargetSpec,
+    ) -> SemanticResult<Self> {
+        let mut resolver = Resolver::new(tree, std_exports);
+        let mut structs = StructItems::default();
+        structs.declare_all(&mut resolver)?;
+        let mut items = StructItems::collect_free_functions(&mut resolver)?;
+        resolver.add_children()?;
+        resolver.build_apis()?;
+        resolver.build_scopes()?;
+        structs.define_all(&resolver)?;
+        structs.collect_members(&resolver, &mut items)?;
+
         let mut signatures: IndexVec<DefId, Signature> = IndexVec::with_capacity(items.len());
-        let mut by_name = HashMap::with_capacity(program.functions.len());
         let mut private_by_name = HashMap::new();
         let mut entry: Option<DefId> = None;
         for function in items.iter() {
+            let module = function.module;
             let resolve_all = |bindings: &[ast::Binding]| -> SemanticResult<Vec<Type>> {
-                bindings.iter().map(|b| structs.resolve(&b.ty)).collect()
+                bindings
+                    .iter()
+                    .map(|b| structs.resolve(&resolver, module, &b.ty))
+                    .collect()
             };
             // A method receives the value it is called on first.
             let mut params = Vec::with_capacity(function.params.len() + 1);
@@ -175,7 +219,7 @@ impl<'a> GlobalCtxt<'a> {
             }
             params.extend(resolve_all(function.params)?);
             let results = match function.property_ty {
-                Some(ty) => vec![structs.resolve(ty)?],
+                Some(ty) => vec![structs.resolve(&resolver, module, ty)?],
                 None => resolve_all(function.returns)?,
             };
             if function.is_extern {
@@ -206,38 +250,17 @@ impl<'a> GlobalCtxt<'a> {
                 private_by_name.insert(function.name, def_id);
                 continue;
             }
-            // A call `Name(..)` must mean one thing.
-            if let Some(id) = structs.ids.get(function.name) {
-                let decl = &program.structs[id.as_u32() as usize];
-                let (first, second) = if decl.span.start < function.span.start {
-                    (decl.name_span, function.span)
-                } else {
-                    (function.span, decl.name_span)
-                };
-                return Err(SemanticError::NameConflict {
-                    name: function.name.to_owned(),
-                    first_span: first,
-                    span: second,
-                });
-            }
-            match by_name.entry(function.name) {
-                Entry::Vacant(entry) => {
-                    entry.insert(def_id);
-                }
-                Entry::Occupied(entry) => {
-                    return Err(SemanticError::DuplicateFunction {
-                        name: function.name.to_owned(),
-                        first_span: items[*entry.get()].span,
-                        span: function.span,
-                    });
-                }
-            }
             for attribute in function.attributes {
                 if attribute.name != ENTRY_ATTRIBUTE {
                     return Err(SemanticError::UnknownAttribute {
                         name: attribute.name.clone(),
                         span: attribute.span,
                     });
+                }
+                // An `#[entry]` outside the entry file marks an ordinary
+                // function: that file can be built as its own program.
+                if module != tree.entry {
+                    continue;
                 }
                 if let Some(first) = entry
                     && first != def_id
@@ -262,7 +285,7 @@ impl<'a> GlobalCtxt<'a> {
         Ok(Self {
             target,
             signatures,
-            by_name,
+            resolver,
             private_by_name,
             entry,
             structs,
@@ -270,24 +293,14 @@ impl<'a> GlobalCtxt<'a> {
         })
     }
 
-    /// Resolves a type written in the source to the type it names.
-    fn resolve(&self, ty: &ast::TypeExpr) -> SemanticResult<Type> {
-        self.structs.resolve(ty)
+    /// Resolves a type written in a file of `module` to the type it names.
+    fn resolve(&self, module: ModuleId, ty: &ast::TypeExpr) -> SemanticResult<Type> {
+        self.structs.resolve(&self.resolver, module, ty)
     }
 
-    /// Resolves a function call, making private prelude declarations
-    /// available only while checking another prelude item.
-    fn function_named(&self, name: &'a str, from_prelude: bool) -> Option<DefId> {
-        if from_prelude {
-            self.private_by_name.get(name).copied().or_else(|| {
-                self.by_name
-                    .get(name)
-                    .copied()
-                    .filter(|&def_id| self.items[def_id].is_extern)
-            })
-        } else {
-            self.by_name.get(name).copied()
-        }
+    /// What `name`, used at `span` in a file of `module`, denotes.
+    fn lookup(&self, module: ModuleId, name: &str, span: Span) -> SemanticResult<Option<Decl>> {
+        self.resolver.lookup(module, name, span)
     }
 }
 
@@ -336,6 +349,8 @@ struct FnCtxt<'g, 'a> {
     globals: &'g GlobalCtxt<'a>,
     /// The function being checked.
     def_id: DefId,
+    /// The module of its file, whose names it uses.
+    module: ModuleId,
     return_ty: Type,
     /// The bindings of the named results, in order.
     named_returns: Vec<BindingId>,
@@ -349,6 +364,7 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
         Self {
             globals,
             def_id,
+            module: globals.items[def_id].module,
             return_ty: globals.signatures[def_id].return_ty.clone(),
             named_returns: Vec::new(),
             bindings: IndexVec::new(),
@@ -359,6 +375,16 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
 
     fn target(&self) -> &TargetSpec {
         self.globals.target
+    }
+
+    /// Resolves a type written in the function's file.
+    fn resolve_ty(&self, ty: &ast::TypeExpr) -> SemanticResult<Type> {
+        self.globals.resolve(self.module, ty)
+    }
+
+    /// What `name`, used at `span` in the function's file, denotes.
+    fn lookup(&self, name: &str, span: Span) -> SemanticResult<Option<Decl>> {
+        self.globals.lookup(self.module, name, span)
     }
 
     fn check_function(mut self) -> SemanticResult<thir::Function> {
@@ -372,14 +398,14 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             let (ast::Receiver::Value(span) | ast::Receiver::Reference(_, span)) = receiver;
             let ty = param_tys.next().expect("a method has a receiver type");
             let name = Some(SELF_NAME.to_owned());
-            params.push(self.declare_named(name, ty.clone(), BindingKind::Param, span));
+            params.push(self.declare_named(name, ty.clone(), BindingKind::Param, span)?);
         }
         for (param, ty) in function.params.iter().zip(param_tys) {
-            params.push(self.declare(param, ty.clone(), BindingKind::Param));
+            params.push(self.declare(param, ty.clone(), BindingKind::Param)?);
         }
         let results = function.returns.iter().zip(&signature.results);
         for (result, ty) in results.filter(|(r, _)| r.name.is_some()) {
-            let id = self.declare(result, ty.clone(), BindingKind::NamedReturn);
+            let id = self.declare(result, ty.clone(), BindingKind::NamedReturn)?;
             self.named_returns.push(id);
         }
         let body = if function.is_extern {
@@ -407,12 +433,17 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
 
     /// Creates a binding for `binding`, whose resolved type is `ty`, and
     /// brings it into scope.
-    fn declare(&mut self, binding: &ast::Binding, ty: Type, kind: BindingKind) -> BindingId {
-        let id = self.declare_named(binding.name.clone(), ty, kind, binding.span);
+    fn declare(
+        &mut self,
+        binding: &ast::Binding,
+        ty: Type,
+        kind: BindingKind,
+    ) -> SemanticResult<BindingId> {
+        let id = self.declare_named(binding.name.clone(), ty, kind, binding.span)?;
         if kind == BindingKind::Local {
             self.bindings[id].mutability = binding.mutability;
         }
-        id
+        Ok(id)
     }
 
     /// Creates a binding called `name`, if it has a name, and brings it
@@ -423,7 +454,18 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
         ty: Type,
         kind: BindingKind,
         span: Span,
-    ) -> BindingId {
+    ) -> SemanticResult<BindingId> {
+        // A name bound to a module in this file is a path's start: no
+        // variable can take it.
+        if let Some(name) = &name
+            && let Some(first_span) = self.globals.resolver.module_binding(self.module, name)
+        {
+            return Err(SemanticError::VariableShadowsModule {
+                name: name.clone(),
+                first_span,
+                span,
+            });
+        }
         // A named result is filled in by the body; parameters and loop
         // variables keep the value they were given. A local takes the
         // mutability of its keyword, set by `declare`.
@@ -442,7 +484,7 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
         if let Some(name) = name {
             self.scopes.insert(name, id);
         }
-        id
+        Ok(id)
     }
 
     /// Creates an unnamed binding of type `ty` for a compiler temporary.

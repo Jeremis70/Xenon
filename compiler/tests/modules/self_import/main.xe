@@ -1,0 +1,7 @@
+// expect: error
+// error: a file cannot import itself (`main`) @ main.xe:3
+from main import f;
+
+pub fn f() {}
+#[entry]
+fn main() {}

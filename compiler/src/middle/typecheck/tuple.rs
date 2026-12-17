@@ -103,7 +103,7 @@ impl FnCtxt<'_, '_> {
         for (pending, init) in entries {
             let kind = match pending {
                 Pending::User(binding, ty) => StmtKind::Let {
-                    binding: self.declare(binding, ty, BindingKind::Local),
+                    binding: self.declare(binding, ty, BindingKind::Local)?,
                     init: Some(init),
                 },
                 Pending::Temp(binding) => StmtKind::Let {
@@ -133,8 +133,8 @@ impl FnCtxt<'_, '_> {
             let Pattern::Binding(binding) = item else {
                 unreachable!("the parser only accepts names in a deferred list");
             };
-            let ty = self.globals.resolve(&binding.ty)?;
-            let binding = self.declare(binding, ty, BindingKind::Local);
+            let ty = self.resolve_ty(&binding.ty)?;
+            let binding = self.declare(binding, ty, BindingKind::Local)?;
             self.bindings[binding].deferred = true;
             out.push(Stmt {
                 kind: StmtKind::Let {
@@ -171,7 +171,7 @@ impl FnCtxt<'_, '_> {
                 Ok(())
             }
             (Pattern::Binding(binding), _) => {
-                let ty = self.globals.resolve(&binding.ty)?;
+                let ty = self.resolve_ty(&binding.ty)?;
                 let init = self.check_initializer(binding, &ty, init)?;
                 entries.push((Pending::User(binding, ty), init));
                 Ok(())
@@ -198,7 +198,7 @@ impl FnCtxt<'_, '_> {
     /// What a pattern expects of its value; `_` leaves its part unknown.
     fn pattern_expectation(&self, pattern: &Pattern) -> SemanticResult<Expectation> {
         Ok(match pattern {
-            Pattern::Binding(binding) => Expectation::Type(self.globals.resolve(&binding.ty)?),
+            Pattern::Binding(binding) => Expectation::Type(self.resolve_ty(&binding.ty)?),
             Pattern::Wildcard(_) => Expectation::Unknown,
             Pattern::Tuple(patterns, _) => Expectation::Tuple(
                 patterns
@@ -218,7 +218,7 @@ impl FnCtxt<'_, '_> {
     ) -> SemanticResult<()> {
         match pattern {
             Pattern::Binding(binding) => {
-                let ty = self.globals.resolve(&binding.ty)?;
+                let ty = self.resolve_ty(&binding.ty)?;
                 require_type(&ty, &value.ty, value.span)?;
                 entries.push((Pending::User(binding, ty), value));
             }

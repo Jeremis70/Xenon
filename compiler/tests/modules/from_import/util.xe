@@ -1,0 +1,2 @@
+pub fn double(u8 x) -> u8 { return x * 2; }
+pub fn triple(u8 x) -> u8 { return x * 3; }

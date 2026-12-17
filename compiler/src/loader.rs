@@ -264,3 +264,361 @@ pub fn find_std(candidates: Vec<(PathBuf, &'static str)>) -> Result<PathBuf, Loa
         .map(|(dir, _)| dir.clone())
         .ok_or(LoadError::StdNotFound { tried: candidates })
 }
+
+// ---------------------------------------------------------------------------
+// Loading a whole program.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use crate::error::Diagnosed;
+use crate::frontend::ast::{ImportKind, Program};
+use crate::frontend::lexer::lex_at;
+use crate::frontend::modules::{ModPath, Module, ModuleId, ModuleTree, Package};
+use crate::frontend::parser::Parser;
+use crate::frontend::tokens::{Token, TokenKind};
+use crate::index::IndexVec;
+use crate::source::{SourceMap, Span};
+
+/// Why a program could not be loaded.
+#[derive(Debug)]
+pub enum ProgramError {
+    /// A file is missing or unreadable, at the import that needs it if
+    /// there is one.
+    Load {
+        error: LoadError,
+        span: Option<Span>,
+    },
+    /// A file does not lex or parse.
+    Syntax(Diagnosed),
+}
+
+/// Where the standard library is, found on first use.
+pub struct StdLocator {
+    candidates: Vec<(PathBuf, &'static str)>,
+    found: Option<Result<PathBuf, LoadError>>,
+}
+
+impl StdLocator {
+    pub fn new(candidates: Vec<(PathBuf, &'static str)>) -> Self {
+        Self {
+            candidates,
+            found: None,
+        }
+    }
+
+    /// The folder holding `std.xe`.
+    pub fn dir(&mut self) -> Result<&Path, LoadError> {
+        let candidates = &self.candidates;
+        match self
+            .found
+            .get_or_insert_with(|| find_std(candidates.clone()))
+        {
+            Ok(dir) => Ok(dir),
+            Err(error) => Err(error.clone()),
+        }
+    }
+}
+
+// TODO(platform-stopgap): the only platform-dependent file choice of std,
+// until `#[cfg]` or comptime exists (step 7). Delete this function, and the
+// `platform_*.xe` files it picks, then. Not available to user code.
+/// The file name a std module is read from, when it differs by platform:
+/// `std.io.platform` is `std/io/platform_posix.xe` or
+/// `std/io/platform_windows.xe`. Its module path stays `std.io.platform`.
+fn platform_file(path: &ModPath) -> Option<&'static str> {
+    if path.package != Package::Std || path.segments != ["std", "io", "platform"] {
+        return None;
+    }
+    Some(if cfg!(windows) {
+        "platform_windows"
+    } else {
+        "platform_posix"
+    })
+}
+
+/// Whether `name` can be written in an import: a Xenon identifier.
+fn is_identifier(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+struct Loader<'a> {
+    user_root: PathBuf,
+    std: &'a mut StdLocator,
+    sources: SourceMap,
+    modules: IndexVec<ModuleId, Module>,
+    by_path: BTreeMap<ModPath, ModuleId>,
+    /// The tokens of each loaded file, until its paths are scanned.
+    tokens: BTreeMap<ModuleId, Vec<Token>>,
+    queue: VecDeque<ModuleId>,
+    verbose: bool,
+}
+
+/// Loads the entry file and every module it reaches through imports, in a
+/// deterministic order, with every file in one source map.
+///
+/// Every file read goes into `sources`, also on failure, so an error can
+/// be shown in its file.
+pub fn load_program(
+    entry: &Path,
+    std: &mut StdLocator,
+    verbose: bool,
+    sources: &mut SourceMap,
+) -> Result<ModuleTree, ProgramError> {
+    let user_root = match entry.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let mut loader = Loader {
+        user_root,
+        std,
+        sources: std::mem::take(sources),
+        modules: IndexVec::new(),
+        by_path: BTreeMap::new(),
+        tokens: BTreeMap::new(),
+        queue: VecDeque::new(),
+        verbose,
+    };
+    let tree = loader.load(entry);
+    *sources = loader.sources;
+    tree
+}
+
+impl Loader<'_> {
+    fn load(&mut self, entry: &Path) -> Result<ModuleTree, ProgramError> {
+        let root = self.add_module(ModPath::app_root(), Some(entry.to_path_buf()))?;
+        // Another file imports the entry file by its name: the same module.
+        if let Some(stem) = entry.file_stem().and_then(|stem| stem.to_str())
+            && is_identifier(stem)
+            && stem != STD
+        {
+            self.by_path
+                .insert(ModPath::from_import([stem.to_owned()]), root);
+        }
+        self.check_root_clash()?;
+        while let Some(id) = self.queue.pop_front() {
+            self.load_imports_of(id)?;
+        }
+        Ok(ModuleTree {
+            modules: std::mem::take(&mut self.modules),
+            by_path: std::mem::take(&mut self.by_path),
+            entry: root,
+        })
+    }
+
+    /// Rejects a `std.xe` or `std/` in the user's root, which would shadow
+    /// the standard library.
+    fn check_root_clash(&mut self) -> Result<(), ProgramError> {
+        let std_file = match self.std.dir() {
+            Ok(dir) => dir.join(format!("{STD}.{EXTENSION}")),
+            Err(_) => PathBuf::from(format!("<std>/{STD}.{EXTENSION}")),
+        };
+        let std_root = std_file.parent().unwrap_or(Path::new("")).to_path_buf();
+        check_root_clash(&self.user_root, &std_root)
+            .map_err(|error| ProgramError::Load { error, span: None })
+    }
+
+    /// Reads, lexes and parses `file` as the module `path`, or adds a
+    /// module without code for a folder.
+    fn add_module(
+        &mut self,
+        path: ModPath,
+        file: Option<PathBuf>,
+    ) -> Result<ModuleId, ProgramError> {
+        let (file_id, program, tokens) = match file {
+            Some(file) => {
+                if self.verbose {
+                    println!("Compiling source file: {file:?}");
+                }
+                let text = std::fs::read_to_string(&file).map_err(|error| ProgramError::Load {
+                    error: LoadError::Io {
+                        path: file.clone(),
+                        message: error.to_string(),
+                    },
+                    span: None,
+                })?;
+                let id = self.sources.add(file, text);
+                let source = self.sources.file(id);
+                let tokens = lex_at(&source.text, source.base)
+                    .map_err(|error| ProgramError::Syntax(Diagnosed::Lex(error)))?;
+                let program = Parser::with_base(&tokens, source.base)
+                    .parse_program()
+                    .map_err(|error| ProgramError::Syntax(Diagnosed::Parse(error)))?;
+                (Some(id), program, tokens)
+            }
+            None => (None, Program::default(), Vec::new()),
+        };
+        let id = self.modules.push(Module {
+            path: path.clone(),
+            file: file_id,
+            program,
+        });
+        self.by_path.insert(path, id);
+        self.tokens.insert(id, tokens);
+        self.queue.push_back(id);
+        Ok(id)
+    }
+
+    /// Where the module `path` is on disk.
+    fn locate(&mut self, path: &ModPath) -> Result<ModuleLocation, LoadError> {
+        let root = match path.package {
+            Package::App => self.user_root.clone(),
+            Package::Std => self.std.dir()?.to_path_buf(),
+        };
+        let mut segments: Vec<&str> = path.segments.iter().map(String::as_str).collect();
+        if let Some(file) = platform_file(path) {
+            *segments.last_mut().expect("a std path has segments") = file;
+        }
+        locate_module(&root, &segments)
+    }
+
+    /// Loads the module `path` if it is not loaded yet.
+    fn require(&mut self, path: &ModPath, span: Span) -> Result<ModuleId, ProgramError> {
+        if let Some(&id) = self.by_path.get(path) {
+            return Ok(id);
+        }
+        let location = self.locate(path).map_err(|error| ProgramError::Load {
+            error,
+            span: Some(span),
+        })?;
+        self.add_module(path.clone(), location.file)
+    }
+
+    /// Loads the module `path` if it exists, and says whether it does: a
+    /// name after a module may also be one of its declarations.
+    fn try_require(&mut self, path: &ModPath) -> Result<bool, ProgramError> {
+        if self.by_path.contains_key(path) {
+            return Ok(true);
+        }
+        match self.locate(path) {
+            Ok(location) => {
+                self.add_module(path.clone(), location.file)?;
+                Ok(true)
+            }
+            Err(_) => Ok(false),
+        }
+    }
+
+    /// Loads every module the module `id` names: those its imports name,
+    /// and those reached through a path such as `net.tcp.Socket` written
+    /// after an imported module.
+    fn load_imports_of(&mut self, id: ModuleId) -> Result<(), ProgramError> {
+        let imports = self.modules[id].program.imports.clone();
+        // The names this file binds to modules, and the module each names.
+        let mut roots: BTreeMap<String, ModPath> = BTreeMap::new();
+        for import in &imports {
+            let segments: Vec<String> = import
+                .path
+                .segments
+                .iter()
+                .map(|s| s.name.clone())
+                .collect();
+            let path = ModPath::from_import(segments.clone());
+            match &import.kind {
+                ImportKind::Module { alias: None } => {
+                    // `import net.tcp;` binds `net`: every prefix must exist.
+                    for (len, segment) in import.path.segments.iter().enumerate() {
+                        let prefix = ModPath::from_import(segments[..=len].to_vec());
+                        self.require(&prefix, import.path.span.to(segment.span))?;
+                    }
+                    roots.insert(
+                        segments[0].clone(),
+                        ModPath::from_import([segments[0].clone()]),
+                    );
+                }
+                ImportKind::Module { alias: Some(alias) } => {
+                    self.require(&path, import.path.span)?;
+                    roots.insert(alias.name.clone(), path);
+                }
+                ImportKind::Names(names) => {
+                    self.require(&path, import.path.span)?;
+                    for name in names {
+                        let child = path.child(&name.name.name);
+                        if self.try_require(&child)? {
+                            roots.insert(name.local().name.clone(), child);
+                        }
+                    }
+                }
+                ImportKind::Glob(_) => {
+                    self.require(&path, import.path.span)?;
+                }
+            }
+        }
+        for export in self.modules[id].program.exports.clone() {
+            let segments = export.from.segments.iter().map(|s| s.name.clone());
+            self.require(&ModPath::from_import(segments), export.from.span)?;
+        }
+        let tokens = self.tokens.remove(&id).unwrap_or_default();
+        for chain in module_chains(&tokens, &roots) {
+            let (root, rest) = chain.split_first().expect("a chain has a root");
+            let mut path = roots[root].clone();
+            for segment in rest {
+                let child = path.child(segment);
+                if !self.try_require(&child)? {
+                    break;
+                }
+                path = child;
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Every chain of names `root.a.b` in `tokens` that starts with one of
+/// `roots` and is not itself after a `.`.
+fn module_chains(tokens: &[Token], roots: &BTreeMap<String, ModPath>) -> Vec<Vec<String>> {
+    let name = |token: &Token| token.ident_value().ok().map(str::to_owned);
+    let mut chains = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        let after_period = index > 0 && tokens[index - 1].kind == TokenKind::Period;
+        if token.kind != TokenKind::Ident || after_period {
+            continue;
+        }
+        let Some(root) = name(token).filter(|root| roots.contains_key(root)) else {
+            continue;
+        };
+        let mut chain = vec![root];
+        let mut next = index + 1;
+        while tokens
+            .get(next)
+            .is_some_and(|t| t.kind == TokenKind::Period)
+            && let Some(segment) = tokens
+                .get(next + 1)
+                .filter(|t| t.kind == TokenKind::Ident)
+                .and_then(name)
+        {
+            chain.push(segment);
+            next += 2;
+        }
+        if chain.len() > 1 {
+            chains.push(chain);
+        }
+    }
+    chains
+}
+
+/// The names std's API file exports, read without loading std: they
+/// suggest an import for a name the program does not define. Empty if std
+/// cannot be found or read.
+pub fn std_exports(std: &mut StdLocator) -> Vec<String> {
+    let Ok(dir) = std.dir() else {
+        return Vec::new();
+    };
+    let Ok(text) = std::fs::read_to_string(dir.join(format!("{STD}.{EXTENSION}"))) else {
+        return Vec::new();
+    };
+    let Ok(tokens) = crate::frontend::lexer::lex(&text) else {
+        return Vec::new();
+    };
+    let Ok(program) = Parser::new(&tokens).parse_program() else {
+        return Vec::new();
+    };
+    program
+        .exports
+        .iter()
+        .map(|export| export.public().name.clone())
+        .collect()
+}
