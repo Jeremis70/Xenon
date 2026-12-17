@@ -211,6 +211,10 @@ pub struct ModuleTree {
     /// (`net.udp` with only `import net.tcp;`): not loaded, but known, so
     /// the error can say which import is missing.
     pub unreached: std::collections::BTreeSet<ModPath>,
+    /// Modules a path may name whose file or folder is spelled with
+    /// another case on disk, with the error to give if the name is not a
+    /// declaration either.
+    pub case_errors: BTreeMap<ModPath, String>,
 }
 
 impl ModuleTree {
@@ -230,6 +234,7 @@ impl ModuleTree {
             entry,
             unimported: Default::default(),
             unreached: Default::default(),
+            case_errors: Default::default(),
         }
     }
 

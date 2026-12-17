@@ -353,6 +353,8 @@ pub enum SemanticError {
     RootName { name: String, span: Span },
     #[error("`{name}` is a module; add `import {name};` at the top")]
     ModuleNotImported { name: String, span: Span },
+    #[error("{message}")]
+    ModuleCase { message: String, span: Span },
     #[error("a file cannot import itself (`{module}`)")]
     SelfImport { module: String, span: Span },
     #[error("`{name}` is both imported and declared in this file; rename the import with `as`")]
@@ -636,6 +638,7 @@ impl SemanticError {
             | SemanticError::NotImported { span, .. }
             | SemanticError::RootName { span, .. }
             | SemanticError::ModuleNotImported { span, .. }
+            | SemanticError::ModuleCase { span, .. }
             | SemanticError::PrivateItem { span, .. }
             | SemanticError::InternalModule { span, .. }
             | SemanticError::SelfImport { span, .. }

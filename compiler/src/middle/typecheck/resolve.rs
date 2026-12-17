@@ -343,6 +343,13 @@ impl<'a> Resolver<'a> {
                 });
         }
         let Some(entry) = self.namespaces[target].get(&name.name) else {
+            // `net.tcp` with only `net/Tcp.xe` on disk.
+            if let Some(message) = self.tree.case_errors.get(&path.child(&name.name)) {
+                return Err(SemanticError::ModuleCase {
+                    message: message.clone(),
+                    span: name.span,
+                });
+            }
             return Err(SemanticError::NoSuchItem {
                 module: self.path(target).to_string(),
                 name: name.name.clone(),
@@ -419,6 +426,13 @@ impl<'a> Resolver<'a> {
                 .map(|s| s.name.clone())
                 .collect();
             let path = ModPath::from_import(segments.clone());
+            // A module behind another package's API file is refused before
+            // anything else: the loader did not read it.
+            let item = match &import.kind {
+                ImportKind::Names(names) => names.first().map(|name| name.name.name.as_str()),
+                _ => None,
+            };
+            self.check_visible_module(module, &path, item, import.path.span)?;
             let target = self
                 .module_at(&path)
                 .expect("the loader loaded every import");

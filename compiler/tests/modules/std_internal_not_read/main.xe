@@ -1,0 +1,7 @@
+// expect: error
+// args: --std-dir fake_std
+// error: `std.secret` is internal to std; import `x` from `std` @ main.xe:4
+from std.secret import x;
+
+#[entry]
+fn main() -> u8 { return x(); }
