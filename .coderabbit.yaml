@@ -5,3 +5,7 @@ reviews:
     # (compiler/tests/borrowck.rs) runs through both borrow-check modes. That
     # test, and the reviewed lists it checks, are reviewed instead.
     - "!compiler/tests/borrowck_probes/**"
+    # Multi-file module programs: data that `module_cases`
+    # (compiler/tests/modules.rs) builds and checks against their header
+    # comments. The runner is reviewed instead.
+    - "!compiler/tests/modules/**"
