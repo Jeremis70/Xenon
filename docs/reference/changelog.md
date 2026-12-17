@@ -12,7 +12,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Modules: one file is one module, and the compiler follows imports from
   one entry file. `import net.http;`, `import net.http as h;`,
   `from geo import Rect, area as a;` and `from geo import *;`, with paths
-  such as `net.http.get()` and `geo.Rect(width = 1)` in code and types.
+  such as `net.http.get()`, and `geo.Rect(width = 1)` after `import geo;`,
+  in code and types.
   Import cycles are allowed. `import net.tcp;` binds `net` but reaches only
   `net.tcp` and below; `import net;` reaches all of `net/`. Nothing can be
   named `std`, the standard library's root. `pub` makes a declaration, a field or an

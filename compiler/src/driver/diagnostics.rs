@@ -180,12 +180,19 @@ impl<'a> Emitter<'a> {
         }
     }
 
-    /// The path of the file `span` is in, and the span within that file.
+    /// The path of the file `span` is in, and the span within that file
+    /// in characters. Human reports count characters: ariadne places the
+    /// labels of other files wrongly when it counts bytes.
     fn locate(&self, span: Span) -> Option<(String, std::ops::Range<usize>)> {
         let (file, local) = self.sources.locate(span)?;
+        let text = &self.sources.file(file).text;
+        let chars = |byte: usize| {
+            text.get(..byte)
+                .map_or(byte, |before| before.chars().count())
+        };
         Some((
             self.sources.path(file).display().to_string(),
-            local.start..local.end,
+            chars(local.start)..chars(local.end),
         ))
     }
 
@@ -290,10 +297,10 @@ impl<'a> Emitter<'a> {
 
     /// Configures colour output based on the session's colour preference.
     fn config(&self) -> ariadne::Config {
-        // Spans are byte offsets.
+        // `locate` gives character offsets.
         let config = ariadne::Config::default()
             .with_char_set(ariadne::CharSet::Unicode)
-            .with_index_type(ariadne::IndexType::Byte);
+            .with_index_type(ariadne::IndexType::Char);
         match self.color {
             ColorChoice::Always => config.with_color(true),
             ColorChoice::Never => config.with_color(false),

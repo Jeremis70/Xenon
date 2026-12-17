@@ -29,10 +29,18 @@ use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 
-const ITEM_STARTS: [&str; 11] = [
-    "fn ", "struct ", "impl ", "#[", "extern ", "trait ", "enum ", "import ", "from ", "pub ",
-    "export ",
+const ITEM_STARTS: [&str; 10] = [
+    "fn ", "struct ", "impl ", "#[", "extern ", "trait ", "enum ", "import ", "pub ", "export ",
 ];
+
+/// Whether `code` starts an item: `from` is also a name, so only
+/// `from <module> import` is one.
+fn starts_item(code: &str) -> bool {
+    let code = code.trim_start();
+    let mut words = code.split_whitespace();
+    ITEM_STARTS.iter().any(|start| code.starts_with(start))
+        || (words.next() == Some("from") && words.nth(1) == Some("import"))
+}
 const ENTRY: &str = "doc_example_main";
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -212,10 +220,7 @@ fn program(lines: &[&Line]) -> Program {
     let mut in_item = false;
     for line in lines {
         let code = &line.code;
-        let starts_item = depth == 0
-            && ITEM_STARTS
-                .iter()
-                .any(|start| code.trim_start().starts_with(start));
+        let starts_item = depth == 0 && starts_item(code);
         if starts_item {
             in_item = true;
         }
@@ -290,6 +295,11 @@ fn check(program: &Program, dir: &Path, name: &str) -> Result<(), Failure> {
     let run = |extra: &[&str]| {
         Command::cargo_bin("xenonc")
             .expect("cargo_bin xenonc")
+            // This checkout's std, whatever the environment names.
+            .env(
+                "XENON_STD_DIR",
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../library"),
+            )
             .args(["check", "--error-format", "json", "--color", "never"])
             .args(extra)
             .arg(&path)
@@ -317,9 +327,11 @@ fn check(program: &Program, dir: &Path, name: &str) -> Result<(), Failure> {
         return Ok(());
     }
     let stderr = String::from_utf8_lossy(&output.stderr);
+    // Warnings may come first; the failure is the first error.
     let first = stderr
         .lines()
-        .find_map(|line| serde_json::from_str::<serde_json::Value>(line).ok());
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .find(|diagnostic| diagnostic["type"] == "error");
     let Some(first) = first else {
         return Err(Failure {
             message: format!("no JSON diagnostic in: {stderr}"),
@@ -333,11 +345,18 @@ fn check(program: &Program, dir: &Path, name: &str) -> Result<(), Failure> {
         .and_then(|rest| rest.split_once("`: "))
         .map_or(message, |(_, message)| message)
         .to_owned();
-    let doc_line = first["span"]["start"].as_u64().and_then(|start| {
-        let start = usize::try_from(start).ok()?;
-        let line = program.source.get(..start)?.matches('\n').count();
-        program.doc_lines.get(line).copied().flatten()
-    });
+    // A span in another file, such as std's, is not on the page.
+    let in_block = first["span"]["file"]
+        .as_str()
+        .is_none_or(|file| Path::new(file).file_name() == Some(name.as_ref()));
+    let doc_line = first["span"]["start"]
+        .as_u64()
+        .filter(|_| in_block)
+        .and_then(|start| {
+            let start = usize::try_from(start).ok()?;
+            let line = program.source.get(..start)?.matches('\n').count();
+            program.doc_lines.get(line).copied().flatten()
+        });
     Err(Failure { message, doc_line })
 }
 
@@ -518,6 +537,33 @@ twice();
     fs::write(&doc, text).expect("doc is writable");
     let blocks = blocks(&doc).expect("a longer closing fence closes the block");
     assert_eq!(blocks.len(), 4);
+    let mut problems = Vec::new();
+    for block in &blocks {
+        check_block(block, dir.path(), &mut problems);
+    }
+    assert!(problems.is_empty(), "{}", problems.join("\n"));
+}
+
+/// `from` is a name too: only `from <module> import` starts an item. And
+/// the error a block expects is the first error, not a warning before it.
+#[test]
+fn doc_harness_reads_from_and_skips_warnings() {
+    let dir = tempfile::tempdir().expect("temporary directory");
+    let doc = dir.path().join("from.md");
+    let text = "\
+```xe
+var i32 from = 1;
+from = 2;
+```
+
+```xe fails
+from std import print;
+let u8 x;
+let u8 y = x;  // error: local `x` may be used before it is initialized
+```
+";
+    fs::write(&doc, text).expect("doc is writable");
+    let blocks = blocks(&doc).expect("blocks");
     let mut problems = Vec::new();
     for block in &blocks {
         check_block(block, dir.path(), &mut problems);

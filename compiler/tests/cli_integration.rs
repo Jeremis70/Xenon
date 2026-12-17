@@ -2,14 +2,24 @@
 
 use assert_cmd::Command;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// `xenonc`, with the standard library of this checkout whatever the
+/// environment names: `--std-dir` in a test's own arguments still wins.
+fn xenonc() -> Command {
+    let mut command = Command::cargo_bin("xenonc").expect("cargo_bin xenonc");
+    command.env(
+        "XENON_STD_DIR",
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../library"),
+    );
+    command
+}
 
 #[test]
 fn check_succeeds_on_tests_main_xe() {
     let mut p = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     p.push("../tests/main.xe");
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args(["check", p.to_str().expect("utf8 path")])
         .assert()
         .success();
@@ -60,7 +70,7 @@ fn borrowck_whole_mode_flag() {
     probe.push("tests/borrowck_probes/field_view_replace.xe");
     let probe = probe.to_str().expect("utf8 path");
     let check = |flags: &[&str]| {
-        let mut command = Command::cargo_bin("xenonc").expect("cargo_bin xenonc");
+        let mut command = xenonc();
         command.arg("check").args(flags).arg(probe);
         command.assert()
     };
@@ -231,8 +241,7 @@ fn check_emits_runtime_mir_without_codegen() {
     )
     .expect("write");
 
-    let output = Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    let output = xenonc()
         .args(["check", path.to_str().expect("utf8 path"), "--emit", "mir"])
         .assert()
         .success()
@@ -252,8 +261,7 @@ fn compile_emits_mir_without_native_codegen() {
     std::fs::create_dir_all(&out_dir).expect("create out dir");
     std::fs::write(&source, "#[entry]\nfn main() -> u8 { return 7; }\n").expect("write");
 
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args([
             "compile",
             source.to_str().expect("utf8 path"),
@@ -277,8 +285,7 @@ fn native_codegen_requires_the_llvm_feature() {
     let source = dir.path().join("program.xe");
     std::fs::write(&source, "#[entry]\nfn main() {}\n").expect("write");
 
-    let output = Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    let output = xenonc()
         .args(["compile", source.to_str().expect("utf8 path")])
         .assert()
         .failure()
@@ -297,8 +304,7 @@ fn check_fails_on_semantic_error() {
     writeln!(f, "fn f()->u32 {{ while 1 {{ }} return 0; }}").expect("write");
     drop(f);
 
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args(["check", path.to_str().expect("utf8 path")])
         .assert()
         .failure();
@@ -310,8 +316,7 @@ fn single_json_diagnostic(command: &str, source: &str) -> serde_json::Value {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("bad.xe");
     std::fs::write(&path, source).expect("write");
-    let output = Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    let output = xenonc()
         .args([
             command,
             path.to_str().expect("utf8 path"),
@@ -416,8 +421,7 @@ fn entry_point_is_still_validated_after_successful_typecheck() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("no_entry.xe");
     std::fs::write(&path, "fn f()->i32 { return 0; }").expect("write");
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args([
             "check",
             path.to_str().expect("utf8 path"),
@@ -435,8 +439,7 @@ fn check_json_error_format_is_valid_json_line() {
     let path = dir.path().join("bad.xe");
     std::fs::write(&path, "fn f()->u32 { while 1 { } return 0; }\n").expect("write");
 
-    let out = Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    let out = xenonc()
         .args([
             "check",
             path.to_str().expect("utf8 path"),
@@ -483,8 +486,7 @@ fn compile_succeeds_on_pointers_and_references() {
     )
     .expect("write");
 
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args([
             "compile",
             path.to_str().expect("utf8 path"),
@@ -508,8 +510,7 @@ fn compile_fails_on_oversized_address_literal() {
     )
     .expect("write");
 
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args([
             "compile",
             path.to_str().expect("utf8 path"),
@@ -606,8 +607,7 @@ fn run_output_with(src: &str, args: &[&str]) -> std::process::Output {
     std::fs::create_dir_all(&out_dir).expect("create out dir");
     std::fs::write(&path, src).expect("write");
 
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args([
             "compile",
             path.to_str().expect("utf8 path"),
@@ -731,8 +731,7 @@ fn conflicting_user_write_extern_reports_both_signatures() {
     } else {
         "fn(i32, *u8, usize) -> isize"
     };
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args(["check", source.to_str().expect("utf8 path")])
         .assert()
         .failure()
@@ -752,8 +751,7 @@ fn several_files_on_the_command_line_teach_the_entry_file_model() {
     std::fs::write(&first, "#[entry] fn main() {}\n").expect("write first source");
     std::fs::write(&second, "fn later() {}\n").expect("write second source");
 
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args([
             "check",
             first.to_str().expect("utf8 path"),
@@ -782,8 +780,7 @@ fn crate_options_without_packages_are_not_supported_yet() {
             "`--crate-name` is not supported yet",
         ),
     ] {
-        Command::cargo_bin("xenonc")
-            .expect("cargo_bin xenonc")
+        xenonc()
             .arg("check")
             .args(args)
             .arg(&source)
@@ -791,8 +788,7 @@ fn crate_options_without_packages_are_not_supported_yet() {
             .failure()
             .stderr(predicates::str::contains(message));
     }
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args(["check", "--crate-type", "bin", "--edition", "2026"])
         .arg(&source)
         .assert()
@@ -805,8 +801,7 @@ fn incomplete_functions_are_reported_at_end_of_file() {
     let source = dir.path().join("incomplete.xe");
     std::fs::write(&source, "#[entry] fn main() {}\nfn incomplete() {\n").expect("write source");
 
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args(["check", source.to_str().expect("utf8 path")])
         .assert()
         .failure()
@@ -826,8 +821,7 @@ fn std_internal_write_is_not_visible_to_user_code() {
         "from std import print;\n#[entry] fn main() { print(1); write(); }\n",
     )
     .expect("write source");
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args(["check", source.to_str().expect("utf8 path")])
         .assert()
         .failure()
@@ -862,8 +856,7 @@ fn dotted_symbols_survive_object_emission_and_linking() {
         ),
     )
     .expect("write source");
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args([
             "compile",
             source.to_str().expect("utf8 path"),
@@ -931,8 +924,7 @@ fn a_struct_cannot_take_the_name_of_the_std_root() {
         "struct std { i32 value; }\n#[entry] fn main() {}\n",
     )
     .expect("write source");
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args(["check", source.to_str().expect("utf8 path")])
         .assert()
         .failure()
@@ -977,8 +969,7 @@ fn c_observes_zero_and_sign_extended_extern_arguments() {
         ),
     )
     .expect("write C helper");
-    Command::cargo_bin("xenonc")
-        .expect("cargo_bin xenonc")
+    xenonc()
         .args([
             "compile",
             source.to_str().expect("utf8 path"),
@@ -2288,4 +2279,27 @@ fn reference_fields_run() {
         ),
         7
     );
+}
+
+/// `--quiet` hides warnings, but not those `--warnings-as-errors` fails on.
+#[test]
+fn quiet_hides_warnings_unless_they_are_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("warn.xe");
+    std::fs::write(&path, "from std import print;\n#[entry] fn main() {}\n").expect("write");
+    let run = |extra: &[&str]| {
+        xenonc()
+            .args(["check", "--color", "never"])
+            .args(extra)
+            .arg(&path)
+            .output()
+            .expect("run xenonc")
+    };
+    let quiet = run(&["--quiet"]);
+    assert!(quiet.status.success());
+    assert_eq!(String::from_utf8_lossy(&quiet.stderr), "");
+    let failing = run(&["--quiet", "--warnings-as-errors"]);
+    assert!(!failing.status.success());
+    let stderr = String::from_utf8_lossy(&failing.stderr);
+    assert!(stderr.contains("unused import `print`"), "{stderr}");
 }

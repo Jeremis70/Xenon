@@ -1,0 +1,8 @@
+// expect: error
+// error: extern function `g` has conflicting declarations: `fn(i32) -> ()` and `fn(i64) -> ()`; every declaration of one C symbol needs the same signature @ b.xe:2
+// Text before the declarations takes more bytes than characters.
+import a;
+import b;
+
+#[entry]
+fn main() { b.n(); }
