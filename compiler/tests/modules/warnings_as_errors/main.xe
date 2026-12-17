@@ -1,0 +1,8 @@
+// expect: error
+// args: --warnings-as-errors
+// error: unused import `util` @ main.xe:5
+// A warning that fails the build is reported as an error.
+import util;
+
+#[entry]
+fn main() {}

@@ -64,8 +64,8 @@ Packages do not exist yet: `--crate-name` is "not supported yet", and
 the program, std included; `2026` is the only edition. `--sysroot` and `-I` are accepted and
 unused: modules are found from the entry file's folder and std from
 `--std-dir`. `--warnings-as-errors` makes warnings, such as an unused import,
-fail the build. `--quiet` hides warnings, unless `--warnings-as-errors` makes
-them fail the build.
+errors: each is reported as an error and fails the build. `--quiet` hides
+warnings, but not those.
 
 `check` type-checks input, lowers it to MIR, runs MIR flow checks, and
 normalizes runtime checks without invoking LLVM. `check --emit=mir` prints
