@@ -1,0 +1,7 @@
+// expect: error
+// error: `std` is the root of the standard library, so nothing else can take its name; choose another @ b.xe:1
+import b;
+import a;
+
+#[entry]
+fn main() -> u8 { return (a.f(1) + b.f(1)) as u8; }

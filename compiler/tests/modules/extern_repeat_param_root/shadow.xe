@@ -1,0 +1,7 @@
+// expect: error
+// error: `a` names a module imported in this file; choose another name for the variable @ c.xe:3
+import a;
+import c;
+
+#[entry]
+fn main() -> u8 { return (a.f(1) + c.f(1)) as u8; }
