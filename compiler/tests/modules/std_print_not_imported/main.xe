@@ -1,0 +1,6 @@
+// expect: error
+// error: `print` is not defined; it's in std: `from std import print;` @ main.xe:5
+#[entry]
+fn main() {
+    print(1);
+}

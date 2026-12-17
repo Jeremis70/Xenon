@@ -1,0 +1,9 @@
+// expect: error
+// args: --std-dir no_such_dir
+// error: the standard library was not found; searched:... @ main.xe:4
+from std import print;
+
+#[entry]
+fn main() {
+    print(1);
+}

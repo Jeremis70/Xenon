@@ -71,6 +71,10 @@ pub struct Function {
     pub body: Block,
     /// An external declaration has no checked body.
     pub is_extern: bool,
+    /// Part of another package's view of this one: exported by an API
+    /// file, or a `pub` member of an exported struct. Its body is not part
+    /// of its interface.
+    pub is_exported: bool,
     /// The span of the whole function.
     pub span: Span,
 }

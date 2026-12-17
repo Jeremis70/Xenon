@@ -230,12 +230,17 @@ fn extern_functions_accept_only_c_compatible_types() {
 }
 
 #[test]
-fn windows_prelude_write_adapter_type_checks() {
-    let source = concat!(
-        include_str!("../src/prelude_io_windows.xe"),
-        include_str!("../src/prelude.xe")
-    );
-    check(source).expect("Windows prelude declarations should type-check");
+fn both_std_platform_files_type_check_on_any_host() {
+    // TODO(platform-stopgap): the loader reads only the host's file, so
+    // this checks the other one too.
+    for platform in [
+        include_str!("../../library/std/io/platform_posix.xe"),
+        include_str!("../../library/std/io/platform_windows.xe"),
+    ] {
+        let source =
+            format!("{platform}\nfn use_it() {{ var u8 b = 0; write_buffer(1, @b, 1); }}\n");
+        check(&source).expect("std's platform files should type-check");
+    }
 }
 
 #[test]

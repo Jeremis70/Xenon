@@ -1,4 +1,13 @@
-fn print(i128 value) {
+// Standard input and output.
+
+// TODO(platform-stopgap): `std.io.platform` is read from
+// `platform_posix.xe` or `platform_windows.xe`, chosen by the module
+// loader until `#[cfg]` or comptime exists (step 7).
+from std.io.platform import write_buffer;
+
+/// Writes `value` in decimal and a newline to standard output. Partial
+/// writes are retried; write errors are ignored for now.
+pub fn print(i128 value) {
     var [41]u8 buffer = [
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
         0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0

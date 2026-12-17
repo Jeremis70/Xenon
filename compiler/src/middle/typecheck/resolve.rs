@@ -586,6 +586,16 @@ impl<'a> Resolver<'a> {
     ) -> SemanticResult<(Decl, usize)> {
         let mut path = path.clone();
         for (index, segment) in segments.iter().enumerate() {
+            // `std.io.print` from another package: `std.io` exists but is
+            // not part of std's API.
+            if let Some(child) = self.internal_child(caller, &path, &segment.name) {
+                return Err(SemanticError::InternalModule {
+                    module: child.to_string(),
+                    package: child.segments[0].clone(),
+                    item: segments[index + 1..].last().map(|item| item.name.clone()),
+                    span: segment.span,
+                });
+            }
             match self.importable(caller, &path, segment)? {
                 Decl::Module(child) => {
                     self.check_visible_module(caller, &child, None, segment.span)?;
@@ -595,6 +605,27 @@ impl<'a> Resolver<'a> {
             }
         }
         Ok((Decl::Module(path), segments.len()))
+    }
+
+    /// The child module `name` of `path`, when `path` is in another
+    /// package than `caller` and does not export `name`: a module internal
+    /// to that package.
+    fn internal_child(&self, caller: ModuleId, path: &ModPath, name: &str) -> Option<ModPath> {
+        if self.path(caller).package == path.package {
+            return None;
+        }
+        let target = self.module_at(path)?;
+        if self
+            .apis
+            .get(&target)
+            .is_some_and(|api| api.contains_key(name))
+        {
+            return None;
+        }
+        match &self.namespaces[target].get(name)?.decl {
+            Decl::Module(child) => Some(child.clone()),
+            _ => None,
+        }
     }
 
     /// What a path `a.b.c` written in a file of `module` starts with: the
@@ -636,6 +667,35 @@ impl<'a> Resolver<'a> {
                 span: segments[used].span,
             }),
         }
+    }
+
+    /// The functions another package sees: those an API file exports, and
+    /// the `pub` members of the structs it exports.
+    pub(super) fn exported_functions(
+        &self,
+        structs: &super::items::StructItems<'_>,
+        items: &IndexVec<DefId, super::items::FnItem<'_>>,
+    ) -> std::collections::BTreeSet<DefId> {
+        let mut exported = std::collections::BTreeSet::new();
+        for entry in self.apis.values().flat_map(BTreeMap::values) {
+            match entry.decl {
+                Decl::Fn(def) => {
+                    exported.insert(def);
+                }
+                Decl::Struct(id) => {
+                    for (def, item) in items.iter_enumerated() {
+                        let public = structs.members[id]
+                            .get(item.name)
+                            .is_some_and(|member| member.is_pub);
+                        if item.owner == Some(id) && public {
+                            exported.insert(def);
+                        }
+                    }
+                }
+                Decl::Module(_) => {}
+            }
+        }
+        exported
     }
 
     /// Whether std exports `name`, for the hint of an undefined name.

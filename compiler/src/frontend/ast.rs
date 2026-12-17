@@ -651,8 +651,6 @@ pub struct Function {
     pub body: Vec<Stmt>,
     /// An external declaration has a signature but no body.
     pub is_extern: bool,
-    /// An item from the embedded standard-library prelude.
-    pub is_prelude: bool,
     /// Declared `pub`: usable from the other files of the package.
     pub is_pub: bool,
     pub attributes: Vec<Attribute>,
@@ -689,7 +687,6 @@ impl PartialEq for Function {
             && self.returns == other.returns
             && self.body == other.body
             && self.is_extern == other.is_extern
-            && self.is_prelude == other.is_prelude
             && self.is_pub == other.is_pub
             && self.attributes == other.attributes
             && self.receiver == other.receiver

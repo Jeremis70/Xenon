@@ -19,17 +19,19 @@
 //! A block made only of statements is checked inside an `#[entry]`
 //! function. In a block with items, the statements between them are moved
 //! into that function; a block with items and no statements gets an empty
-//! entry point if it has none. Lines starting with `//# ` are setup: they
-//! are ordinary comments on the page, and the test compiles them without
-//! the prefix.
+//! entry point if it has none. Imports count as items, so they stay
+//! first. Lines starting with `//# ` are setup, such as a hidden
+//! `//# from std import print;`: they are ordinary comments on the page,
+//! and the test compiles them without the prefix.
 
 use std::fs;
 use std::path::{Path, PathBuf};
 
 use assert_cmd::Command;
 
-const ITEM_STARTS: [&str; 7] = [
-    "fn ", "struct ", "impl ", "#[", "extern ", "trait ", "enum ",
+const ITEM_STARTS: [&str; 11] = [
+    "fn ", "struct ", "impl ", "#[", "extern ", "trait ", "enum ", "import ", "from ", "pub ",
+    "export ",
 ];
 const ENTRY: &str = "doc_example_main";
 
@@ -499,10 +501,23 @@ fn doc_harness_handles_layout_variants() {
     fn helper() -> u8 { return 1; }
 let u8 x = helper();
 ```
+
+```xe
+//# from std import print;
+print(1);
+```
+
+```xe
+from std import
+    print,
+;
+fn twice() { print(2); }
+twice();
+```
 ";
     fs::write(&doc, text).expect("doc is writable");
     let blocks = blocks(&doc).expect("a longer closing fence closes the block");
-    assert_eq!(blocks.len(), 2);
+    assert_eq!(blocks.len(), 4);
     let mut problems = Vec::new();
     for block in &blocks {
         check_block(block, dir.path(), &mut problems);

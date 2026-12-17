@@ -5,9 +5,7 @@ use crate::backend::link::link_executable;
 use crate::driver::config::{CheckEmitKind, CompileEmitKind, OptLevel, RelocationModel, StopAfter};
 use crate::driver::diagnostics::Emitter;
 use crate::driver::session::Session;
-use crate::frontend::lexer::lex_at;
 use crate::frontend::modules::ModuleTree;
-use crate::frontend::parser::Parser;
 use crate::loader::{
     ProgramError, STD_DIR_VAR, StdLocator, load_program, std_candidates, std_exports,
 };
@@ -21,12 +19,6 @@ use crate::middle::mir::pretty::mir_program_to_string;
 use crate::middle::target::TargetSpec;
 use crate::middle::typecheck::{check_modules, validate_entry_point};
 use crate::source::SourceMap;
-
-const PRELUDE: &str = include_str!("../prelude.xe");
-#[cfg(target_os = "windows")]
-const PRELUDE_IO: &str = include_str!("../prelude_io_windows.xe");
-#[cfg(not(target_os = "windows"))]
-const PRELUDE_IO: &str = include_str!("../prelude_io_posix.xe");
 
 /// Why a command failed.
 enum Failure {
@@ -236,12 +228,11 @@ fn std_locator(session: &Session) -> StdLocator {
     ))
 }
 
-/// Loads and parses the entry file and every module it imports, then the
-/// embedded prelude.
+/// Loads and parses the entry file and every module it imports.
 fn parse_source(session: &Session) -> Result<ParsedSource, Failure> {
     let mut std = std_locator(session);
     let mut sources = SourceMap::default();
-    let mut tree =
+    let tree =
         load_program(&session.entry, &mut std, session.verbose, &mut sources).map_err(|error| {
             let emitter = Emitter::new(session, &sources);
             match error {
@@ -251,18 +242,6 @@ fn parse_source(session: &Session) -> Result<ParsedSource, Failure> {
             Failure::Reported
         })?;
 
-    let prelude = sources.add("<std>/prelude.xe", format!("{PRELUDE_IO}\n{PRELUDE}"));
-    let file = sources.file(prelude);
-    let tokens = lex_at(&file.text, file.base)
-        .map_err(|error| internal("prelude", format!("embedded prelude failed: {error:?}")))?;
-    let prelude = Parser::with_base(&tokens, file.base)
-        .parse_program()
-        .map_err(|error| internal("prelude", format!("embedded prelude failed: {error:?}")))?;
-    let entry = &mut tree.modules[tree.entry].program;
-    for mut function in prelude.functions {
-        function.is_prelude = true;
-        entry.functions.push(function);
-    }
     Ok(ParsedSource {
         tree,
         sources,

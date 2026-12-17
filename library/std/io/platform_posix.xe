@@ -1,0 +1,8 @@
+// TODO(platform-stopgap): the POSIX half of `std.io.platform`, picked by
+// the module loader. Delete it once `#[cfg]` or comptime exists (step 7).
+
+extern fn write(i32 fd, *u8 buffer, usize count) -> isize;
+
+pub fn write_buffer(i32 fd, *u8 buffer, usize count) -> i32 {
+    return write(fd, buffer, count) as i32;
+}

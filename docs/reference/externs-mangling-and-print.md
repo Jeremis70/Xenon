@@ -68,6 +68,8 @@ precedence over the prelude function.
 Convert values of other integer types explicitly, for example:
 
 ```xe
+from std import print;
+
 #[entry] fn main() {
     let u64 count = 18446744073709551615;
     print(count as i128);
@@ -92,6 +94,8 @@ run helper.
 ```xe
 // stdout: 0
 // stdout: -1
+from std import print;
+
 #[entry] fn main() {
     print(0);
     print(-1);

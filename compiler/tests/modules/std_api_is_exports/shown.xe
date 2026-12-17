@@ -1,0 +1,9 @@
+// expect: run
+// args: --std-dir fake_std
+// exit: 2
+from std import shown;
+
+#[entry]
+fn main() -> u8 {
+    return shown();
+}

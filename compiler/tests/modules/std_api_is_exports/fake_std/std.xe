@@ -1,0 +1,4 @@
+// A fake std: `hidden` is `pub` but not exported.
+export shown from std.m;
+
+pub fn hidden() -> u8 { return 1; }

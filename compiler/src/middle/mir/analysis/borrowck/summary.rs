@@ -6,8 +6,8 @@
 //! target of each parameter, and which parts of each parameter's target it
 //! reads or writes.
 //!
-//! A function without a body, or a public one, gets the conservative
-//! summary of its signature. The summary of any other function is
+//! A function without a body, or a public one (seen by another package),
+//! gets the conservative summary of its signature. The summary of any other function is
 //! inferred from its body ([`infer`]): starting from summaries that say
 //! nothing, every body is analyzed again with the summaries found so far,
 //! until none changes. Each round only adds to a summary, so this ends,
@@ -153,9 +153,12 @@ impl FnSummary {
 }
 
 /// Whether a function's summary is part of its interface, so it must not
-/// depend on its body. There is no `pub` yet: no function is.
-fn is_public(_def_id: DefId) -> bool {
-    false
+/// depend on its body: whether another package sees it. Within a package,
+/// every body is compiled together, so `pub` alone does not count.
+fn is_public(program: &MirProgram, def_id: DefId) -> bool {
+    program
+        .metadata(def_id)
+        .is_some_and(|metadata| metadata.public)
 }
 
 /// The summary of every function of `program`.
@@ -164,7 +167,7 @@ pub(in crate::middle::mir::analysis) fn summaries(
     mode: BorrowMode,
 ) -> BTreeMap<DefId, FnSummary> {
     let structs = program.structs();
-    let inferred = |def_id: DefId| program.body(def_id).filter(|_| !is_public(def_id));
+    let inferred = |def_id: DefId| program.body(def_id).filter(|_| !is_public(program, def_id));
     let mut summaries: BTreeMap<DefId, FnSummary> = program
         .decls()
         .iter_enumerated()

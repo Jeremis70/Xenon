@@ -129,7 +129,10 @@ impl FnCtxt<'_, '_> {
         span: Span,
     ) -> SemanticResult<Expr> {
         let globals = self.globals;
-        match self.path_target(base)? {
+        match self
+            .path_target(base)
+            .map_err(|err| suggest_item(err, name))?
+        {
             // `geo.f` or `geo.Rect`: a declaration of a module, which is
             // not a value.
             Some(Decl::Module(path)) => {
@@ -220,7 +223,10 @@ impl FnCtxt<'_, '_> {
             named,
         } = call;
         let name = name.as_str();
-        match self.path_target(receiver)? {
+        match self
+            .path_target(receiver)
+            .map_err(|err| suggest_item(err, name))?
+        {
             // `geo.f(..)`, `geo.Rect()`, `geo.Rect(width = 1)`: a
             // declaration of a module, called.
             Some(Decl::Module(path)) => {
@@ -349,6 +355,25 @@ fn reference_to(value: Expr, mutability: Mutability) -> Expr {
             place: Box::new(value),
             two_phase: mutability.is_mut(),
         },
+    }
+}
+
+/// Names `item` in an error about an internal module, for `std.io.print`
+/// where the path `std.io` is resolved before `print` is known.
+fn suggest_item(err: SemanticError, item: &str) -> SemanticError {
+    match err {
+        SemanticError::InternalModule {
+            module,
+            package,
+            item: None,
+            span,
+        } => SemanticError::InternalModule {
+            module,
+            package,
+            item: Some(item.to_owned()),
+            span,
+        },
+        other => other,
     }
 }
 
