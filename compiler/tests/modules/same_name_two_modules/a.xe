@@ -1,0 +1,5 @@
+pub fn helper() -> u8 { return 1; }
+
+extern fn abs(i32 x) -> i32;
+
+pub fn distance(i32 x) -> u8 { return abs(x) as u8; }

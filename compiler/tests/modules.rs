@@ -17,6 +17,9 @@
 //!   case's folder.
 //! - `// borrowck: places`: check only in the default borrow-check mode.
 //!   Otherwise every case is checked in both modes, with the same result.
+//! - `// symbol: <T|U> <name>` and `// no symbol: <name>`, in a `run` case:
+//!   the object file defines (`T`) or uses (`U`) the symbol `name`, or has
+//!   no symbol `name` at all, as `nm` lists them. Not checked on Windows.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -35,6 +38,8 @@ struct Expectation {
     exit: i32,
     args: Vec<String>,
     both_modes: bool,
+    symbols: Vec<(String, String)>,
+    absent: Vec<String>,
 }
 
 /// `<message> @ <file>:<line>`.
@@ -78,6 +83,11 @@ fn expectation(entry: &Path, case: &Path) -> Option<Expectation> {
                     .map(|arg| arg.replace("{case}", &case.display().to_string())),
             ),
             "borrowck" => expected.both_modes = value.trim() != "places",
+            "symbol" => {
+                let (kind, name) = value.trim().split_once(' ').expect("`symbol: T name`");
+                expected.symbols.push((kind.to_owned(), name.to_owned()));
+            }
+            "no symbol" => expected.absent.push(value.trim().to_owned()),
             _ => {}
         }
     }
@@ -242,6 +252,36 @@ fn run(entry: &Path, case: &Path, expected: &Expectation) -> Vec<String> {
             ran.status.code()
         ));
     }
+    if !cfg!(windows) && !(expected.symbols.is_empty() && expected.absent.is_empty()) {
+        problems.extend(check_symbols(&out.path().join("out.o"), expected));
+    }
+    problems
+}
+
+/// Checks the `// symbol:` lines against what `nm` lists in `object`.
+fn check_symbols(object: &Path, expected: &Expectation) -> Vec<String> {
+    let listed = Command::new("nm").arg(object).output().expect("run nm");
+    let listed = String::from_utf8_lossy(&listed.stdout);
+    // `(kind, name)` of every symbol; macOS prefixes names with `_`.
+    let symbols: Vec<(&str, &str)> = listed
+        .lines()
+        .filter_map(|line| {
+            let mut fields = line.split_whitespace().rev();
+            let name = fields.next()?;
+            Some((fields.next()?, name.strip_prefix('_').unwrap_or(name)))
+        })
+        .collect();
+    let mut problems = Vec::new();
+    for (kind, name) in &expected.symbols {
+        if !symbols.contains(&(kind.as_str(), name.as_str())) {
+            problems.push(format!("no symbol `{kind} {name}` in:\n{listed}"));
+        }
+    }
+    for name in &expected.absent {
+        if symbols.iter().any(|(_, listed)| listed == name) {
+            problems.push(format!("unexpected symbol `{name}` in:\n{listed}"));
+        }
+    }
     problems
 }
 
@@ -302,4 +342,95 @@ fn module_cases() {
         entries.len(),
         failures.join("\n")
     );
+}
+
+/// Copies the files of the case `name` into `to`, in sorted or reversed
+/// order, so the two copies differ in creation order and times.
+fn copy_case(name: &str, to: &Path, reversed: bool) {
+    fn files(dir: &Path, found: &mut Vec<PathBuf>) {
+        for entry in fs::read_dir(dir).expect("read case") {
+            let path = entry.expect("dir entry").path();
+            if path.is_dir() {
+                files(&path, found);
+            } else {
+                found.push(path);
+            }
+        }
+    }
+    let from = cases_dir().join(name);
+    let mut found = Vec::new();
+    files(&from, &mut found);
+    found.sort();
+    if reversed {
+        found.reverse();
+    }
+    for file in found {
+        let target = to.join(file.strip_prefix(&from).expect("in the case"));
+        fs::create_dir_all(target.parent().expect("a parent")).expect("mkdir");
+        fs::copy(&file, &target).expect("copy");
+        // Spread the modification times apart.
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// What a build of `entry` in `dir` writes: the IR, the object file and
+/// the diagnostics of `check`.
+fn build_outputs(dir: &Path, entry: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
+    fs::create_dir_all(dir.join("build")).expect("create the output folder");
+    let compiled = xenonc(dir)
+        .args(["compile", entry, "--out-dir", "build"])
+        .output()
+        .expect("run xenonc");
+    assert!(
+        compiled.status.success(),
+        "{}",
+        String::from_utf8_lossy(&compiled.stderr)
+    );
+    let checked = xenonc(dir)
+        .args(["check", "--error-format", "json", entry])
+        .output()
+        .expect("run xenonc");
+    let read = |name: &str| fs::read(dir.join("build").join(name)).expect("read output");
+    (read("out.ll"), read("out.o"), checked.stderr)
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn builds_do_not_depend_on_file_order_or_times() {
+    for (case, entry) in [
+        ("same_name_two_modules", "main.xe"),
+        ("cycle_three", "main.xe"),
+    ] {
+        let first = tempfile::tempdir().expect("tempdir");
+        let second = tempfile::tempdir().expect("tempdir");
+        copy_case(case, first.path(), false);
+        copy_case(case, second.path(), true);
+        let (ir, object, diagnostics) = build_outputs(first.path(), entry);
+        let again = build_outputs(second.path(), entry);
+        assert!(ir == again.0, "{case}: the IR differs");
+        assert!(object == again.1, "{case}: the object file differs");
+        assert_eq!(
+            String::from_utf8_lossy(&diagnostics),
+            String::from_utf8_lossy(&again.2),
+            "{case}: the diagnostics differ"
+        );
+    }
+}
+
+#[test]
+fn warnings_do_not_depend_on_file_order() {
+    let first = tempfile::tempdir().expect("tempdir");
+    let second = tempfile::tempdir().expect("tempdir");
+    copy_case("unused_import", first.path(), false);
+    copy_case("unused_import", second.path(), true);
+    let check = |dir: &Path| {
+        xenonc(dir)
+            .args(["check", "--error-format", "json", "main.xe"])
+            .output()
+            .expect("run xenonc")
+            .stderr
+    };
+    let warnings = check(first.path());
+    assert!(!warnings.is_empty());
+    assert_eq!(warnings, check(second.path()));
 }

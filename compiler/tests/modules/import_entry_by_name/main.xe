@@ -1,5 +1,8 @@
 // expect: run
 // exit: 14
+// symbol: T xe.app.helper
+// symbol: T xe.app.parser.parse
+// no symbol: xe.app.main.helper
 from parser import parse;
 
 pub fn helper() -> u8 { return 6; }
