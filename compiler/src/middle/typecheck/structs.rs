@@ -123,6 +123,21 @@ impl FnCtxt<'_, '_> {
         span: Span,
     ) -> SemanticResult<Expr> {
         let globals = self.globals;
+        match self.path_target(base)? {
+            // `geo.f` or `geo.Rect`: a declaration of a module, which is
+            // not a value.
+            Some(Decl::Module(path)) => {
+                let ident = ast::Ident {
+                    name: name.to_owned(),
+                    span,
+                };
+                let (decl, _) = globals.resolver.resolve_in_module(self.module, &path, &[ident])?;
+                let written = format!("{}.{name}", written_path(base));
+                return Err(not_a_value(written, &decl, span));
+            }
+            Some(decl @ Decl::Fn(_)) => return Err(not_a_value(written_path(base), &decl, base.span)),
+            Some(Decl::Struct(_)) | None => {}
+        }
         if let Some(struct_ty) = self.named_struct(base)? {
             // Only functions are reached through the name of a struct, and
             // a function is called.
@@ -182,13 +197,54 @@ impl FnCtxt<'_, '_> {
     ///
     /// A method is an ordinary function whose first argument is the value
     /// it is called on, or a reference to it for a `&self` method.
-    pub(super) fn check_method_call(
-        &mut self,
-        receiver: &ast::Expr,
-        name: &str,
-        args: &[ast::Expr],
-        span: Span,
-    ) -> SemanticResult<Expr> {
+    pub(super) fn check_method_call(&mut self, call: &ast::MethodCall, span: Span) -> SemanticResult<Expr> {
+        let ast::MethodCall {
+            receiver,
+            name,
+            name_span,
+            args,
+            named,
+        } = call;
+        let name = name.as_str();
+        match self.path_target(receiver)? {
+            // `geo.f(..)`, `geo.Rect()`, `geo.Rect(width = 1)`: a
+            // declaration of a module, called.
+            Some(Decl::Module(path)) => {
+                let ident = ast::Ident {
+                    name: name.to_owned(),
+                    span: *name_span,
+                };
+                let (decl, _) =
+                    self.globals.resolver.resolve_in_module(self.module, &path, &[ident])?;
+                if named.is_empty() {
+                    return self.call_decl(Some(decl), name, args, span);
+                }
+                return match decl {
+                    Decl::Struct(id) => {
+                        let ty = self.globals.struct_ty(id);
+                        self.check_construct(ty, named, span)
+                    }
+                    Decl::Fn(_) => Err(SemanticError::NamedArgsOnFunction {
+                        name: name.to_owned(),
+                        span,
+                    }),
+                    Decl::Module(_) => Err(SemanticError::ModuleNotValue {
+                        name: name.to_owned(),
+                        what: "a struct",
+                        span,
+                    }),
+                };
+            }
+            Some(decl @ Decl::Fn(_)) => {
+                return Err(not_a_value(written_path(receiver), &decl, receiver.span));
+            }
+            Some(Decl::Struct(_)) | None => {}
+        }
+        if let Some(first) = named.first() {
+            return Err(SemanticError::NamedArgsOnMethod {
+                span: first.name_span,
+            });
+        }
         if let Some(struct_ty) = self.named_struct(receiver)? {
             return match self.lookup_member(struct_ty.id, name, span)? {
                 Some(Member::AssocFn(def)) => self.call(def, name, None, args, span),
@@ -235,13 +291,29 @@ impl FnCtxt<'_, '_> {
     /// The struct `expr` names, if it is the name of a struct and not of
     /// a variable: a variable hides a struct of the same name.
     fn named_struct(&self, expr: &ast::Expr) -> SemanticResult<Option<StructTy>> {
-        match &expr.kind {
-            ast::ExprKind::Ident(name) if self.scopes.lookup(name).is_none() => {
-                match self.lookup(name, expr.span)? {
-                    Some(Decl::Struct(id)) => Ok(Some(self.globals.struct_ty(id))),
-                    _ => Ok(None),
-                }
-            }
+        match self.path_target(expr)? {
+            Some(Decl::Struct(id)) => Ok(Some(self.globals.struct_ty(id))),
+            _ => Ok(None),
+        }
+    }
+
+    /// What a path `a.b.c` names, when it is a whole path of declarations
+    /// and modules: `Rect`, `geo`, `geo.Rect`. `None` if it starts with a
+    /// variable, names nothing, or goes on past a declaration (`r.width`,
+    /// `Rect.unit`), which a member access handles.
+    pub(super) fn path_target(&self, expr: &ast::Expr) -> SemanticResult<Option<Decl>> {
+        let Some(segments) = expr.path_segments() else {
+            return Ok(None);
+        };
+        if self.scopes.lookup(&segments[0].name).is_some() {
+            return Ok(None);
+        }
+        match self
+            .globals
+            .resolver
+            .resolve_path_prefix(self.module, &segments)?
+        {
+            Some((decl, used)) if used == segments.len() => Ok(Some(decl)),
             _ => Ok(None),
         }
     }
@@ -260,6 +332,36 @@ fn reference_to(value: Expr, mutability: Mutability) -> Expr {
             kind: IndirectionKind::Reference,
             place: Box::new(value),
             two_phase: mutability.is_mut(),
+        },
+    }
+}
+
+/// A path as written, `geo.Rect`.
+fn written_path(expr: &ast::Expr) -> String {
+    expr.path_segments()
+        .map(|segments| {
+            segments
+                .iter()
+                .map(|segment| segment.name.as_str())
+                .collect::<Vec<_>>()
+                .join(".")
+        })
+        .unwrap_or_default()
+}
+
+/// The error for the declaration `decl`, written `written`, used as a
+/// value.
+pub(super) fn not_a_value(written: String, decl: &Decl, span: Span) -> SemanticError {
+    match decl {
+        Decl::Module(_) => SemanticError::ModuleNotValue {
+            name: written,
+            what: "a value",
+            span,
+        },
+        other => SemanticError::NotAValue {
+            name: written,
+            what: other.describe(),
+            span,
         },
     }
 }

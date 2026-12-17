@@ -1785,7 +1785,9 @@ impl<'a> Parser<'a> {
                 self.advance();
                 if self.at(TokenKind::LParen) {
                     let (args, named) = self.parse_args()?;
-                    if !named.is_empty() {
+                    // `geo.Rect(width = 1)` builds a struct named through
+                    // a module; only a path of names can name one.
+                    if !named.is_empty() && base.path_segments().is_none() {
                         return Err(ParseError::new(
                             "named arguments are only allowed when building a struct",
                             named[0].name_span,
@@ -1798,6 +1800,7 @@ impl<'a> Parser<'a> {
                             name: t.ident_value()?.to_string(),
                             name_span: t.span,
                             args,
+                            named,
                         })),
                     });
                 }
