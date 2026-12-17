@@ -17,9 +17,10 @@ fn check_succeeds_on_tests_main_xe() {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
-fn user_struct_write_does_not_shadow_private_prelude_write() {
+fn user_struct_write_does_not_shadow_the_std_internal_write() {
     let source = concat!(
         "// stdout: 41\n",
+        "from std import print;\n",
         "struct write {}\n",
         "#[entry] fn main() { print(41); }\n",
     );
@@ -30,7 +31,7 @@ fn user_struct_write_does_not_shadow_private_prelude_write() {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
-fn user_struct_print_shadows_prelude_print() {
+fn a_struct_named_print_needs_no_import() {
     let source = concat!(
         "struct print { i32 value; }\n",
         "#[entry] fn main() -> u8 {\n",
@@ -45,7 +46,7 @@ fn user_struct_print_shadows_prelude_print() {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
-fn shadowed_prelude_print_does_not_reserve_its_write_symbol() {
+fn a_local_print_and_write_need_no_std() {
     let source = "fn print(i128 value) {}\nextern fn write(i32 fd);\n\
                   #[entry] fn main() { print(1); }\n";
     assert_eq!(compile_and_run_with(source, &[]), 0);
@@ -574,7 +575,7 @@ fn stdout_expectations_preserve_leading_whitespace() {
 }
 
 #[cfg(feature = "llvm-backend")]
-fn prelude_write_declaration() -> &'static str {
+fn std_write_declaration() -> &'static str {
     if cfg!(target_os = "windows") {
         "extern fn write(i32 fd, *u8 buffer, u32 count) -> i32;\n"
     } else {
@@ -636,6 +637,7 @@ fn print_writes_signed_and_unsigned_integer_boundaries() {
         "// stdout: 18446744073709551615\n",
         "// stdout: 170141183460469231731687303715884105727\n",
         "// stdout: -170141183460469231731687303715884105728\n",
+        "from std import print;\n",
         "#[entry] fn main() {\n",
         "    print(0); print(1); print(-1); print(9); print(10);\n",
         "    let i64 signed_max = 9223372036854775807;\n",
@@ -654,9 +656,10 @@ fn print_writes_signed_and_unsigned_integer_boundaries() {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
-fn internal_symbols_coexist_with_libc_and_prelude_print() {
+fn internal_symbols_coexist_with_libc_and_std_print() {
     let source = concat!(
         "// stdout: 23\n",
+        "from std import print;\n",
         "fn write(i32 value) -> i32 { return value + 1; }\n",
         "fn exit(i32 value) -> i32 { return value + 2; }\n",
         "fn malloc(i32 value) -> i32 { return value + 3; }\n",
@@ -673,7 +676,7 @@ fn internal_symbols_coexist_with_libc_and_prelude_print() {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
-fn user_print_shadows_the_prelude() {
+fn a_local_print_is_not_std_print() {
     let source = concat!(
         "fn print(i128 value) {}\n",
         "#[entry] fn main() { print(1); }\n",
@@ -705,8 +708,8 @@ fn nm_symbol_checks_accept_macos_leading_underscores() {
 #[test]
 fn matching_user_write_extern_is_shared_with_print() {
     let source = format!(
-        "// stdout: 31\n{}#[entry] fn main() {{ print(31); }}\n",
-        prelude_write_declaration()
+        "// stdout: 31\nfrom std import print;\n{}#[entry] fn main() {{ print(31); }}\n",
+        std_write_declaration()
     );
     for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
         assert_eq!(compile_and_run_with(&source, args), 0);
@@ -719,10 +722,11 @@ fn conflicting_user_write_extern_reports_both_signatures() {
     let source = dir.path().join("conflict.xe");
     std::fs::write(
         &source,
-        "extern fn write(i64 fd, *u8 buffer, usize count) -> isize;\n#[entry] fn main() {}\n",
+        "from std import print;\nextern fn write(i64 fd, *u8 buffer, usize count) -> isize;\n\
+         #[entry] fn main() { print(1); }\n",
     )
     .expect("write source");
-    let prelude_signature = if cfg!(target_os = "windows") {
+    let std_signature = if cfg!(target_os = "windows") {
         "fn(i32, *u8, u32) -> i32"
     } else {
         "fn(i32, *u8, usize) -> isize"
@@ -733,9 +737,9 @@ fn conflicting_user_write_extern_reports_both_signatures() {
         .assert()
         .failure()
         .stderr(predicates::str::contains("fn(i64, *u8, usize) -> isize"))
-        .stderr(predicates::str::contains(prelude_signature))
+        .stderr(predicates::str::contains(std_signature))
         .stderr(predicates::str::contains(format!(
-            "{}:1:8",
+            "{}:2:8",
             source.display()
         )));
 }
@@ -814,10 +818,14 @@ fn incomplete_functions_are_reported_at_end_of_file() {
 }
 
 #[test]
-fn prelude_write_is_not_visible_to_user_code() {
+fn std_internal_write_is_not_visible_to_user_code() {
     let dir = tempfile::tempdir().expect("tempdir");
     let source = dir.path().join("private.xe");
-    std::fs::write(&source, "#[entry] fn main() { write(); }\n").expect("write source");
+    std::fs::write(
+        &source,
+        "from std import print;\n#[entry] fn main() { print(1); write(); }\n",
+    )
+    .expect("write source");
     Command::cargo_bin("xenonc")
         .expect("cargo_bin xenonc")
         .args(["check", source.to_str().expect("utf8 path")])
@@ -836,6 +844,7 @@ fn dotted_symbols_survive_object_emission_and_linking() {
     std::fs::write(
         &source,
         concat!(
+            "from std import print;\n",
             "struct Rect { i32 width; }\n",
             "impl Rect {\n",
             "    fn area(&self) -> i32 { return self.width; }\n",
@@ -847,6 +856,7 @@ fn dotted_symbols_survive_object_emission_and_linking() {
             "    let Rect rect = Rect(width = 4);\n",
             "    if rect.area() != 4 or Rect.square() != 9 or rect.doubled != 8 { return 1; }\n",
             "    if helper() != 1 { return 2; }\n",
+            "    print(1);\n",
             "    return 0;\n",
             "}\n",
         ),
@@ -878,7 +888,7 @@ fn dotted_symbols_survive_object_emission_and_linking() {
         "xe.app.Rect.area",
         "xe.app.Rect.square",
         "xe.app.Rect.doubled.get",
-        "xe.std.print",
+        "xe.std.io.print",
     ] {
         assert!(
             symbols.contains(symbol),
@@ -914,9 +924,10 @@ fn dotted_symbols_survive_object_emission_and_linking() {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
-fn user_std_struct_method_and_prelude_print_have_distinct_symbols() {
+fn user_std_struct_method_and_std_print_have_distinct_symbols() {
     let source = concat!(
         "// stdout: 37\n",
+        "from std import print;\n",
         "struct std { i32 value; }\n",
         "impl std { fn print(&self) -> i32 { return self.value; } }\n",
         "#[entry] fn main() -> u8 {\n",
@@ -1052,6 +1063,7 @@ fn plain_assignment_evaluates_target_before_value() {
 fn backend_runs_wide_integer_shift_float_and_branch_operations() {
     let code = compile_and_run(concat!(
         "// stdout: 5\n",
+        "from std import print;\n",
         "#[entry] fn main() {\n",
         "    let i128 wide = 18446744073709551616;\n",
         "    var u8 shifted = 1;\n",
@@ -1270,6 +1282,7 @@ fn unassigned_named_result_is_a_flow_error() {
 fn backend_runs_exact_casts() {
     let code = compile_and_run(concat!(
         "// stdout: 200\n",
+        "from std import print;\n",
         "#[entry] fn main() -> u8 {\n",
         "    return 1 unless to_u8(255) == 255;\n",
         "    return 2 unless widen(-1) == -1;\n",

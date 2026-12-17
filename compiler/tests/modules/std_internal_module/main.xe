@@ -1,0 +1,8 @@
+// expect: error
+// error: `std.io` is internal to std; import `print` from `std` @ main.xe:3
+from std.io import print;
+
+#[entry]
+fn main() {
+    print(1);
+}

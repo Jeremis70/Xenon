@@ -1,0 +1,9 @@
+// expect: error
+// args: --std-dir fake_std
+// error: `std` exports no `hidden` @ hidden.xe:4
+from std import hidden;
+
+#[entry]
+fn main() -> u8 {
+    return hidden();
+}

@@ -48,6 +48,8 @@ pub struct FnMetadata {
     pub unchecked: bool,
     /// Effects this function may have.
     pub effects: EffectSet,
+    /// Seen by other packages: callers must not depend on its body.
+    pub public: bool,
 }
 
 impl FnMetadata {
@@ -58,6 +60,7 @@ impl FnMetadata {
             is_extern: true,
             unchecked: true,
             effects: EffectSet::unknown(),
+            public: false,
         }
     }
 }

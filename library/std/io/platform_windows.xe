@@ -1,0 +1,9 @@
+// TODO(platform-stopgap): the Windows half of `std.io.platform`, picked by
+// the module loader. Delete it once `#[cfg]` or comptime exists (step 7).
+
+// The C runtime's `_write` takes and returns 32-bit counts.
+extern fn write(i32 fd, *u8 buffer, u32 count) -> i32;
+
+pub fn write_buffer(i32 fd, *u8 buffer, usize count) -> i32 {
+    return write(fd, buffer, count as u32);
+}

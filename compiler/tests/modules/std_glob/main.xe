@@ -1,0 +1,9 @@
+// expect: run
+// stdout: 3
+// `*` from another package brings its exports.
+from std import *;
+
+#[entry]
+fn main() {
+    print(3);
+}

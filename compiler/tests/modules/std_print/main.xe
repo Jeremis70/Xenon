@@ -1,0 +1,10 @@
+// expect: run
+// stdout: 7
+// stdout: -1
+from std import print;
+
+#[entry]
+fn main() {
+    print(7);
+    print(-1);
+}

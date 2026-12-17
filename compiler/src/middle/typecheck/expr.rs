@@ -411,18 +411,7 @@ impl FnCtxt<'_, '_> {
     }
 
     fn check_call(&mut self, name: &str, args: &[ast::Expr], span: Span) -> SemanticResult<Expr> {
-        let globals = self.globals;
-        let from_prelude = globals.items[self.def_id].is_prelude;
-        if from_prelude && let Some(&callee) = globals.private_by_name.get(name) {
-            return self.call(callee, name, None, args, span);
-        }
         let decl = self.lookup(name, span)?;
-        // A prelude body sees the program's `extern fn`s, nothing else of it.
-        let decl = match decl {
-            Some(Decl::Fn(def)) if from_prelude && !globals.items[def].is_extern => None,
-            Some(Decl::Struct(_) | Decl::Module(_)) if from_prelude => None,
-            decl => decl,
-        };
         self.call_decl(decl, name, args, span)
     }
 

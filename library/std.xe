@@ -1,0 +1,3 @@
+// The API of the standard library: the only file other packages read.
+// Each `export` line is one public name; nothing else here is public.
+export print from std.io;

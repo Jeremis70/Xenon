@@ -50,7 +50,6 @@ mod stmt;
 mod structs;
 mod tuple;
 
-use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::error::{SemanticError, SemanticResult, Warning};
@@ -172,13 +171,13 @@ struct GlobalCtxt<'a> {
     signatures: IndexVec<DefId, Signature>,
     /// Every name of every module and file.
     resolver: Resolver<'a>,
-    /// Prelude implementation items are callable only from prelude bodies.
-    private_by_name: HashMap<&'a str, DefId>,
     /// The function marked `#[entry]` in the entry file, if any.
     entry: Option<DefId>,
     structs: StructItems<'a>,
     /// Every function, free or member of an `impl`.
     items: IndexVec<DefId, FnItem<'a>>,
+    /// The functions other packages see.
+    exported: std::collections::BTreeSet<DefId>,
 }
 
 impl<'a> GlobalCtxt<'a> {
@@ -202,7 +201,6 @@ impl<'a> GlobalCtxt<'a> {
         structs.collect_members(&resolver, &mut items)?;
 
         let mut signatures: IndexVec<DefId, Signature> = IndexVec::with_capacity(items.len());
-        let mut private_by_name = HashMap::new();
         let mut entry: Option<DefId> = None;
         for function in items.iter() {
             let module = function.module;
@@ -246,10 +244,6 @@ impl<'a> GlobalCtxt<'a> {
             if function.owner.is_some() {
                 continue;
             }
-            if function.is_prelude && function.name != "print" {
-                private_by_name.insert(function.name, def_id);
-                continue;
-            }
             for attribute in function.attributes {
                 if attribute.name != ENTRY_ATTRIBUTE {
                     return Err(SemanticError::UnknownAttribute {
@@ -282,11 +276,12 @@ impl<'a> GlobalCtxt<'a> {
                 span: function.span,
             });
         }
+        let exported = resolver.exported_functions(&structs, &items);
         Ok(Self {
+            exported,
             target,
             signatures,
             resolver,
-            private_by_name,
             entry,
             structs,
             items,
@@ -427,6 +422,7 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             bindings: self.bindings,
             body,
             is_extern: function.is_extern,
+            is_exported: globals.exported.contains(&self.def_id),
             span: function.span,
         })
     }

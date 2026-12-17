@@ -137,6 +137,7 @@ pub fn build_mir(program: &ThirProgram) -> Result<MirProgram, LowerError> {
             FnMetadata::default()
         };
         metadata.link_name = Some(function.link_name.clone());
+        metadata.public = function.is_exported;
         let declared = mir.declare_with_metadata(declaration, metadata);
         if declared != def_id {
             return Err(LowerError::new(

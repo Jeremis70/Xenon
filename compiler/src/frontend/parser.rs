@@ -536,7 +536,6 @@ impl<'a> Parser<'a> {
             returns,
             body,
             is_extern,
-            is_prelude: false,
             is_pub: false,
             attributes,
             receiver,

@@ -488,13 +488,19 @@ callee does with its arguments from the callee's *summary*:
   even the ones the callee only reads; through a `&T`, they are only read.
 
 The summary of a function is worked out from its body, through the calls
-it makes, recursive ones too. A function without a body gets the summary
-that assumes the worst of its signature: the result may point into every
-reference argument, all of what it refers to, every `&mut` argument may
-receive every other
+it makes, recursive ones too, across the files of the program and through
+import cycles. A function without a body gets the summary that assumes the
+worst of its signature: the result may point into every reference argument,
+all of what it refers to, every `&mut` argument may receive every other
 argument's references, and the callee may write all of what its `&mut`
-arguments refer to. When `pub` exists, public functions will get that
-summary too, so that their bodies are not part of their interface.
+arguments refer to.
+
+A function another package sees (one that std's API file exports, or a
+`pub` member of a struct it exports) gets that summary too, so that its
+body is not part of its interface: changing the body of `std`'s functions
+never breaks a caller. A `pub` function used only by other files of its own
+package keeps the summary of its body, since the package is always compiled
+as a whole.
 
 ```xe
 fn first(&[2]i32 a, &[2]i32 b) -> &i32 { return @a[0]; }

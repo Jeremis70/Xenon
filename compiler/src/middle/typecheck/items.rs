@@ -75,7 +75,6 @@ pub(super) struct FnItem<'a> {
     pub(super) body: &'a [ast::Stmt],
     pub(super) attributes: &'a [ast::Attribute],
     pub(super) is_extern: bool,
-    pub(super) is_prelude: bool,
     pub(super) span: Span,
     /// The struct whose `impl` declares the function, if any.
     pub(super) owner: Option<StructId>,
@@ -108,7 +107,6 @@ impl<'a> FnItem<'a> {
             body: &function.body,
             attributes: &function.attributes,
             is_extern: function.is_extern,
-            is_prelude: function.is_prelude,
             span: function.span,
             owner,
             module,
@@ -293,37 +291,22 @@ impl<'a> StructItems<'a> {
         let mut items: IndexVec<DefId, FnItem<'a>> = IndexVec::new();
         let mut externs: HashMap<&str, (&ast::Function, DefId)> = HashMap::new();
         for (module, info) in tree.modules.iter_enumerated() {
-            let program = &info.program;
-            let has_user_print = program
-                .functions
-                .iter()
-                .any(|function| !function.is_prelude && function.name == "print")
-                || program.structs.iter().any(|decl| decl.name == "print");
-            for function in &program.functions {
-                if function.is_prelude && has_user_print {
-                    continue;
-                }
+            for function in &info.program.functions {
                 if function.is_extern
                     && let Some(&(first, def)) = externs.get(function.name.as_str())
                 {
                     if !same_extern_signature(first, function) {
-                        let (first_declaration, conflicting_declaration) =
-                            if function.is_prelude && !first.is_prelude {
-                                (function, first)
-                            } else {
-                                (first, function)
-                            };
                         return Err(SemanticError::ConflictingExtern {
                             name: function.name.clone(),
-                            first_signature: extern_signature(first_declaration),
-                            signature: extern_signature(conflicting_declaration),
-                            first_span: first_declaration.span,
-                            span: conflicting_declaration.span,
+                            first_signature: extern_signature(first),
+                            signature: extern_signature(function),
+                            first_span: first.span,
+                            span: function.span,
                         });
                     }
                     // The same symbol declared again in its module adds
                     // nothing; in another module it is a name there.
-                    if items[def].module != module && !function.is_prelude {
+                    if items[def].module != module {
                         resolver.declare(
                             module,
                             &function.name,
@@ -339,19 +322,12 @@ impl<'a> StructItems<'a> {
                 // boundary; external symbols remain exactly as declared.
                 let link_name = if function.is_extern {
                     function.name.clone()
-                } else if function.is_prelude {
-                    format!("xe.std.{}", function.name)
                 } else {
                     format!("{}.{}", info.path.symbol_prefix(), function.name)
                 };
                 let def = items.push(FnItem::function(function, None, module, symbol, link_name));
                 if function.is_extern {
                     externs.insert(function.name.as_str(), (function, def));
-                }
-                // Prelude implementation items are not names of the
-                // program: they are found only from prelude bodies.
-                if function.is_prelude && function.name != "print" {
-                    continue;
                 }
                 resolver.declare(
                     module,
@@ -413,7 +389,6 @@ impl<'a> StructItems<'a> {
                                 body: &property.body,
                                 attributes: &[],
                                 is_extern: false,
-                                is_prelude: false,
                                 span: property.span,
                                 owner: Some(owner),
                                 module,
