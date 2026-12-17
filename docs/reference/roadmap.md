@@ -23,15 +23,38 @@ This page tracks long-term goals currently listed in project notes.
 
 3. **Name mangling, `extern fn`, and the first `print`.** Internal symbols
    use `xe.<package>.<module path>.<name>`; C entry and external symbols
-   remain unmangled. The embedded `std` package provides `print(i128)`.
+   remain unmangled. The `std` package provides `print(i128)`.
 3b. **Modules (core):** the compiler takes one entry file and follows imports
    (`import parser` loads `parser.xe` next to it); `import` / `from ... import`,
-   `pub`, std as a folder of Xenon files; no globals yet (module-level
-   `let`/`var` is a "not supported yet" error).
+   `*` imports, `pub` on declarations and members, std as a folder of Xenon
+   files with an API file (`std.xe`, `export` lines); no globals yet
+   (module-level `let`/`var` is a "not supported yet" error). Done on the
+   `modules` branch; see [Modules, later](#modules-later).
 4. **Slices and string literals.**
 5. **Enums and `is` narrowing.**
 6. **Generics and traits.**
 7. **Comptime.**
+   - Remove the platform stopgap: `std.io.platform` is read from
+     `platform_posix.xe` or `platform_windows.xe` by the module loader
+     (`TODO(platform-stopgap)` in `loader.rs` and in the std files). Once
+     `#[cfg]` or comptime can choose per target, std should say it itself.
+
+## Modules, later
+
+- **Packages.** A package manifest, dependencies, `--crate-name`, other
+  crate types, and API files for user packages (`export` outside std is
+  "not supported yet").
+- **Exported groups.** `export io from std.io;`, so that `import std;
+  std.io.print(1)` can work.
+- **Private types in public signatures.** A `pub fn` may name a struct that
+  is private to its file; this should be an error once packages exist.
+- **Finer visibility**, such as `pub(get)` for a field readable but not
+  writable outside its file.
+- **Globals**: module-level `let` and `var`.
+- **Entry files in subfolders** that import the main code, and a default
+  entry file for `xenon run`.
+- **`xenon test`**: compile every `.xe` file under the package root, so a
+  test in a file nothing imports still runs.
 
 ## Borrow check, later
 

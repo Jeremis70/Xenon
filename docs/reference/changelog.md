@@ -9,9 +9,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Modules: one file is one module, and the compiler follows imports from
+  one entry file. `import net.http;`, `import net.http as h;`,
+  `from geo import Rect, area as a;` and `from geo import *;`, with paths
+  such as `net.http.get()` and `geo.Rect(width = 1)` in code and types.
+  Import cycles are allowed. `pub` makes a declaration, a field or an
+  `impl` member usable from the other files of the package; without it, it
+  stays in its file. Unused imports are warnings. Symbols carry the module
+  path (`xe.app.net.http.get`). See
+  [Modules and Imports](../language/modules-and-imports.md).
+- The standard library is Xenon source in `library/`, found with
+  `--std-dir`, `XENON_STD_DIR`, or next to the compiler. Its API file
+  `std.xe` lists what other packages see, with `export` lines.
+- Diagnostics name the file of each error and label; JSON diagnostics
+  gain `file` and `line`, and warnings have `"type": "warning"`.
 - C-compatible `extern fn` declarations with `signext`/`zeroext`, dotted
-  `xe.*` symbols for internal functions, and the embedded `print(i128)`
-  prelude. CLI integration tests can declare expected output with
+  `xe.*` symbols for internal functions, and `print(i128)` in std. CLI integration tests can declare expected output with
   `// stdout: text` comments.
 - The power operator `**` and its compound form `**=`, on integers: the
   exponent is unsigned (a literal exponent is a `u32`), the result has the
@@ -127,6 +140,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- `print` must be imported: `from std import print;`. The embedded prelude
+  is gone.
+- `xenonc compile` and `check` take a single entry file; the other files are
+  found through its imports.
+- An `extern fn` declared in several modules must have one signature
+  program-wide; the error names both declarations.
+- A function std exports gets the borrow summary of its signature, so its
+  body is not part of its interface; `pub` functions inside the user's
+  package keep the summary of their bodies.
 - The borrow check keeps far less state: one state per block instead of
   one per statement, without entries for locals that carry no reference.
   A 4.8k-line function is checked in a third of the time and in 130 MB

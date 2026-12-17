@@ -7,6 +7,7 @@
     { "include": "#strings" },
     { "include": "#function_definitions" },
     { "include": "#struct_name" },
+    { "include": "#keywords_module" },
     { "include": "#keywords_declaration" },
     { "include": "#keywords_binding" },
     { "include": "#self" },
@@ -45,6 +46,15 @@
         "1": { "name": "keyword.other.fn.xenon" },
         "2": { "name": "entity.name.function.xenon" }
       }
+    },
+
+    "keywords_module": {
+      "comment": "`from` is a keyword only where an import starts, so a field or variable may still be called `from`.",
+      "patterns": [
+        { "name": "keyword.control.import.xenon", "match": "\\b(import|export)\\b" },
+        { "name": "keyword.control.import.xenon", "match": "^\\s*(from)\\b" },
+        { "name": "storage.modifier.visibility.xenon", "match": "\\b(pub)\\b" }
+      ]
     },
 
     "keywords_declaration": {

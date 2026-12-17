@@ -24,8 +24,11 @@ result (the unit type `()`). Unsupported types are compile errors:
 - C variadic declarations using `...` are not supported yet.
 
 Repeated `extern fn` declarations with the same name and signature refer to
-one linker symbol. Declarations with different signatures are errors that
-identify both signatures. Raw-pointer arguments do not create borrow-check
+one linker symbol, in one module or across modules: a C name is global to
+the program. Declarations with different signatures are errors that
+identify both signatures and point at both declarations, in whichever files
+they are. An `extern fn` follows the visibility rules of any function: `pub`
+lets other files of the package call it. Raw-pointer arguments do not create borrow-check
 loans. Extern calls are internally marked unchecked and have unknown effects;
 those effect annotations are reserved for later safety checking.
 
@@ -40,16 +43,21 @@ because the generated C wrapper owns that linker symbol.
 
 ## Internal symbols
 
-Internal functions use package- and module-qualified dotted symbols:
+Internal functions use package- and module-qualified dotted symbols,
+`xe.<package>.<module path>.<name>`:
 
-- A free function `helper` in the user's program is `xe.app.helper`; `app`
-  is the placeholder package name.
-- A method or associated function `Rect.area` is `xe.app.Rect.area`.
+- A free function `helper` in the entry file is `xe.app.helper`; `app` is
+  the placeholder package name, and the entry file is the package root, so
+  it adds no module path.
+- `helper` in `parser.xe` is `xe.app.parser.helper`; in `net/http.xe`,
+  `xe.app.net.http.helper`. The same name in several modules gives several
+  symbols.
+- A method or associated function `Rect.area` is `xe.app.Rect.area`, with
+  the module path of the file declaring `Rect`: `xe.app.geo.Rect.area`.
 - A property getter `Rect.area` is `xe.app.Rect.area.get`.
 - The user's `main` function is `xe.app.main`.
-- Prelude functions use package `std`, for example `xe.std.print`.
-- Future modules add their path between the package and function name, as in
-  `xe.app.parser.helper`.
+- Standard library functions use package `std`, for example
+  `xe.std.io.print`.
 
 The generated C entry point is the unmangled `main`; external declarations
 keep their declared linker symbol, such as `write`. A source function named
@@ -57,13 +65,13 @@ keep their declared linker symbol, such as `write`. A source function named
 generated entry wrapper. Parameter-type suffixes are intentionally not
 present until overloading is implemented.
 
-## Prelude `print`
+## `print`
 
-The compiler includes a small Xenon prelude with the public function
-`print(i128 value)`. It writes the decimal value and a newline to standard
-output. Other prelude declarations, including its `write` declaration, are
-private to the prelude implementation. A user-defined `print` takes
-precedence over the prelude function.
+The standard library exports `print(i128 value)`, written in Xenon in
+`library/std/io.xe`. It writes the decimal value and a newline to standard
+output. Like everything in std, it must be imported: `from std import
+print;`. Nothing is in scope without an import, so a file may declare its
+own `print` (or `write`) freely; it then must not also import std's.
 
 Convert values of other integer types explicitly, for example:
 
@@ -76,10 +84,12 @@ from std import print;
 }
 ```
 
-The prelude retries partial writes and currently ignores write errors. It
-uses a stack buffer and handles the minimum `i128` value without negating it.
-Its private output binding uses the host C library's signature: POSIX
-`write` uses `usize`/`isize`, while Windows uses a 32-bit count and result.
+`print` retries partial writes and currently ignores write errors. It uses a
+stack buffer and handles the minimum `i128` value without negating it. Its
+output binding, in `std.io.platform`, uses the host C library's signature:
+POSIX `write` uses `usize`/`isize`, while Windows uses a 32-bit count and
+result. Since `extern fn` names are global, a program declaring `write`
+itself must use the same signature as std on that host.
 
 ## Expected stdout in integration tests
 
