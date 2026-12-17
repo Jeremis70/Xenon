@@ -1,0 +1,8 @@
+// expect: run
+// exit: 1
+from parity import is_even;
+
+#[entry]
+fn main() -> u8 {
+    return 1 if is_even(10) else 0;
+}

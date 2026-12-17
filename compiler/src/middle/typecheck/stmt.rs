@@ -45,7 +45,7 @@ impl FnCtxt<'_, '_> {
         let span = stmt.span;
         let kind = match &stmt.kind {
             AstStmt::VarDecl(binding) => {
-                let ty = self.globals.resolve(&binding.ty)?;
+                let ty = self.resolve_ty(&binding.ty)?;
                 let init = match &binding.default {
                     Some(init) => Some(self.check_initializer(binding, &ty, init)?),
                     None => None,
@@ -53,7 +53,7 @@ impl FnCtxt<'_, '_> {
                 // Declared only after the initializer, which therefore
                 // still sees any shadowed binding of the same name.
                 let deferred = init.is_none();
-                let binding = self.declare(binding, ty, BindingKind::Local);
+                let binding = self.declare(binding, ty, BindingKind::Local)?;
                 self.bindings[binding].deferred = deferred;
                 StmtKind::Let { binding, init }
             }

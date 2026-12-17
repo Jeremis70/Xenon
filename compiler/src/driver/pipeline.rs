@@ -5,9 +5,12 @@ use crate::backend::link::link_executable;
 use crate::driver::config::{CheckEmitKind, CompileEmitKind, OptLevel, RelocationModel, StopAfter};
 use crate::driver::diagnostics::Emitter;
 use crate::driver::session::Session;
-use crate::frontend::ast::Program;
 use crate::frontend::lexer::lex_at;
+use crate::frontend::modules::ModuleTree;
 use crate::frontend::parser::Parser;
+use crate::loader::{
+    ProgramError, STD_DIR_VAR, StdLocator, load_program, std_candidates, std_exports,
+};
 use crate::middle::mir::MirProgram;
 use crate::middle::mir::analysis::{
     BorrowMode, OverflowMode, RuntimeCheckPolicy, analyze_program_with_mode, check_known_panics,
@@ -16,8 +19,8 @@ use crate::middle::mir::analysis::{
 use crate::middle::mir::build::build_mir;
 use crate::middle::mir::pretty::mir_program_to_string;
 use crate::middle::target::TargetSpec;
-use crate::middle::typecheck::{check_program, validate_entry_point};
-use crate::source::{FileId, SourceMap};
+use crate::middle::typecheck::{check_modules, validate_entry_point};
+use crate::source::SourceMap;
 
 const PRELUDE: &str = include_str!("../prelude.xe");
 #[cfg(target_os = "windows")]
@@ -214,49 +217,57 @@ fn target_spec(session: &Session) -> Result<TargetSpec, Failure> {
     }
 }
 
-/// Every file of the program, parsed.
+/// Every module of the program, parsed, and the files they came from.
 struct ParsedSource {
-    program: Program,
+    tree: ModuleTree,
     sources: SourceMap,
+    /// What std exports, for hints.
+    std_exports: Vec<String>,
 }
 
-/// Lexes and parses the file `id` of `sources`.
-fn parse_file(sources: &SourceMap, id: FileId) -> Result<Program, crate::error::Diagnosed> {
-    let file = sources.file(id);
-    let tokens = lex_at(&file.text, file.base).map_err(crate::error::Diagnosed::Lex)?;
-    Parser::with_base(&tokens, file.base)
-        .parse_program()
-        .map_err(crate::error::Diagnosed::Parse)
+/// The places to look for std, from the session and the environment.
+fn std_locator(session: &Session) -> StdLocator {
+    let env = std::env::var_os(STD_DIR_VAR).map(PathBuf::from);
+    let exe = std::env::current_exe().ok();
+    StdLocator::new(std_candidates(
+        session.std_dir.as_deref(),
+        env.as_deref(),
+        exe.as_deref(),
+    ))
 }
 
-/// Reads and parses the entry file, then the embedded prelude.
+/// Loads and parses the entry file and every module it imports, then the
+/// embedded prelude.
 fn parse_source(session: &Session) -> Result<ParsedSource, Failure> {
-    if session.verbose {
-        println!("Compiling source file: {:?}", session.entry);
-    }
-    let text = std::fs::read_to_string(&session.entry).map_err(|error| {
-        internal(
-            "io",
-            format!("couldn't read `{}`: {error}", session.entry.display()),
-        )
-    })?;
+    let mut std = std_locator(session);
     let mut sources = SourceMap::default();
-    let entry = sources.add(&session.entry, text);
-    let mut program = parse_file(&sources, entry).map_err(|error| {
-        error.emit(&Emitter::new(session, &sources));
-        Failure::Reported
-    })?;
+    let mut tree =
+        load_program(&session.entry, &mut std, session.verbose, &mut sources).map_err(|error| {
+            let emitter = Emitter::new(session, &sources);
+            match error {
+                ProgramError::Syntax(error) => error.emit(&emitter),
+                ProgramError::Load { error, span } => emitter.load_error(&error, span),
+            }
+            Failure::Reported
+        })?;
 
     let prelude = sources.add("<std>/prelude.xe", format!("{PRELUDE_IO}\n{PRELUDE}"));
-    let prelude = parse_file(&sources, prelude)
+    let file = sources.file(prelude);
+    let tokens = lex_at(&file.text, file.base)
         .map_err(|error| internal("prelude", format!("embedded prelude failed: {error:?}")))?;
+    let prelude = Parser::with_base(&tokens, file.base)
+        .parse_program()
+        .map_err(|error| internal("prelude", format!("embedded prelude failed: {error:?}")))?;
+    let entry = &mut tree.modules[tree.entry].program;
     for mut function in prelude.functions {
         function.is_prelude = true;
-        program.functions.push(function);
+        entry.functions.push(function);
     }
-    program.structs.extend(prelude.structs);
-    program.impls.extend(prelude.impls);
-    Ok(ParsedSource { program, sources })
+    Ok(ParsedSource {
+        tree,
+        sources,
+        std_exports: std_exports(&mut std),
+    })
 }
 
 /// The borrow check's mode from the `-Z` options: `-Z borrowck=whole`
@@ -288,10 +299,17 @@ fn lower_to_runtime_mir(session: &Session, target: &TargetSpec) -> Result<MirPro
     let parsed = parse_source(session)?;
     let emitter = Emitter::new(session, &parsed.sources);
 
-    let thir = check_program(&parsed.program, target).map_err(|error| {
+    let checked = check_modules(&parsed.tree, &parsed.std_exports, target).map_err(|error| {
         emitter.semantic_error(&error);
         Failure::Reported
     })?;
+    for warning in &checked.warnings {
+        emitter.warning(warning.code, warning.message.clone(), warning.span);
+    }
+    if session.warnings_as_errors && !checked.warnings.is_empty() {
+        return Err(Failure::Reported);
+    }
+    let thir = checked.program;
     validate_entry_point(&thir).map_err(|error| {
         emitter.semantic_error(&error);
         Failure::Reported

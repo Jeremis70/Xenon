@@ -77,7 +77,7 @@ impl FnCtxt<'_, '_> {
         let increment = self.range_increment(counter, end, range, &direction, span)?;
         let stmt = self.counted_loop(label, condition, increment, body, span, |this, stmts| {
             let value = this.read(counter, header.name_span);
-            this.declare_loop_variable(header, ty, value, stmts);
+            this.declare_loop_variable(header, ty, value, stmts)?;
             this.check_clauses(header, out, stmts)
         })?;
         out.push(stmt);
@@ -107,7 +107,7 @@ impl FnCtxt<'_, '_> {
         // A written loop-variable type gives an array literal its element
         // type, as a declared type would: `for u8 x in [1, 2, 3]`.
         let written = match &header.ty {
-            Some(written) => Some((self.globals.resolve(written)?, written.span)),
+            Some(written) => Some((self.resolve_ty(written)?, written.span)),
             None => None,
         };
         let expected = match (&written, &value.kind) {
@@ -170,7 +170,7 @@ impl FnCtxt<'_, '_> {
             self.counted_loop(label, never, Vec::new(), body, span, |this, _| {
                 if header.name.is_some() {
                     let name = header.name.clone();
-                    this.declare_named(name, elem, BindingKind::LoopName, header.name_span);
+                    this.declare_named(name, elem, BindingKind::LoopName, header.name_span)?;
                 }
                 this.check_clauses(header, &mut Vec::new(), &mut Vec::new())
             })?;
@@ -196,7 +196,7 @@ impl FnCtxt<'_, '_> {
                 ty: elem.clone(),
                 span: array_span,
             };
-            this.declare_loop_variable(header, elem, element, stmts);
+            this.declare_loop_variable(header, elem, element, stmts)?;
             this.check_clauses(header, out, stmts)
         })?;
         out.push(stmt);
@@ -220,7 +220,7 @@ impl FnCtxt<'_, '_> {
             }
         };
         if let Some(written) = &header.ty {
-            let ty = non_integer(self.globals.resolve(written)?, written.span)?;
+            let ty = non_integer(self.resolve_ty(written)?, written.span)?;
             let start = self.check_expr_has_type(start, &ty)?;
             let end = self.check_expr_has_type(end, &ty)?;
             return Ok((start, end));
@@ -336,12 +336,12 @@ impl FnCtxt<'_, '_> {
         ty: Type,
         init: Expr,
         stmts: &mut Vec<Stmt>,
-    ) {
+    ) -> SemanticResult<()> {
         if header.name.is_none() {
-            return;
+            return Ok(());
         }
         let span = header.name_span;
-        let binding = self.declare_named(header.name.clone(), ty, BindingKind::LoopName, span);
+        let binding = self.declare_named(header.name.clone(), ty, BindingKind::LoopName, span)?;
         stmts.push(Stmt {
             kind: StmtKind::Let {
                 binding,
@@ -349,6 +349,7 @@ impl FnCtxt<'_, '_> {
             },
             span,
         });
+        Ok(())
     }
 
     /// Checks the `with`, `where` and `while` clauses of `header`, in order.
@@ -378,7 +379,7 @@ impl FnCtxt<'_, '_> {
                     let span = *span;
                     let ty = match ty {
                         Some(written) => {
-                            let ty = self.globals.resolve(written)?;
+                            let ty = self.resolve_ty(written)?;
                             if !ty.is_integer() {
                                 return Err(SemanticError::NonIntegerCounter {
                                     ty,
@@ -395,7 +396,7 @@ impl FnCtxt<'_, '_> {
                     // more than `ty` holds traps here.
                     let init = widen(self.read(counter, span), &ty);
                     let binding =
-                        self.declare_named(Some(name.clone()), ty, BindingKind::LoopName, span);
+                        self.declare_named(Some(name.clone()), ty, BindingKind::LoopName, span)?;
                     stmts.push(Stmt {
                         kind: StmtKind::Let {
                             binding,

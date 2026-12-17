@@ -1,0 +1,6 @@
+// expect: error
+// error: no module `net.tcp`: `net/tcp.xe` does not exist @ main.xe:3
+from net.tcp import Socket;
+
+#[entry]
+fn main() {}

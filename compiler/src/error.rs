@@ -277,7 +277,8 @@ pub enum SemanticError {
         span: Span,
     },
     #[error(
-        "extern function `{name}` has conflicting declarations: `{first_signature}` at {first_span:?} and `{signature}` at {span:?}"
+        "extern function `{name}` has conflicting declarations: `{first_signature}` and `{signature}`; \
+         every declaration of one C symbol needs the same signature"
     )]
     ConflictingExtern {
         name: String,
@@ -288,6 +289,112 @@ pub enum SemanticError {
     },
     #[error("extern symbol `main` conflicts with the generated entry point")]
     ExternEntrySymbolConflict { span: Span },
+    #[error("`{name}` is both {what} and the module `{module}`: rename one")]
+    ModuleItemClash {
+        name: String,
+        what: &'static str,
+        module: String,
+        span: Span,
+    },
+    #[error("`export` lines are only allowed in std's API file `std.xe` for now")]
+    ExportOutsideApiFile { span: Span },
+    #[error("an API file exports only from its own package, not from `{module}`")]
+    ExportFromOtherPackage { module: String, span: Span },
+    #[error("`{module}` has no `{name}`")]
+    NoSuchItem {
+        module: String,
+        name: String,
+        span: Span,
+    },
+    #[error("`{name}` is a module: exporting a module is not supported yet")]
+    ExportOfModule { name: String, span: Span },
+    #[error("`{name}` must be `pub` in `{module}` to be exported")]
+    ExportNotPub {
+        name: String,
+        module: String,
+        decl_span: Span,
+        span: Span,
+    },
+    #[error("`{name}` is exported twice, as different items")]
+    DuplicateExport { name: String, span: Span },
+    #[error("`{package}` exports no `{name}`")]
+    NotExported {
+        package: String,
+        name: String,
+        span: Span,
+    },
+    #[error("`{name}` is private to `{module}`: mark it `pub` to use it from another file")]
+    PrivateItem {
+        name: String,
+        what: &'static str,
+        module: String,
+        decl_span: Span,
+        span: Span,
+    },
+    #[error("`{module}` is internal to {package}; {}", match item {
+        Some(item) => format!("import `{item}` from `{package}`"),
+        None => format!("import what you need from `{package}`"),
+    })]
+    InternalModule {
+        module: String,
+        package: String,
+        item: Option<String>,
+        span: Span,
+    },
+    #[error("a file cannot import itself (`{module}`)")]
+    SelfImport { module: String, span: Span },
+    #[error("`{name}` is both imported and declared in this file; rename the import with `as`")]
+    ImportShadowsDeclaration {
+        name: String,
+        first_span: Span,
+        span: Span,
+    },
+    #[error("`{name}` is imported twice, as different items; rename one with `as`")]
+    ImportClash {
+        name: String,
+        first_span: Span,
+        span: Span,
+    },
+    #[error(
+        "`{name}` is ambiguous: both `{first}.*` and `{second}.*` bring it; \
+         import it by name, or rename one with `as`"
+    )]
+    AmbiguousGlob {
+        name: String,
+        first: String,
+        second: String,
+        span: Span,
+    },
+    #[error("`{name}` is not defined; it's in std: `from std import {name};`")]
+    NotDefinedInStd { name: String, span: Span },
+    #[error("`{name}` is a module, not {what}")]
+    ModuleNotValue {
+        name: String,
+        what: &'static str,
+        span: Span,
+    },
+    #[error("`{name}` is {what}, not a type")]
+    NotAType {
+        name: String,
+        what: &'static str,
+        span: Span,
+    },
+    #[error("`{name}` names a module imported in this file; choose another name for the variable")]
+    VariableShadowsModule {
+        name: String,
+        first_span: Span,
+        span: Span,
+    },
+    #[error("an `impl` of `{name}` must be in the module that declares `{name}`")]
+    ImplOutsideModule { name: String, span: Span },
+    #[error("`{name}` is private to the file of `{ty}`: mark it `pub` to use it from another file")]
+    PrivateMember {
+        name: String,
+        ty: String,
+        decl_span: Span,
+        span: Span,
+    },
+
     #[error("type `{ty}` is not supported in an extern function: {hint}")]
     InvalidExternType { ty: Type, hint: String, span: Span },
     #[error("expected {expected} value(s), found {found}")]
@@ -497,10 +604,117 @@ impl SemanticError {
             | SemanticError::DuplicateFunction { span, .. }
             | SemanticError::ConflictingExtern { span, .. }
             | SemanticError::ExternEntrySymbolConflict { span }
-            | SemanticError::InvalidExternType { span, .. } => Some(*span),
+            | SemanticError::InvalidExternType { span, .. }
+            | SemanticError::ModuleItemClash { span, .. }
+            | SemanticError::ExportOutsideApiFile { span }
+            | SemanticError::ExportFromOtherPackage { span, .. }
+            | SemanticError::NoSuchItem { span, .. }
+            | SemanticError::ExportOfModule { span, .. }
+            | SemanticError::ExportNotPub { span, .. }
+            | SemanticError::DuplicateExport { span, .. }
+            | SemanticError::NotExported { span, .. }
+            | SemanticError::PrivateItem { span, .. }
+            | SemanticError::InternalModule { span, .. }
+            | SemanticError::SelfImport { span, .. }
+            | SemanticError::ImportShadowsDeclaration { span, .. }
+            | SemanticError::ImportClash { span, .. }
+            | SemanticError::AmbiguousGlob { span, .. }
+            | SemanticError::NotDefinedInStd { span, .. }
+            | SemanticError::ModuleNotValue { span, .. }
+            | SemanticError::NotAType { span, .. }
+            | SemanticError::VariableShadowsModule { span, .. }
+            | SemanticError::ImplOutsideModule { span, .. }
+            | SemanticError::PrivateMember { span, .. } => Some(*span),
             SemanticError::NoEntryPoint => None,
         }
     }
+}
+
+impl SemanticError {
+    /// The places an error involves beyond its own span, each with what
+    /// happens there, first the error's own span. Empty when the span
+    /// alone tells the story.
+    pub fn labels(&self) -> Vec<(Span, String)> {
+        let pair = |first: Span, first_text: &str, span: Span, text: &str| {
+            vec![(span, text.to_owned()), (first, first_text.to_owned())]
+        };
+        match self {
+            SemanticError::DuplicateFunction {
+                first_span, span, ..
+            }
+            | SemanticError::DuplicateStruct {
+                first_span, span, ..
+            }
+            | SemanticError::NameConflict {
+                first_span, span, ..
+            } => pair(
+                *first_span,
+                "first declared here",
+                *span,
+                "declared again here",
+            ),
+            SemanticError::ConflictingExtern {
+                first_span,
+                span,
+                first_signature,
+                signature,
+                ..
+            } => pair(
+                *first_span,
+                &format!("declared as `{first_signature}` here"),
+                *span,
+                &format!("declared as `{signature}` here"),
+            ),
+            SemanticError::ImportClash {
+                first_span, span, ..
+            } => pair(
+                *first_span,
+                "first imported here",
+                *span,
+                "imported again here",
+            ),
+            SemanticError::ImportShadowsDeclaration {
+                first_span, span, ..
+            } => pair(*first_span, "declared here", *span, "imported here"),
+            SemanticError::VariableShadowsModule {
+                first_span, span, ..
+            } => pair(
+                *first_span,
+                "the module is imported here",
+                *span,
+                "the variable",
+            ),
+            SemanticError::PrivateItem {
+                decl_span, span, ..
+            }
+            | SemanticError::PrivateMember {
+                decl_span, span, ..
+            } => pair(
+                *decl_span,
+                "declared here without `pub`",
+                *span,
+                "used here",
+            ),
+            SemanticError::ExportNotPub {
+                decl_span, span, ..
+            } => pair(
+                *decl_span,
+                "declared here without `pub`",
+                *span,
+                "exported here",
+            ),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// A problem in a program that does not stop its compilation.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Warning {
+    /// Machine-readable category.
+    pub code: &'static str,
+    pub message: String,
+    pub span: Span,
 }
 
 /// An error from lexing or parsing a file, to report at its span.

@@ -1,0 +1,5 @@
+from parity import is_even;
+
+pub fn is_odd(u32 n) -> bool {
+    return false if n == 0 else is_even(n - 1);
+}

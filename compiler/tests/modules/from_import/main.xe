@@ -1,0 +1,8 @@
+// expect: run
+// exit: 42
+from util import double, triple as thrice;
+
+#[entry]
+fn main() -> u8 {
+    return double(thrice(7));
+}
