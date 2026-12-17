@@ -3,6 +3,7 @@ pub mod driver;
 pub mod error;
 pub mod frontend;
 pub mod index;
+pub mod loader;
 pub mod middle;
 pub mod source;
 pub mod types;

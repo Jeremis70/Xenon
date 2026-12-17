@@ -67,24 +67,29 @@ impl ListTypes {
 pub struct Parser<'a> {
     tokens: &'a [Token],
     position: usize,
+    /// Where the file starts in its source map: the end of input of a file
+    /// without tokens.
+    base: usize,
 }
 
 impl<'a> Parser<'a> {
     pub fn new(tokens: &'a [Token]) -> Self {
+        Self::with_base(tokens, 0)
+    }
+
+    /// A parser for the tokens of a file whose first byte is at offset
+    /// `base` of its source map.
+    pub fn with_base(tokens: &'a [Token], base: usize) -> Self {
         Self {
             tokens,
             position: 0,
+            base,
         }
     }
 
     fn eof_span(&self) -> Span {
-        self.tokens
-            .last()
-            .map(|t| Span {
-                start: t.span.end,
-                end: t.span.end,
-            })
-            .unwrap_or(Span { start: 0, end: 0 })
+        let end = self.tokens.last().map_or(self.base, |t| t.span.end);
+        Span::new(end, end)
     }
 
     fn error(&self, message: impl Into<String>) -> ParseError {

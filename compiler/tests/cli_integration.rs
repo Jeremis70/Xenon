@@ -741,12 +741,12 @@ fn conflicting_user_write_extern_reports_both_signatures() {
 }
 
 #[test]
-fn lexical_errors_in_later_files_use_their_own_source_location() {
+fn several_files_on_the_command_line_teach_the_entry_file_model() {
     let dir = tempfile::tempdir().expect("tempdir");
     let first = dir.path().join("first.xe");
     let second = dir.path().join("second.xe");
     std::fs::write(&first, "#[entry] fn main() {}\n").expect("write first source");
-    std::fs::write(&second, "fn later() { $ }\n").expect("write second source");
+    std::fs::write(&second, "fn later() {}\n").expect("write second source");
 
     Command::cargo_bin("xenonc")
         .expect("cargo_bin xenonc")
@@ -757,36 +757,59 @@ fn lexical_errors_in_later_files_use_their_own_source_location() {
         ])
         .assert()
         .failure()
-        .stderr(predicates::str::contains("lexing error"))
         .stderr(predicates::str::contains(
-            second.to_str().expect("utf8 path"),
+            "pass only the entry file; other files are found through their imports \
+             (`import parser` loads `parser.xe`)",
         ));
 }
 
 #[test]
-fn incomplete_user_functions_are_reported_at_user_eof() {
+fn crate_options_without_packages_are_not_supported_yet() {
     let dir = tempfile::tempdir().expect("tempdir");
-    let first = dir.path().join("first.xe");
-    let second = dir.path().join("incomplete.xe");
-    std::fs::write(&first, "#[entry] fn main() {}\n").expect("write first source");
-    std::fs::write(&second, "fn incomplete() {\n").expect("write incomplete source");
+    let source = dir.path().join("main.xe");
+    std::fs::write(&source, "#[entry] fn main() {}\n").expect("write source");
+    for (args, message) in [
+        (
+            vec!["--crate-type", "lib"],
+            "only `--crate-type bin` is supported yet",
+        ),
+        (
+            vec!["--crate-name", "demo"],
+            "`--crate-name` is not supported yet",
+        ),
+    ] {
+        Command::cargo_bin("xenonc")
+            .expect("cargo_bin xenonc")
+            .arg("check")
+            .args(args)
+            .arg(&source)
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains(message));
+    }
+    Command::cargo_bin("xenonc")
+        .expect("cargo_bin xenonc")
+        .args(["check", "--crate-type", "bin", "--edition", "2026"])
+        .arg(&source)
+        .assert()
+        .success();
+}
+
+#[test]
+fn incomplete_functions_are_reported_at_end_of_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("incomplete.xe");
+    std::fs::write(&source, "#[entry] fn main() {}\nfn incomplete() {\n").expect("write source");
 
     Command::cargo_bin("xenonc")
         .expect("cargo_bin xenonc")
-        .args([
-            "check",
-            first.to_str().expect("utf8 path"),
-            second.to_str().expect("utf8 path"),
-        ])
+        .args(["check", source.to_str().expect("utf8 path")])
         .assert()
         .failure()
         .stderr(predicates::str::contains("parse error"))
-        .stderr(predicates::str::contains(
-            second.to_str().expect("utf8 path"),
-        ))
         .stderr(predicates::str::contains(format!(
-            "{}:1:",
-            second.display()
+            "{}:2:",
+            source.display()
         )));
 }
 

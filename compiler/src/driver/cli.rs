@@ -79,9 +79,16 @@ pub struct CheckArgs {
 /// Input files and crate identity.
 #[derive(Args, Debug)]
 pub struct InputArgs {
-    /// Source files to compile/check.
+    /// The entry file: the one holding `#[entry]`. Other files are found
+    /// through its imports. Several values are accepted here only to
+    /// explain that rule in the error.
     #[arg(required = true, num_args = 1.., value_name = "FILE")]
     pub source: Vec<PathBuf>,
+
+    /// The folder holding the standard library's `std.xe` (default: the
+    /// `XENON_STD_DIR` environment variable, then next to the compiler).
+    #[arg(long, value_name = "DIR")]
+    pub std_dir: Option<PathBuf>,
 
     /// Override inferred crate/module name.
     #[arg(long, value_name = "NAME", alias = "module-name")]

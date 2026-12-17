@@ -502,3 +502,20 @@ impl SemanticError {
         }
     }
 }
+
+/// An error from lexing or parsing a file, to report at its span.
+#[derive(Debug)]
+pub enum Diagnosed {
+    Lex(LexError),
+    Parse(ParseError),
+}
+
+impl Diagnosed {
+    /// Reports the error with `emitter`.
+    pub fn emit(&self, emitter: &crate::driver::diagnostics::Emitter<'_>) {
+        match self {
+            Diagnosed::Lex(error) => emitter.lex_error(error),
+            Diagnosed::Parse(error) => emitter.parse_error(error),
+        }
+    }
+}

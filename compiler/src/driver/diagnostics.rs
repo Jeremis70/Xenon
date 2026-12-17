@@ -1,13 +1,21 @@
-use ariadne::{Color, Label, Report, ReportKind, Source};
+use ariadne::{Color, Label, Report, ReportKind};
 
 use crate::driver::config::{ColorChoice, ErrorFormat};
 use crate::driver::session::Session;
 use crate::error::{LexError, ParseError, SemanticError};
 use crate::middle::mir::analysis::{AnalysisErrors, KnownPanic};
-use crate::source::Span;
+use crate::source::{SourceMap, Span};
 
-/// A single error to report.
+/// How bad a diagnostic is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Severity {
+    Error,
+    Warning,
+}
+
+/// A single diagnostic to report.
 struct Diagnostic {
+    severity: Severity,
     /// Machine-readable category, reported as `code` in JSON output.
     code: &'static str,
     /// Human-readable category, e.g. `parse error`.
@@ -23,32 +31,52 @@ struct Diagnostic {
     color: Color,
 }
 
-/// Reports diagnostics about one source text in the session's format.
+/// The source map of an emitter without sources.
+static NO_SOURCES: std::sync::LazyLock<SourceMap> = std::sync::LazyLock::new(SourceMap::default);
+
+/// Reports diagnostics about the files of a source map in the session's
+/// format. Each span is shown in the file it falls in.
 pub struct Emitter<'a> {
-    filename: &'a str,
-    source: &'a str,
+    sources: &'a SourceMap,
     format: ErrorFormat,
     color: ColorChoice,
 }
 
 impl<'a> Emitter<'a> {
-    /// An emitter for errors located in `source`, named `filename`.
-    pub fn new(session: &Session, filename: &'a str, source: &'a str) -> Self {
+    /// An emitter for diagnostics located in the files of `sources`.
+    pub fn new(session: &Session, sources: &'a SourceMap) -> Self {
         Self {
-            filename,
-            source,
+            sources,
             format: session.error_format,
             color: session.color,
         }
     }
 
     /// An emitter for errors that are not located in any source.
-    pub fn without_source(session: &Session) -> Self {
-        Self::new(session, "", "")
+    pub fn without_source(session: &Session) -> Emitter<'static> {
+        Emitter {
+            sources: &NO_SOURCES,
+            format: session.error_format,
+            color: session.color,
+        }
+    }
+
+    /// Reports a warning at `span`.
+    pub fn warning(&self, code: &'static str, message: String, span: Span) {
+        self.emit(Diagnostic {
+            severity: Severity::Warning,
+            code,
+            kind: "warning",
+            message,
+            span: Some(span),
+            labels: Vec::new(),
+            color: Color::Yellow,
+        });
     }
 
     pub fn lex_error(&self, err: &LexError) {
         self.emit(Diagnostic {
+            severity: Severity::Error,
             code: "lex",
             kind: "lexing error",
             message: "invalid token".to_owned(),
@@ -60,6 +88,7 @@ impl<'a> Emitter<'a> {
 
     pub fn parse_error(&self, err: &ParseError) {
         self.emit(Diagnostic {
+            severity: Severity::Error,
             code: "parse",
             kind: "parse error",
             message: err.message.clone(),
@@ -71,6 +100,7 @@ impl<'a> Emitter<'a> {
 
     pub fn semantic_error(&self, err: &SemanticError) {
         self.emit(Diagnostic {
+            severity: Severity::Error,
             code: "semantic",
             kind: "semantic error",
             message: err.to_string(),
@@ -84,6 +114,7 @@ impl<'a> Emitter<'a> {
     pub fn analysis_errors(&self, errors: &AnalysisErrors) {
         for error in &errors.0 {
             self.emit(Diagnostic {
+                severity: Severity::Error,
                 code: "mir-analysis",
                 kind: "flow error",
                 message: format!("in `{}`: {}", error.function, error.kind),
@@ -103,6 +134,7 @@ impl<'a> Emitter<'a> {
     pub fn known_panics(&self, panics: &[KnownPanic]) {
         for panic in panics {
             self.emit(Diagnostic {
+                severity: Severity::Error,
                 code: "known-panic",
                 kind: "known panic",
                 message: format!("in `{}`: {panic}", panic.function),
@@ -117,6 +149,7 @@ impl<'a> Emitter<'a> {
     /// backend or I/O error) rather than of the program being compiled.
     pub fn internal_error(&self, message: &str, code: &'static str) {
         self.emit(Diagnostic {
+            severity: Severity::Error,
             code,
             kind: "compiler error",
             message: message.to_owned(),
@@ -129,46 +162,111 @@ impl<'a> Emitter<'a> {
     fn emit(&self, diagnostic: Diagnostic) {
         match self.format {
             ErrorFormat::Human => self.emit_human(diagnostic),
-            ErrorFormat::Json => emit_json(diagnostic),
+            ErrorFormat::Json => self.emit_json(diagnostic),
         }
     }
 
+    /// The path of the file `span` is in, and the span within that file.
+    fn locate(&self, span: Span) -> Option<(String, std::ops::Range<usize>)> {
+        let (file, local) = self.sources.locate(span)?;
+        Some((
+            self.sources.path(file).display().to_string(),
+            local.start..local.end,
+        ))
+    }
+
     fn emit_human(&self, diagnostic: Diagnostic) {
-        let Diagnostic {
-            kind,
-            message,
-            span: Some(span),
-            labels,
-            color,
-            ..
-        } = diagnostic
-        else {
+        let report_kind = match diagnostic.severity {
+            Severity::Error => ReportKind::Error,
+            Severity::Warning => ReportKind::Warning,
+        };
+        let Some(primary) = diagnostic.span.and_then(|span| self.locate(span)) else {
             eprintln!("{}: {}", diagnostic.kind, diagnostic.message);
             return;
         };
-        let file = self.filename.to_owned();
-        let range = span.start..span.end;
-        let builder = Report::build(ReportKind::Error, (file.clone(), range.clone()))
+        let Diagnostic {
+            kind,
+            message,
+            labels,
+            color,
+            ..
+        } = diagnostic;
+        let builder = Report::build(report_kind, primary.clone())
             .with_config(self.config())
             .with_message(format!("{kind}: {message}"));
         let report = if labels.is_empty() {
-            builder.with_label(
-                Label::new((file.clone(), range))
-                    .with_message(message)
-                    .with_color(color),
-            )
+            builder.with_label(Label::new(primary).with_message(message).with_color(color))
         } else {
-            builder.with_labels(labels.into_iter().enumerate().map(|(order, (span, text))| {
-                let primary = (span.start..span.end) == range;
-                Label::new((file.clone(), span.start..span.end))
-                    .with_message(text)
-                    .with_order(order as i32)
-                    .with_color(if primary { color } else { Color::Blue })
-            }))
+            builder.with_labels(labels.into_iter().enumerate().filter_map(
+                |(order, (span, text))| {
+                    let location = self.locate(span)?;
+                    let label_color = if location == primary {
+                        color
+                    } else {
+                        Color::Blue
+                    };
+                    Some(
+                        Label::new(location)
+                            .with_message(text)
+                            .with_order(order as i32)
+                            .with_color(label_color),
+                    )
+                },
+            ))
         }
         .finish();
-        if report.eprint((file, Source::from(self.source))).is_err() {
+        let cache = ariadne::sources(
+            self.sources
+                .files()
+                .map(|(_, file)| (file.path.display().to_string(), file.text.clone())),
+        );
+        if report.eprint(cache).is_err() {
             eprintln!("error: (failed to render rich diagnostic)");
+        }
+    }
+
+    /// A span as JSON: offsets within its file, its file, and its line.
+    fn json_span(&self, span: Span) -> JsonSpan {
+        match self.sources.locate(span) {
+            Some((file, local)) => JsonSpan {
+                start: local.start,
+                end: local.end,
+                file: Some(self.sources.path(file).display().to_string()),
+                line: Some(self.sources.file(file).line_of(local.start)),
+            },
+            None => JsonSpan {
+                start: span.start,
+                end: span.end,
+                file: None,
+                line: None,
+            },
+        }
+    }
+
+    /// Writes `diagnostic` as one JSON line on stderr.
+    fn emit_json(&self, diagnostic: Diagnostic) {
+        let json = JsonDiagnostic {
+            kind: match diagnostic.severity {
+                Severity::Error => "error",
+                Severity::Warning => "warning",
+            },
+            message: diagnostic.message,
+            span: diagnostic.span.map(|span| self.json_span(span)),
+            labels: diagnostic
+                .labels
+                .into_iter()
+                .map(|(span, message)| JsonLabel {
+                    span: self.json_span(span),
+                    message,
+                })
+                .collect(),
+            code: diagnostic.code,
+        };
+        match serde_json::to_string(&json) {
+            Ok(line) => eprintln!("{line}"),
+            Err(e) => {
+                eprintln!(r#"{{"type":"error","message":"failed to serialize diagnostic: {e}"}}"#)
+            }
         }
     }
 
@@ -206,36 +304,12 @@ struct JsonLabel {
 
 #[derive(serde::Serialize)]
 struct JsonSpan {
+    /// Byte offsets within `file`.
     start: usize,
     end: usize,
-}
-
-/// Writes `diagnostic` as one JSON line on stderr.
-fn emit_json(diagnostic: Diagnostic) {
-    let json = JsonDiagnostic {
-        kind: "error",
-        message: diagnostic.message,
-        span: diagnostic.span.map(|span| JsonSpan {
-            start: span.start,
-            end: span.end,
-        }),
-        labels: diagnostic
-            .labels
-            .into_iter()
-            .map(|(span, message)| JsonLabel {
-                span: JsonSpan {
-                    start: span.start,
-                    end: span.end,
-                },
-                message,
-            })
-            .collect(),
-        code: diagnostic.code,
-    };
-    match serde_json::to_string(&json) {
-        Ok(line) => eprintln!("{line}"),
-        Err(e) => {
-            eprintln!(r#"{{"type":"error","message":"failed to serialize diagnostic: {e}"}}"#)
-        }
-    }
+    #[serde(skip_serializing_if = "Option::is_none")]
+    file: Option<String>,
+    /// The 1-based line of `start`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    line: Option<usize>,
 }

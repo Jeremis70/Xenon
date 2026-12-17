@@ -4,26 +4,36 @@ use crate::driver::config::{
 };
 use std::path::PathBuf;
 
-#[derive(Debug, Clone)]
-pub struct SourceFile {
-    pub path: PathBuf,
-    pub content: String,
+/// The single entry file of a compilation, from the files given on the
+/// command line.
+fn entry_file(mut paths: Vec<PathBuf>) -> Result<PathBuf, String> {
+    if paths.len() != 1 {
+        return Err(
+            "pass only the entry file; other files are found through their \
+                    imports (`import parser` loads `parser.xe`)"
+                .to_owned(),
+        );
+    }
+    Ok(paths.remove(0))
 }
 
-fn load_source_files(paths: Vec<PathBuf>) -> Result<Vec<SourceFile>, String> {
-    paths
-        .into_iter()
-        .map(|path| {
-            let content = std::fs::read_to_string(&path)
-                .map_err(|e| format!("couldn't read {:?}: {}", path, e))?;
-            Ok(SourceFile { path, content })
-        })
-        .collect()
+/// Rejects the crate options that have no meaning before packages exist.
+fn check_crate_options(crate_name: Option<&str>, crate_type: CrateType) -> Result<(), String> {
+    if crate_name.is_some() {
+        return Err("`--crate-name` is not supported yet: packages come later".to_owned());
+    }
+    if crate_type != CrateType::Bin {
+        return Err("only `--crate-type bin` is supported yet".to_owned());
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone)]
 pub struct Session {
-    pub source: Vec<SourceFile>,
+    /// The entry file; the others are found through its imports.
+    pub entry: PathBuf,
+    /// `--std-dir`, if given.
+    pub std_dir: Option<PathBuf>,
     pub crate_name: Option<String>,
     pub crate_type: CrateType,
     pub edition: Edition,
@@ -62,8 +72,10 @@ pub struct Session {
 
 impl Session {
     pub fn from_compile_config(config: CompileConfig) -> Result<Self, String> {
+        check_crate_options(config.crate_name.as_deref(), config.crate_type)?;
         Ok(Self {
-            source: load_source_files(config.source)?,
+            entry: entry_file(config.source)?,
+            std_dir: config.std_dir,
             crate_name: config.crate_name,
             crate_type: config.crate_type,
             edition: config.edition,
@@ -102,8 +114,10 @@ impl Session {
     }
 
     pub fn from_check_config(config: CheckConfig) -> Result<Self, String> {
+        check_crate_options(config.crate_name.as_deref(), config.crate_type)?;
         Ok(Self {
-            source: load_source_files(config.source)?,
+            entry: entry_file(config.source)?,
+            std_dir: config.std_dir,
             crate_name: config.crate_name,
             crate_type: config.crate_type,
             edition: config.edition,
