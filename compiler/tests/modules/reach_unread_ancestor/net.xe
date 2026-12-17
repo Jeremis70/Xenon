@@ -1,0 +1,2 @@
+// Nothing reaches `net` itself: never read.
+pub fn version() -> u8 { return "broken"; }

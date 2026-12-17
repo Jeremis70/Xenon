@@ -375,6 +375,9 @@ struct Loader<'a> {
     case_errors: BTreeMap<ModPath, String>,
     /// std modules behind its API file that a user file names.
     internal: BTreeSet<ModPath>,
+    /// Modules known only as the parent of a loaded module, with the file
+    /// to read once a path reaches them.
+    unread: BTreeMap<ModuleId, Option<PathBuf>>,
 }
 
 /// Loads the entry file and every module it reaches through imports, in a
@@ -406,6 +409,7 @@ pub fn load_program(
         unreached: BTreeSet::new(),
         case_errors: BTreeMap::new(),
         internal: BTreeSet::new(),
+        unread: BTreeMap::new(),
     };
     let tree = loader.load(entry);
     *sources = loader.sources;
@@ -457,7 +461,73 @@ impl Loader<'_> {
         path: ModPath,
         file: Option<PathBuf>,
     ) -> Result<ModuleId, ProgramError> {
-        let (file_id, program, tokens) = match file {
+        let (file, program, tokens) = self.read(file)?;
+        let id = self.modules.push(Module {
+            path: path.clone(),
+            file,
+            program,
+        });
+        self.by_path.insert(path, id);
+        self.tokens.insert(id, tokens);
+        self.queue.push_back(id);
+        Ok(id)
+    }
+
+    /// Adds the module `path` without reading its file: it is only the
+    /// parent of a module a path reaches. Its children go in its
+    /// namespace, where they clash with what the parent's struct members
+    /// would make.
+    fn add_unread(&mut self, path: ModPath, file: Option<PathBuf>) -> ModuleId {
+        let id = self.modules.push(Module {
+            path: path.clone(),
+            file: None,
+            program: Program::default(),
+        });
+        self.by_path.insert(path, id);
+        self.unread.insert(id, file);
+        id
+    }
+
+    /// Reads the module `id` if it was added unread: a path reaches it.
+    fn read_unread(&mut self, id: ModuleId) -> Result<(), ProgramError> {
+        let Some(file) = self.unread.remove(&id) else {
+            return Ok(());
+        };
+        let (file, program, tokens) = self.read(file)?;
+        let module = &mut self.modules[id];
+        module.file = file;
+        module.program = program;
+        self.tokens.insert(id, tokens);
+        self.queue.push_back(id);
+        Ok(())
+    }
+
+    /// Adds every module around `path` that is not loaded yet, unread.
+    fn add_parents(&mut self, path: &ModPath, span: Span) -> Result<(), ProgramError> {
+        let Some(parent) = path
+            .parent()
+            .filter(|parent| parent.package == Package::App || !parent.segments.is_empty())
+        else {
+            return Ok(());
+        };
+        if self.by_path.contains_key(&parent) {
+            return Ok(());
+        }
+        let location = self.locate(&parent).map_err(|error| ProgramError::Load {
+            error,
+            span: Some(span),
+        })?;
+        self.add_parents(&parent, span)?;
+        self.add_unread(parent, location.file);
+        Ok(())
+    }
+
+    /// Reads, lexes and parses `file`, if there is one.
+    fn read(
+        &mut self,
+        file: Option<PathBuf>,
+    ) -> Result<(Option<crate::source::FileId>, Program, Vec<Token>), ProgramError> {
+        Ok(match file {
             Some(file) => {
                 if self.verbose {
                     println!("Compiling source file: {file:?}");
@@ -483,16 +553,7 @@ impl Loader<'_> {
                 (Some(id), program, tokens)
             }
             None => (None, Program::default(), Vec::new()),
-        };
-        let id = self.modules.push(Module {
-            path: path.clone(),
-            file: file_id,
-            program,
-        });
-        self.by_path.insert(path, id);
-        self.tokens.insert(id, tokens);
-        self.queue.push_back(id);
-        Ok(id)
+        })
     }
 
     /// Where the module `path` is on disk.
@@ -508,23 +569,20 @@ impl Loader<'_> {
         locate_module(&root, &segments)
     }
 
-    /// Loads the module `path` if it is not loaded yet, after the modules
-    /// around it: every loaded module is in its parent's namespace, where
-    /// a clash with a declaration is found, however it was imported.
+    /// Loads the module `path` if it is not loaded yet, and the modules
+    /// around it unread: every loaded module is in its parent's
+    /// namespace, where a clash with a declaration is found, however it
+    /// was imported.
     fn require(&mut self, path: &ModPath, span: Span) -> Result<ModuleId, ProgramError> {
         if let Some(&id) = self.by_path.get(path) {
+            self.read_unread(id)?;
             return Ok(id);
         }
         let location = self.locate(path).map_err(|error| ProgramError::Load {
             error,
             span: Some(span),
         })?;
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| parent.package == Package::App || !parent.segments.is_empty())
-        {
-            self.require(&parent, span)?;
-        }
+        self.add_parents(path, span)?;
         self.add_module(path.clone(), location.file)
     }
 
@@ -542,11 +600,14 @@ impl Loader<'_> {
     }
 
     fn try_require(&mut self, path: &ModPath) -> Result<bool, ProgramError> {
-        if self.by_path.contains_key(path) {
+        if let Some(&id) = self.by_path.get(path) {
+            self.read_unread(id)?;
             return Ok(true);
         }
         match self.locate(path) {
             Ok(location) => {
+                let span = Span::new(0, 0);
+                self.add_parents(path, span)?;
                 self.add_module(path.clone(), location.file)?;
                 Ok(true)
             }
@@ -590,13 +651,24 @@ impl Loader<'_> {
             let path = ModPath::from_import(segments.clone());
             match &import.kind {
                 ImportKind::Module { alias: None } => {
-                    // `import net.tcp;` binds `net`: every prefix must exist.
+                    // `import net.tcp;` binds `net`: every prefix must exist,
+                    // and only `net.tcp` is read.
                     for (len, segment) in import.path.segments.iter().enumerate() {
                         let prefix = ModPath::from_import(segments[..=len].to_vec());
                         if hidden(&prefix) {
                             break;
                         }
-                        self.require(&prefix, import.path.span.to(segment.span))?;
+                        let span = import.path.span.to(segment.span);
+                        if len + 1 == segments.len() {
+                            self.require(&prefix, span)?;
+                        } else if !self.by_path.contains_key(&prefix) {
+                            let location =
+                                self.locate(&prefix).map_err(|error| ProgramError::Load {
+                                    error,
+                                    span: Some(span),
+                                })?;
+                            self.add_unread(prefix, location.file);
+                        }
                     }
                     let reach = if segments.len() == 1 {
                         Reach::All

@@ -1,0 +1,8 @@
+// expect: error
+// error: Expected expression, found Str @ net.xe:2
+// `import net;` reaches `net.xe`, which is then read.
+import net.tcp;
+import net;
+
+#[entry]
+fn main() -> u8 { return net.tcp.t(); }

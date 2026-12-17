@@ -1,0 +1,7 @@
+// expect: run
+// exit: 3
+// `import net.tcp;` reaches `net.tcp`, not `net.xe`: it is not read.
+import net.tcp;
+
+#[entry]
+fn main() -> u8 { return net.tcp.t(); }

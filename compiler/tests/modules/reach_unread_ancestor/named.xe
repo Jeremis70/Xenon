@@ -1,0 +1,6 @@
+// expect: run
+// exit: 3
+from net.tcp import t;
+
+#[entry]
+fn main() -> u8 { return t(); }
