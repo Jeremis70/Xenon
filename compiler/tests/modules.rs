@@ -382,6 +382,7 @@ fn copy_case(name: &str, to: &Path, reversed: bool) {
 
 /// What a build of `entry` in `dir` writes: the IR, the object file and
 /// the diagnostics of `check`.
+#[cfg(feature = "llvm-backend")]
 fn build_outputs(dir: &Path, entry: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     fs::create_dir_all(dir.join("build")).expect("create the output folder");
     let compiled = xenonc(dir)
