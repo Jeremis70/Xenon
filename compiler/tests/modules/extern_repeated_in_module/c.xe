@@ -1,4 +1,4 @@
-// Declared twice here, and once in `a.xe` before: one symbol.
+// Declared twice here: a duplicate, even with one signature.
 extern fn abs(i32 x) -> i32;
 extern fn abs(i32 x) -> i32;
 

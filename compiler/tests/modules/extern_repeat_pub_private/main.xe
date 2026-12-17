@@ -1,0 +1,8 @@
+// expect: error
+// error: function `abs` is defined more than once @ util.xe:2
+// A private and a `pub` declaration of one extern in one file: a
+// duplicate, whatever their visibility.
+from util import abs;
+
+#[entry]
+fn main() -> u8 { return abs(-6) as u8; }

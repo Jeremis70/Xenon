@@ -1,7 +1,0 @@
-// expect: run
-// exit: 6
-// One of two declarations is `pub`: the function is, whatever their order.
-from util import abs;
-
-#[entry]
-fn main() -> u8 { return abs(-6) as u8; }

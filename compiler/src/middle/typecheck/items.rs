@@ -246,7 +246,7 @@ impl<'a> StructItems<'a> {
     /// position is its [`DefId`].
     ///
     /// Every `extern fn` of one name is one C symbol: its declarations,
-    /// in any module, share the [`DefId`] of the first. The others are
+    /// one per module, share the [`DefId`] of the first. The others are
     /// returned, to check that they agree with it.
     pub(super) fn collect_free_functions(
         resolver: &mut Resolver<'a>,
@@ -265,23 +265,16 @@ impl<'a> StructItems<'a> {
                         function,
                         def,
                     });
-                    // The same symbol declared again in a module that
-                    // already has it adds nothing but its `pub`; in
-                    // another module it is a name there.
-                    if let Some(entry) = resolver.namespaces[module]
-                        .get_mut(&function.name)
-                        .filter(|entry| entry.decl == Decl::Fn(def))
-                    {
-                        entry.is_pub |= function.is_pub;
-                    } else {
-                        resolver.declare(
-                            module,
-                            &function.name,
-                            Decl::Fn(def),
-                            function.is_pub,
-                            function.span,
-                        )?;
-                    }
+                    // The same symbol in another module is a name there; in
+                    // the same module it is declared twice, like any
+                    // function.
+                    resolver.declare(
+                        module,
+                        &function.name,
+                        Decl::Fn(def),
+                        function.is_pub,
+                        function.span,
+                    )?;
                     continue;
                 }
                 let symbol = info.path.qualify(&function.name);
