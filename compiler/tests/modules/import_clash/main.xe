@@ -1,0 +1,7 @@
+// expect: error
+// error: `f` is imported twice, as different items; rename one with `as` @ main.xe:4
+from a import f;
+from b import f;
+
+#[entry]
+fn main() -> u8 { return f(); }

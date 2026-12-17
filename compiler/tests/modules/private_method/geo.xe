@@ -1,0 +1,7 @@
+pub struct Rect { pub u8 width; pub u8 height; u8 secret; }
+
+impl Rect {
+    pub fn make() -> Rect { return Rect(width = 1, height = 2, secret = 3); }
+    fn hidden(&self) -> u8 { return self.secret; }
+    pub fn shown(&self) -> u8 { return self.hidden(); }
+}

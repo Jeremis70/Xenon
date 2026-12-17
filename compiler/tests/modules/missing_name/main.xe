@@ -1,0 +1,6 @@
+// expect: error
+// error: `util` has no `nope` @ main.xe:3
+from util import nope;
+
+#[entry]
+fn main() -> u8 { return 0; }

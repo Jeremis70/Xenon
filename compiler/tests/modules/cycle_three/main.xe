@@ -1,0 +1,8 @@
+// expect: run
+// exit: 7
+from a import fa;
+
+#[entry]
+fn main() -> u8 {
+    return fa(7);
+}

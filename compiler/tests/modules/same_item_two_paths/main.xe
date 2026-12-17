@@ -1,0 +1,10 @@
+// expect: ok
+from a import f;
+from a import f as f;
+import a;
+import a.b;
+
+#[entry]
+fn main() -> u8 {
+    return f() + a.f() + a.b.g();
+}

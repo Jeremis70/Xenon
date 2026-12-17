@@ -1,0 +1,6 @@
+// expect: run
+// exit: 9
+pub fn helper() -> u8 { return 4; }
+
+#[entry]
+fn main() -> u8 { return 9; }

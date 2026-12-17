@@ -1,0 +1,6 @@
+// expect: error
+// error: no module `util`: `util.xe` is spelled `Util.xe` on disk (`Util.xe`); the case of a path must match exactly @ main.xe:3
+import util;
+
+#[entry]
+fn main() -> u8 { return util.f(); }

@@ -1,0 +1,8 @@
+// expect: run
+// exit: 22
+import net.http as h;
+
+#[entry]
+fn main() -> u8 {
+    return h.get() + 2;
+}

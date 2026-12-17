@@ -1,0 +1,10 @@
+// expect: error
+// error: an `impl` of `Rect` must be in the module that declares `Rect` @ main.xe:5
+from geo import Rect;
+
+impl Rect {
+    pub fn area(&self) -> u8 { return self.width * self.height; }
+}
+
+#[entry]
+fn main() -> u8 { return 0; }

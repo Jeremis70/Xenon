@@ -1,0 +1,12 @@
+// expect: run
+// exit: 13
+import geo;
+
+fn width_of(geo.Rect r) -> u8 { return r.width; }
+
+#[entry]
+fn main() -> u8 {
+    let geo.Rect r = geo.Rect(width = 3, height = 4);
+    let geo.Rect u = geo.Rect.unit();
+    return geo.area(width_of(r), r.height) + width_of(u);
+}

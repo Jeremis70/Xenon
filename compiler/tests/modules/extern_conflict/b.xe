@@ -1,0 +1,1 @@
+extern fn abs(i64 x) -> i64;

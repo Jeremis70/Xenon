@@ -1,0 +1,8 @@
+// expect: run
+// exit: 5
+import util;
+
+#[entry]
+fn main() -> u8 {
+    return util.helper() + 1;
+}

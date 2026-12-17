@@ -1,0 +1,2 @@
+pub fn f() -> u8 { return 6; }
+pub fn k() -> u8 { return 1; }

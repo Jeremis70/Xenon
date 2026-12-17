@@ -1,0 +1,11 @@
+// expect: error
+// error: in `main`: cannot borrow `list` exclusively (`&mut`) while `list[0]` is borrowed @ main.xe:9
+from lib import fill;
+
+#[entry]
+fn main() -> u8 {
+    var [3]u8 list = [1, 2, 3];
+    let &u8 r = @list[0];
+    fill(@list);
+    return r;
+}

@@ -1,0 +1,2 @@
+pub fn open() -> u8 { return 1; }
+fn hidden() -> u8 { return 2; }

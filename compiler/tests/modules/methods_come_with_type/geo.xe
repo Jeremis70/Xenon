@@ -1,0 +1,6 @@
+pub struct Rect { pub u8 width; pub u8 height; }
+
+impl Rect {
+    pub fn area(&self) -> u8 { return self.width * self.height; }
+    pub fn unit() -> Rect { return Rect(width = 1, height = 1); }
+}

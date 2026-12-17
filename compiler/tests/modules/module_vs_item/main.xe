@@ -1,0 +1,8 @@
+// expect: error
+// error: `parser` is both a function and the module `parser`: rename one @ main.xe:5
+import parser;
+
+fn parser() -> u8 { return 2; }
+
+#[entry]
+fn main() -> u8 { return parser.run(); }

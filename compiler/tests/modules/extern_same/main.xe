@@ -1,0 +1,9 @@
+// expect: ok
+import a;
+import b;
+
+#[entry]
+fn main() -> u8 {
+    let i32 x = a.a_abs(-3) + b.b_abs(-4);
+    return 0 if x == 7 else 1;
+}

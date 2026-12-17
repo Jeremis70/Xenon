@@ -1,0 +1,6 @@
+// expect: error
+// error: `a` has no `x` @ main.xe:3
+from a import x;
+
+#[entry]
+fn main() -> u8 { return x(); }

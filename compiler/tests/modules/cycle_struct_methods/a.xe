@@ -1,0 +1,8 @@
+import b;
+
+pub struct Counter { pub u8 n; }
+
+impl Counter {
+    pub fn bump(&mut self) { self.n = b.step(self.n); }
+    pub fn get(&self) -> u8 { return self.n; }
+}

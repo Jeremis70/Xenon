@@ -1,0 +1,8 @@
+// expect: ok
+from a import *;
+from b import *;
+
+#[entry]
+fn main() -> u8 {
+    return ga() + gb();
+}

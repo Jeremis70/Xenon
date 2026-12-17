@@ -1,0 +1,5 @@
+import b;
+
+pub struct Pair { pub u8 a; pub u8 b; }
+
+pub fn set_a(&mut Pair p) { b.write(p); }

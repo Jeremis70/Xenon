@@ -1,0 +1,3 @@
+import b;
+
+pub fn fa(u8 n) -> u8 { return 0 if n == 0 else 1 + b.fb(n - 1); }

@@ -1,0 +1,9 @@
+// expect: run
+// exit: 13
+from a import *;
+from a import f;
+
+#[entry]
+fn main() -> u8 {
+    return f() + f() + k();
+}

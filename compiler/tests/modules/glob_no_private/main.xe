@@ -1,0 +1,8 @@
+// expect: error
+// error: undefined function `hidden` @ main.xe:7
+from a import *;
+
+#[entry]
+fn main() -> u8 {
+    return open() + hidden();
+}
