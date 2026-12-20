@@ -1,3 +1,5 @@
+from std import print;
+
 // Exits with 0 when every check holds, or with the number of the first
 // check that fails.
 #[entry]
@@ -19,6 +21,7 @@ fn main() -> u8
     }
     *y += 2;
 
+    print(x as i128);
     // Multiple results, destructured into new variables: 12 = 1 * 7 + 5.
     var i32 q, r = divmod(x, 7);
     // Parallel assignment: both values are read before either is stored.

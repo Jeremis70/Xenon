@@ -3,11 +3,13 @@
 use xenonc::frontend::lexer::lex;
 use xenonc::frontend::parser::Parser;
 use xenonc::index::Idx;
+use xenonc::loader::{StdLocator, load_program, std_exports};
 use xenonc::middle::ids::DefId;
 use xenonc::middle::mir::pretty::mir_program_to_string;
 use xenonc::middle::mir::{MirPhase, MirProgram, TerminatorKind, build_mir, verify_program};
 use xenonc::middle::target::TargetSpec;
-use xenonc::middle::typecheck::check_program;
+use xenonc::middle::typecheck::{check_modules, check_program};
+use xenonc::source::SourceMap;
 
 const TARGET: TargetSpec = TargetSpec::new(64);
 
@@ -73,12 +75,28 @@ fn assert_in_order(dump: &str, needles: &[&str]) {
 
 #[test]
 fn example_program_builds_and_verifies() {
-    let src = include_str!("../../tests/main.xe");
-    let program = build(src);
+    // `tests/main.xe` imports std, so it is loaded like `xenonc` loads it.
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut std = StdLocator::new(vec![(root.join("library"), "this checkout")]);
+    let mut sources = SourceMap::default();
+    let tree = load_program(&root.join("tests/main.xe"), &mut std, false, &mut sources)
+        .expect("tests/main.xe loads");
+    let thir = check_modules(&tree, &std_exports(&mut std), &TARGET)
+        .expect("tests/main.xe type-checks")
+        .program;
+    let program = build_mir(&thir).expect("MIR construction should succeed");
+    if let Err(errors) = verify_program(&program, &TARGET) {
+        panic!("{errors}\n{}", mir_program_to_string(&program));
+    }
+    // The entry file comes first: its three free functions, the entry
+    // point first, then the members of `impl Rect`: one property getter
+    // and three functions. Then std's.
     assert_eq!(program.entry(), Some(DefId::new(0)));
-    // Three free functions, then the members of `impl Rect`: one property
-    // getter and three functions.
-    assert_eq!(program.bodies().len(), 7);
+    let names: Vec<String> = program
+        .bodies()
+        .map(|body| program.fn_name(body.def_id()))
+        .collect();
+    assert!(names.len() > 7, "{names:?}");
     assert!(program.bodies().all(|body| body.phase() == MirPhase::Built));
 }
 
