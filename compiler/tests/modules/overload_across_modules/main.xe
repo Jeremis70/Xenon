@@ -1,0 +1,22 @@
+// expect: run
+// exit: 126
+// symbol: T xe.app.a.f(i32)
+// symbol: T xe.app.a.f(bool)
+// symbol: T xe.app.a.f(u8)
+// symbol: T xe.app.a.Counter.add(i32)
+// symbol: T xe.app.a.Counter.add(u8)
+// symbol: T xe.app.a.inside
+// no symbol: xe.app.a.f
+// no symbol: xe.app.a.Counter.add
+import a;
+from a import f, Counter;
+
+#[entry]
+fn main() -> u8 {
+    var Counter c = Counter(count = 0);
+    c.add(100);
+    c.add(true);
+    // f(5) is `f(i32)`: 1; f(true) is `f(bool)`: 2; a.inside() calls the
+    // private `f(u8)`: 3; c.count is 100 + 2; then 1 + 2 + 15.
+    return f(5) + f(true) + a.inside() + c.count + a.f(7) + a.f(false) + 15;
+}

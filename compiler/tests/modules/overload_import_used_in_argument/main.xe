@@ -1,0 +1,12 @@
+// expect: run
+// exit: 8
+// `seven` is used only inside a tuple that takes its type from the
+// parameter: it is checked against each overload without marking the
+// import, then for real against the winner, which marks it. No warning.
+from a import seven;
+
+fn f((u8, u8) t) -> u8 { return t.0 + t.1; }
+fn f((u8, bool) t) -> u8 { return t.0; }
+
+#[entry]
+fn main() -> u8 { return f((seven(), 1)); }

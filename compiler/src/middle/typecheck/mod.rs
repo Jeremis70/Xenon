@@ -43,6 +43,7 @@ mod for_loop;
 mod items;
 mod literal;
 mod operator;
+mod overload;
 mod place;
 mod resolve;
 mod scope;
@@ -166,6 +167,113 @@ fn c_integer_width(width: u32) -> u32 {
         .unwrap_or(64)
 }
 
+/// Checks that the functions of every overload set take different
+/// parameter types, and gives each Xenon function of a set of two or more
+/// its parameter types as a suffix of its symbol: `xe.std.io.print(i128)`.
+/// An `extern fn` keeps its C name. Methods are keyed and named by their
+/// parameters after the receiver: a call `x.f(..)` cannot tell `self` from
+/// `&self`.
+fn name_overloads(
+    resolver: &Resolver<'_>,
+    structs: &StructItems<'_>,
+    items: &mut IndexVec<DefId, FnItem<'_>>,
+    signatures: &IndexVec<DefId, Signature>,
+) -> SemanticResult<()> {
+    let free = resolver
+        .namespaces
+        .iter()
+        .flat_map(|names| names.values())
+        .filter_map(|entry| match &entry.decl {
+            Decl::Fn(set) => Some(set),
+            _ => None,
+        });
+    let members = structs
+        .members
+        .iter()
+        .flat_map(|members| members.values())
+        .filter_map(|entry| match &entry.member {
+            items::Member::Functions(set) => Some(set),
+            _ => None,
+        });
+    for set in free.chain(members) {
+        if set.len() < 2 {
+            continue;
+        }
+        let keys: Vec<&[Type]> = set
+            .iter()
+            .map(|&def| {
+                let receiver = usize::from(items[def].receiver.is_some());
+                &signatures[def].params[receiver..]
+            })
+            .collect();
+        for (index, &def) in set.iter().enumerate() {
+            if let Some(first) = keys[..index].iter().position(|key| *key == keys[index]) {
+                let item = &items[def];
+                return Err(SemanticError::DuplicateOverload {
+                    name: item.symbol.clone(),
+                    params: keys[index]
+                        .iter()
+                        .map(Type::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    first_span: items[set[first]].span,
+                    span: item.span,
+                });
+            }
+        }
+        for (&def, key) in set.iter().zip(&keys) {
+            if items[def].is_extern {
+                continue;
+            }
+            let suffix = key
+                .iter()
+                .map(|ty| mangled_type(ty, structs, resolver))
+                .collect::<Vec<_>>()
+                .join(",");
+            let item = &mut items[def];
+            item.link_name = format!("{}({suffix})", item.link_name);
+        }
+    }
+    Ok(())
+}
+
+/// A type as an overload suffix writes it: as in source, without spaces
+/// (`&mut_i32`, `(i32,u8)`), and a struct by its full module path
+/// (`xe.app.geo.Rect`).
+fn mangled_type(ty: &Type, structs: &StructItems<'_>, resolver: &Resolver<'_>) -> String {
+    let inner = |ty: &Type| mangled_type(ty, structs, resolver);
+    match ty {
+        Type::Pointer(pointee, mutability) => {
+            format!("*{}{}", mutability_prefix(*mutability), inner(pointee))
+        }
+        Type::Reference(referent, mutability) => {
+            format!("&{}{}", mutability_prefix(*mutability), inner(referent))
+        }
+        Type::Array(elem, len) => format!("[{len}]{}", inner(elem)),
+        Type::Tuple(elems) if elems.len() == 1 => format!("({},)", inner(&elems[0])),
+        Type::Tuple(elems) => format!(
+            "({})",
+            elems.iter().map(inner).collect::<Vec<_>>().join(",")
+        ),
+        Type::Struct(struct_ty) => {
+            let module = structs.modules[struct_ty.id];
+            let name = &structs
+                .table
+                .get(struct_ty.id)
+                .expect("a declared struct")
+                .name;
+            let bare = name.rsplit('.').next().unwrap_or(name);
+            format!("{}.{bare}", resolver.path(module).symbol_prefix())
+        }
+        other => other.to_string(),
+    }
+}
+
+/// `mut_` for a mutable pointer or reference in a symbol, else nothing.
+fn mutability_prefix(mutability: Mutability) -> &'static str {
+    if mutability.is_mut() { "mut_" } else { "" }
+}
+
 /// The signature of a function, as seen by callers.
 #[derive(Debug)]
 struct Signature {
@@ -212,22 +320,6 @@ impl<'a> GlobalCtxt<'a> {
         resolver.build_scopes()?;
         structs.define_all(&resolver)?;
         structs.collect_members(&resolver, &mut items)?;
-        // Symbols are module paths and names joined by `.`, so two
-        // spellings can meet: a property `g` of the struct `main` in the
-        // entry file, also the module `main`, and a function `get` of
-        // `main/g.xe` are both `xe.app.main.g.get`.
-        let mut symbols: std::collections::HashMap<&str, DefId> = Default::default();
-        for (def, item) in items.iter_enumerated() {
-            if let Some(&first) = symbols.get(item.link_name.as_str()) {
-                return Err(SemanticError::SymbolClash {
-                    symbol: item.link_name.clone(),
-                    first_span: items[first].span,
-                    span: item.span,
-                });
-            }
-            symbols.insert(&item.link_name, def);
-        }
-
         let mut signatures: IndexVec<DefId, Signature> = IndexVec::with_capacity(items.len());
         let mut entry: Option<DefId> = None;
         for function in items.iter() {
@@ -295,6 +387,23 @@ impl<'a> GlobalCtxt<'a> {
                 entry = Some(def_id);
             }
         }
+        name_overloads(&resolver, &structs, &mut items, &signatures)?;
+        // Symbols are module paths and names joined by `.`, so two
+        // spellings can meet: a property `g` of the struct `main` in the
+        // entry file, also the module `main`, and a function `get` of
+        // `main/g.xe` are both `xe.app.main.g.get`.
+        let mut symbols: std::collections::HashMap<&str, DefId> = Default::default();
+        for (def, item) in items.iter_enumerated() {
+            if let Some(&first) = symbols.get(item.link_name.as_str()) {
+                return Err(SemanticError::SymbolClash {
+                    symbol: item.link_name.clone(),
+                    first_span: items[first].span,
+                    span: item.span,
+                });
+            }
+            symbols.insert(&item.link_name, def);
+        }
+
         // A C symbol declared again: its types, resolved in the scope of
         // its own file, must be those of the first declaration.
         for repeat in &repeats {

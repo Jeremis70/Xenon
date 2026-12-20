@@ -11,6 +11,7 @@ use crate::source::Span;
 use crate::types::{Mutability, Type};
 
 use super::literal::{LiteralClass, literal_class};
+use super::overload::Resolved;
 use super::place::{convert, deref_all, deref_to};
 use super::resolve::Decl;
 use super::tuple::tuple_expr;
@@ -441,7 +442,10 @@ impl FnCtxt<'_, '_> {
                     span,
                 })
             }
-            Some(Decl::Fn(callee)) => self.call(callee, name, None, args, span),
+            Some(Decl::Fn(set)) => {
+                let resolved = self.resolve_overload(&set, name, false, args, span)?;
+                self.call_resolved(resolved, name, None, args, span)
+            }
             Some(Decl::Module(_)) => Err(SemanticError::ModuleNotValue {
                 name: name.to_owned(),
                 what: "a function",
@@ -477,6 +481,21 @@ impl FnCtxt<'_, '_> {
         args: &[ast::Expr],
         span: Span,
     ) -> SemanticResult<Expr> {
+        let typed = args.iter().map(|_| None).collect();
+        self.call_resolved(Resolved { callee, typed }, name, receiver, args, span)
+    }
+
+    /// [`Self::call`] of the function overload resolution picked, with
+    /// the arguments it already typed.
+    pub(super) fn call_resolved(
+        &mut self,
+        resolved: Resolved,
+        name: &str,
+        receiver: Option<Expr>,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> SemanticResult<Expr> {
+        let Resolved { callee, typed } = resolved;
         let globals = self.globals;
         let signature = &globals.signatures[callee];
         let params = &signature.params[usize::from(receiver.is_some())..];
@@ -490,8 +509,11 @@ impl FnCtxt<'_, '_> {
         }
         let mut checked = Vec::with_capacity(signature.params.len());
         checked.extend(receiver);
-        for (arg, param_ty) in args.iter().zip(params) {
-            let mut arg = self.check_expr_has_type(arg, param_ty)?;
+        for ((arg, typed), param_ty) in args.iter().zip(typed).zip(params) {
+            let mut arg = match typed {
+                Some(arg) => self.coerce(arg, param_ty)?,
+                None => self.check_expr_has_type(arg, param_ty)?,
+            };
             // An `@place` passed to a `&mut` parameter is two-phase, like a
             // receiver: the arguments after it may still read the place.
             if let ExprKind::AddressOf {

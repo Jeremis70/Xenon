@@ -1,6 +1,6 @@
 # Functions
 
-This page captures the documented function model, overloading rules, and return conventions.
+This page describes functions: declarations, overloading, and results.
 
 ## Function declarations
 
@@ -12,16 +12,67 @@ Function nesting is allowed since they should be regular objects that implement 
 
 ## Overloading
 
-Overloading is documented by parameter types/count and return type:
+Several functions in one namespace (a module, or the `impl` of a struct)
+may share a name when their parameter types differ. The result type does
+not count: two functions of one name with the same parameter types are an
+error, whatever they return.
 
-```xe planned
-fn foo(u32 x) -> u32 { return x; }
-fn foo(u64 x) -> u64 { return x; }          // planned: overloading
-fn foo(u32 x, u32 y) -> u32 { return x + y; }
-fn foo(u32 x) -> u64 { return x as u64; }
+```xe
+fn area(i32 side) -> i32 { return side * side; }
+fn area(i32 width, i32 height) -> i32 { return width * height; }
+fn area(u8 side) -> u8 { return side * side; }
 ```
 
-If overload resolution is ambiguous, the compiler should emit an error and require explicit typing.
+A call picks its function in two steps, with no ranking and no implicit
+conversion:
+
+1. **Argument count.** Only the functions with as many parameters as the
+   call has arguments remain.
+2. **Exact types.** An argument with a type of its own must have exactly
+   the parameter's type, after following references as any argument does
+   (a `&mut T` still passes where a `&T` is expected). An argument that takes
+   its type from context (an integer, float or address literal, `@place`,
+   or a tuple, array or `if` made of them) fits a parameter whose type it
+   could take: `5` fits `i32` and `u8` but not `bool`, and `300` does not
+   fit `u8`.
+
+Exactly one function must remain:
+
+```xe
+//# fn area(i32 side) -> i32 { return side * side; }
+//# fn area(i32 width, i32 height) -> i32 { return width * height; }
+//# fn area(u8 side) -> u8 { return side * side; }
+fn main() {
+    let u8 small = 4;
+    let u8 a = area(small);     // `area(u8)`: `small` is a `u8`
+    let i32 b = area(300);      // `area(i32)`: 300 does not fit a `u8`
+    let i32 c = area(2, 3);     // the only one with two parameters
+}
+```
+
+```xe fails
+//# fn area(i32 side) -> i32 { return side * side; }
+//# fn area(u8 side) -> u8 { return side * side; }
+fn main() {
+    area(5);   // error: the call of `area` is ambiguous: `area(i32)` and `area(u8)` all take these arguments; give an argument a type with a typed variable, as `let u8 x = 5;`
+}
+```
+
+When no function remains, the error lists every overload and the
+arguments it saw.
+
+Overload sets never merge across modules: a file that declares `print`
+cannot also import another `print`, and importing a name brings the whole
+set the module exports under it (only its `pub` members from another
+file). A Xenon function may overload the name of an `extern fn`, so a safe
+wrapper can keep the C name; two `extern fn`s of one name still cannot
+share a module. Methods overload the same way, by their parameters after
+the receiver: two methods of one name whose parameters differ only by
+`self`, `&self` or `&mut self` are a duplicate, since `x.f()` could not
+tell them apart. Properties cannot be overloaded.
+
+The symbol of a function in a set of two or more carries its parameter
+types; see [Extern functions, symbols, and `print`](../reference/externs-mangling-and-print.md#internal-symbols).
 
 ## Default and named arguments
 

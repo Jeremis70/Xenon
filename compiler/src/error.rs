@@ -270,6 +270,39 @@ pub enum SemanticError {
         ty: String,
         span: Span,
     },
+    #[error(
+        "no function `{name}` takes ({arguments}); {}",
+        list_candidates(candidates)
+    )]
+    NoMatchingOverload {
+        name: String,
+        /// The arguments seen, as `` `i32` `` or `an integer literal`.
+        arguments: String,
+        /// Every function of the set, written `f(T1, T2)`, with its span.
+        candidates: Vec<(String, Span)>,
+        span: Span,
+    },
+    #[error(
+        "the call of `{name}` is ambiguous: {} all take these arguments; \
+         give an argument a type with a typed variable, as `let u8 x = 5;`",
+        join_candidates(candidates)
+    )]
+    AmbiguousCall {
+        name: String,
+        /// The functions that remain, written `f(T1, T2)`, with their spans.
+        candidates: Vec<(String, Span)>,
+        span: Span,
+    },
+    #[error(
+        "function `{name}` is defined more than once with the parameter types ({params}); \
+         functions of one name need different parameter types"
+    )]
+    DuplicateOverload {
+        name: String,
+        params: String,
+        first_span: Span,
+        span: Span,
+    },
     #[error("function `{name}` is defined more than once")]
     DuplicateFunction {
         name: String,
@@ -607,6 +640,8 @@ impl SemanticError {
             | SemanticError::UndefinedVariable { span, .. }
             | SemanticError::UndefinedFunction { span, .. }
             | SemanticError::ArgumentCountMismatch { span, .. }
+            | SemanticError::NoMatchingOverload { span, .. }
+            | SemanticError::AmbiguousCall { span, .. }
             | SemanticError::ArgumentTypeMismatch { span, .. }
             | SemanticError::BreakOutsideLoop { span }
             | SemanticError::ContinueOutsideLoop { span }
@@ -653,6 +688,7 @@ impl SemanticError {
             | SemanticError::PropertyNotAssignable { span, .. }
             | SemanticError::PropertyCalled { span, .. }
             | SemanticError::DuplicateFunction { span, .. }
+            | SemanticError::DuplicateOverload { span, .. }
             | SemanticError::ConflictingExtern { span, .. }
             | SemanticError::ExternEntrySymbolConflict { span }
             | SemanticError::SymbolClash { span, .. }
@@ -703,6 +739,9 @@ impl SemanticError {
             SemanticError::DuplicateFunction {
                 first_span, span, ..
             }
+            | SemanticError::DuplicateOverload {
+                first_span, span, ..
+            }
             | SemanticError::DuplicateStruct {
                 first_span, span, ..
             }
@@ -714,6 +753,18 @@ impl SemanticError {
                 *span,
                 "declared again here",
             ),
+            SemanticError::NoMatchingOverload {
+                candidates, span, ..
+            }
+            | SemanticError::AmbiguousCall {
+                candidates, span, ..
+            } => std::iter::once((*span, "called here".to_owned()))
+                .chain(
+                    candidates
+                        .iter()
+                        .map(|(signature, at)| (*at, format!("`{signature}` is declared here"))),
+                )
+                .collect(),
             SemanticError::MultipleEntryPoints { first_span, span } => pair(
                 *first_span,
                 "the first `#[entry]` function",
@@ -775,6 +826,26 @@ impl SemanticError {
             ),
             _ => Vec::new(),
         }
+    }
+}
+
+/// The overloads of a function, for a message: `the candidates are
+/// `f(i32)` and `f(u8)``.
+fn list_candidates(candidates: &[(String, Span)]) -> String {
+    match candidates {
+        [] => "it has no overload".to_owned(),
+        [only] => format!("the only one is `{}`", only.0),
+        _ => format!("the candidates are {}", join_candidates(candidates)),
+    }
+}
+
+/// `` `f(i32)`, `f(u8)` and `f(str)` ``.
+fn join_candidates(candidates: &[(String, Span)]) -> String {
+    let quoted: Vec<String> = candidates.iter().map(|(s, _)| format!("`{s}`")).collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 

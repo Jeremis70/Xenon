@@ -1,0 +1,22 @@
+// expect: run
+// exit: 10
+// symbol: T xe.app.f(u8,&mut_i32,xe.app.geo.Rect)
+// symbol: T xe.app.f((i32,u8),*mut_u8)
+// symbol: T xe.app.f([2]u8,(bool,))
+// symbol: T xe.app.f()
+// symbol: T xe.app.single
+// no symbol: xe.app.single()
+from geo import Rect;
+
+fn f(u8 a, &mut i32 b, Rect r) -> u8 { b = 1; return a + r.w; }
+fn f((i32, u8) t, *mut u8 p) -> u8 { return t.1; }
+fn f([2]u8 a, (bool,) t) -> u8 { return a[1]; }
+fn f() -> u8 { return 0; }
+fn single() -> u8 { return 1; }
+
+#[entry]
+fn main() -> u8 {
+    var i32 x = 0;
+    var u8 y = 0;
+    return f(2, @x, Rect(w = 3)) + f((1, 2), @y) + f([0, 1], (true,)) + f() + single() + x as u8;
+}

@@ -1,0 +1,7 @@
+// expect: run
+// exit: 3
+// A `*` import brings the whole set.
+from a import *;
+
+#[entry]
+fn main() -> u8 { return f(5) + f(true); }

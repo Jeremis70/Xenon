@@ -9,7 +9,7 @@ use crate::middle::ids::BindingId;
 /// A declaration shadows any earlier binding of the same name, in the same
 /// or an enclosing scope, from the point of declaration onward. Leaving a
 /// scope makes its bindings unreachable and uncovers the shadowed ones.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub(super) struct Scopes {
     stack: Vec<HashMap<String, BindingId>>,
 }

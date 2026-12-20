@@ -1,0 +1,18 @@
+pub fn f(i32 x) -> u8 { return 1; }
+pub fn f(bool b) -> u8 { return 2; }
+// Private: from another file, `f(5)` does not see it, so it is not
+// ambiguous with `f(i32)`.
+fn f(u8 x) -> u8 { return 3; }
+
+pub fn inside() -> u8 {
+    let u8 small = 4;
+    return f(small);
+}
+
+pub struct Counter { pub u8 count; }
+
+impl Counter {
+    pub fn add(&mut self, i32 n) { self.count += n as u8; }
+    pub fn add(&mut self, bool twice) { self.count += 2 if twice else 1; }
+    fn add(&mut self, u8 n) { self.count += n * 10; }
+}

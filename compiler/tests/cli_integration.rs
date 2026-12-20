@@ -846,10 +846,14 @@ fn dotted_symbols_survive_object_emission_and_linking() {
             "    i32 doubled { return self.width * 2; }\n",
             "}\n",
             "fn helper() -> i32 { return 1; }\n",
+            "fn over(i32 x, &mut u8 y) -> i32 { return x; }\n",
+            "fn over((bool, u8) t, *Rect r) -> i32 { return 3; }\n",
             "#[entry] fn main() -> u8 {\n",
             "    let Rect rect = Rect(width = 4);\n",
             "    if rect.area() != 4 or Rect.square() != 9 or rect.doubled != 8 { return 1; }\n",
             "    if helper() != 1 { return 2; }\n",
+            "    var u8 y = 0;\n",
+            "    if over(2, @y) != 2 or over((true, 1), @rect) != 3 { return 3; }\n",
             "    print(1);\n",
             "    return 0;\n",
             "}\n",
@@ -882,6 +886,9 @@ fn dotted_symbols_survive_object_emission_and_linking() {
         "xe.app.Rect.square",
         "xe.app.Rect.doubled.get",
         "xe.std.io.print",
+        // Overloads carry their parameter types.
+        "xe.app.over(i32,&mut_u8)",
+        "xe.app.over((bool,u8),*xe.app.Rect)",
     ] {
         assert!(
             symbols.contains(symbol),
