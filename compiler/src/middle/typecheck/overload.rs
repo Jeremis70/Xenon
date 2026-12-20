@@ -1,0 +1,312 @@
+//! Overload resolution: which function of a set a call means.
+//!
+//! Resolution has no ranking and no implicit conversion. The argument count
+//! decides first, then the types: an argument with a type of its own must
+//! have exactly the parameter's type (after following references as any
+//! argument does), and an argument that takes its type from context
+//! ([`needs_context`]) must be able to take the parameter's type. Exactly
+//! one candidate may remain.
+//!
+//! An argument that takes its type from context is tried against each
+//! candidate by the real checker, in a mode that commits nothing: the
+//! bindings, scopes and import marks it would make are discarded. Every
+//! other argument is typed once, without an expected type.
+
+use crate::error::{SemanticError, SemanticResult};
+use crate::frontend::ast;
+use crate::middle::ids::DefId;
+use crate::middle::thir::Expr;
+use crate::source::Span;
+use crate::types::Type;
+
+use super::FnCtxt;
+use super::expr::needs_context;
+use super::place::{convert, deref_to};
+
+/// An argument as resolution sees it.
+enum Arg {
+    /// Typed once, without an expected type, references kept.
+    Typed(Expr),
+    /// Takes its type from the parameter.
+    Context,
+}
+
+/// The winner of a resolution, with the arguments already typed.
+pub(super) struct Resolved {
+    pub(super) callee: DefId,
+    /// Per argument, its checked expression if resolution typed it; the
+    /// others are checked against the winner's parameters.
+    pub(super) typed: Vec<Option<Expr>>,
+}
+
+impl FnCtxt<'_, '_> {
+    /// The parameters of `def` a caller writes: after the receiver, if
+    /// `skip_receiver`.
+    fn written_params(&self, def: DefId, skip_receiver: bool) -> &[Type] {
+        let params = &self.globals.signatures[def].params;
+        let receiver = skip_receiver && self.globals.items[def].receiver.is_some();
+        &params[usize::from(receiver)..]
+    }
+
+    /// `name(T1, T2)`, for messages.
+    fn overload_signature(&self, def: DefId, name: &str, skip_receiver: bool) -> String {
+        let params = self
+            .written_params(def, skip_receiver)
+            .iter()
+            .map(Type::to_string)
+            .collect::<Vec<_>>()
+            .join(", ");
+        format!("{name}({params})")
+    }
+
+    /// Picks the function of `set` that `name(args)` calls. A set of one
+    /// function is that function: the call is checked against it as
+    /// before, with its messages. `skip_receiver` leaves out the receiver
+    /// of methods, which the caller already has.
+    pub(super) fn resolve_overload(
+        &mut self,
+        set: &[DefId],
+        name: &str,
+        skip_receiver: bool,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> SemanticResult<Resolved> {
+        if let [callee] = set {
+            return Ok(Resolved {
+                callee: *callee,
+                typed: args.iter().map(|_| None).collect(),
+            });
+        }
+        let typed = args
+            .iter()
+            .map(|arg| {
+                Ok(if needs_context(arg) {
+                    Arg::Context
+                } else {
+                    Arg::Typed(self.check_expr_raw(arg, None)?)
+                })
+            })
+            .collect::<SemanticResult<Vec<_>>>()?;
+        let counted: Vec<DefId> = set
+            .iter()
+            .copied()
+            .filter(|&def| self.written_params(def, skip_receiver).len() == args.len())
+            .collect();
+        // Per candidate, the first context argument it cannot take, with
+        // the error the checker gave.
+        let mut survivors = Vec::new();
+        let mut refusals: Vec<Option<SemanticError>> = Vec::new();
+        for &def in &counted {
+            let params = self.written_params(def, skip_receiver).to_vec();
+            let mut fits = true;
+            let mut refusal = None;
+            for ((arg, typed), param) in args.iter().zip(&typed).zip(&params) {
+                match typed {
+                    Arg::Typed(expr) => {
+                        if !takes(expr, param) {
+                            fits = false;
+                            break;
+                        }
+                    }
+                    Arg::Context => {
+                        if let Err(error) = self.could_take(arg, param) {
+                            refusal = Some(error);
+                            fits = false;
+                            break;
+                        }
+                    }
+                }
+            }
+            if fits {
+                survivors.push(def);
+            }
+            refusals.push(refusal);
+        }
+        if survivors.len() > 1 {
+            survivors = self.prefer_str(&survivors, args, skip_receiver);
+        }
+        match survivors.as_slice() {
+            [callee] => {
+                let params = self.written_params(*callee, skip_receiver).to_vec();
+                let typed = typed
+                    .into_iter()
+                    .zip(&params)
+                    .map(|(arg, param)| match arg {
+                        Arg::Typed(expr) => Some(convert(deref_to(expr, Some(param)), param)),
+                        Arg::Context => None,
+                    })
+                    .collect();
+                Ok(Resolved {
+                    callee: *callee,
+                    typed,
+                })
+            }
+            [] => {
+                // A context argument every candidate refused for the same
+                // reason, whatever its type: the reason is the error, such
+                // as an undefined variable in `@x`.
+                if let [Some(first), rest @ ..] = refusals.as_slice()
+                    && rest
+                        .iter()
+                        .all(|other| other.as_ref().is_some_and(|other| same_error(first, other)))
+                {
+                    return Err(refusals.swap_remove(0).expect("just matched"));
+                }
+                let seen = args
+                    .iter()
+                    .zip(&typed)
+                    .map(|(arg, typed)| match typed {
+                        Arg::Typed(expr) => format!("`{}`", expr.ty),
+                        Arg::Context => describe_context(arg).to_owned(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                Err(SemanticError::NoMatchingOverload {
+                    name: name.to_owned(),
+                    arguments: seen,
+                    candidates: set
+                        .iter()
+                        .map(|&def| {
+                            (
+                                self.overload_signature(def, name, skip_receiver),
+                                self.globals.items[def].span,
+                            )
+                        })
+                        .collect(),
+                    span,
+                })
+            }
+            several => Err(SemanticError::AmbiguousCall {
+                name: name.to_owned(),
+                candidates: several
+                    .iter()
+                    .map(|&def| {
+                        (
+                            self.overload_signature(def, name, skip_receiver),
+                            self.globals.items[def].span,
+                        )
+                    })
+                    .collect(),
+                span,
+            }),
+        }
+    }
+
+    /// Whether the context argument `arg` can take the type `param`: the
+    /// checker's error if not. Nothing it does is kept.
+    fn could_take(&mut self, arg: &ast::Expr, param: &Type) -> SemanticResult<()> {
+        self.speculate(|cx| cx.check_expr_has_type(arg, param).map(drop))
+    }
+
+    /// Runs `f` and discards every binding, scope and import mark it made.
+    pub(super) fn speculate<T>(&mut self, f: impl FnOnce(&mut Self) -> T) -> T {
+        let bindings = self.bindings.len();
+        let scopes = self.scopes.clone();
+        let loops = self.loops.len();
+        let globals = self.globals;
+        let result = globals.resolver.quietly(|| f(self));
+        self.bindings.truncate(bindings);
+        self.scopes = scopes;
+        self.loops.truncate(loops);
+        result
+    }
+
+    /// Of several candidates, those where every string literal among the
+    /// arguments takes its default type, `str`, if any do; else all of
+    /// them. A literal's default type is not a ranking of overloads: a call
+    /// mixing `str` and other types for its literals stays ambiguous.
+    fn prefer_str(
+        &self,
+        survivors: &[DefId],
+        args: &[ast::Expr],
+        skip_receiver: bool,
+    ) -> Vec<DefId> {
+        if !args.iter().any(has_string_literal) {
+            return survivors.to_vec();
+        }
+        let preferred: Vec<DefId> = survivors
+            .iter()
+            .copied()
+            .filter(|&def| {
+                args.iter()
+                    .zip(self.written_params(def, skip_receiver))
+                    .all(|(arg, param)| literals_get_str(arg, param))
+            })
+            .collect();
+        if preferred.is_empty() {
+            survivors.to_vec()
+        } else {
+            preferred
+        }
+    }
+}
+
+/// Whether an argument typed without context, `expr`, has the parameter's
+/// type `param`, following references as a checked argument does.
+fn takes(expr: &Expr, param: &Type) -> bool {
+    convert(deref_to(expr.clone(), Some(param)), param).ty == *param
+}
+
+/// Whether two errors are the same error at the same place.
+fn same_error(a: &SemanticError, b: &SemanticError) -> bool {
+    a.to_string() == b.to_string() && a.span() == b.span()
+}
+
+/// What a context argument is, for messages.
+fn describe_context(arg: &ast::Expr) -> &'static str {
+    use ast::ExprKind as Ast;
+    match &arg.kind {
+        Ast::Int(_) => "an integer literal",
+        Ast::Float(_) => "a float literal",
+        Ast::Address(_) => "an address literal",
+        Ast::AddressOf(_) => "an `@` address",
+        Ast::Tuple(_) => "a tuple literal",
+        Ast::Array(_) => "an array literal",
+        Ast::IfElse { .. } => "a conditional",
+        Ast::Group(inner) => describe_context(inner),
+        Ast::UnaryOp { operand, .. } => describe_context(operand),
+        _ => "a literal",
+    }
+}
+
+/// Whether `arg` contains a string literal where it takes its type from
+/// context.
+fn has_string_literal(arg: &ast::Expr) -> bool {
+    use ast::ExprKind as Ast;
+    match &arg.kind {
+        Ast::Tuple(elems) | Ast::Array(elems) => elems.iter().any(has_string_literal),
+        Ast::IfElse {
+            then_branch,
+            else_branch,
+            ..
+        } => has_string_literal(then_branch) || has_string_literal(else_branch),
+        Ast::Group(inner) => has_string_literal(inner),
+        _ => false,
+    }
+}
+
+/// Whether every string literal of `arg`, checked against `param`, gets
+/// the type `str`.
+fn literals_get_str(arg: &ast::Expr, param: &Type) -> bool {
+    use ast::ExprKind as Ast;
+    match &arg.kind {
+        Ast::Tuple(elems) => match param.tuple_elems() {
+            Some(params) => elems
+                .iter()
+                .zip(params)
+                .all(|(elem, param)| literals_get_str(elem, param)),
+            None => true,
+        },
+        Ast::Array(elems) => match param {
+            Type::Array(elem_ty, _) => elems.iter().all(|elem| literals_get_str(elem, elem_ty)),
+            _ => true,
+        },
+        Ast::IfElse {
+            then_branch,
+            else_branch,
+            ..
+        } => literals_get_str(then_branch, param) && literals_get_str(else_branch, param),
+        Ast::Group(inner) => literals_get_str(inner, param),
+        _ => true,
+    }
+}

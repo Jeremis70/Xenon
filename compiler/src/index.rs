@@ -126,6 +126,11 @@ impl<I: Idx, T> IndexVec<I, T> {
         I::new(self.raw.len())
     }
 
+    /// Drops every element from index `len` on.
+    pub fn truncate(&mut self, len: usize) {
+        self.raw.truncate(len);
+    }
+
     /// Returns the number of elements.
     pub fn len(&self) -> usize {
         self.raw.len()

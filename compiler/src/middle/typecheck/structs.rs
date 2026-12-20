@@ -14,7 +14,7 @@ use crate::source::Span;
 use crate::types::{Mutability, StructId, StructTy, Type};
 
 use super::expr::Access;
-use super::items::{Member, ReceiverKind};
+use super::items::Member;
 use super::resolve::Decl;
 use super::{FnCtxt, GlobalCtxt};
 
@@ -60,7 +60,8 @@ impl FnCtxt<'_, '_> {
                 span,
             });
         }
-        if !entry.is_pub && globals.structs.modules[id] != self.module {
+        let outside = globals.structs.modules[id] != self.module;
+        if !entry.is_pub && outside {
             return Err(SemanticError::PrivateMember {
                 name: name.to_owned(),
                 ty: globals.structs.table.ty(id).to_string(),
@@ -68,7 +69,16 @@ impl FnCtxt<'_, '_> {
                 span,
             });
         }
-        Ok(Some(entry.member))
+        // Outside the struct's file, only the `pub` functions of a set.
+        Ok(Some(match &entry.member {
+            Member::Functions(set) if outside => Member::Functions(
+                set.iter()
+                    .copied()
+                    .filter(|&def| globals.items[def].is_pub)
+                    .collect(),
+            ),
+            member => member.clone(),
+        }))
     }
 }
 
@@ -172,9 +182,7 @@ impl FnCtxt<'_, '_> {
             // Only functions are reached through the name of a struct, and
             // a function is called.
             return Err(match self.lookup_member(struct_ty.id, name, span)? {
-                Some(Member::AssocFn(_) | Member::Method { .. }) => {
-                    not_called(name, &struct_ty, span)
-                }
+                Some(Member::Functions(_)) => not_called(name, &struct_ty, span),
                 Some(Member::Property { .. }) => needs_receiver(name, &struct_ty, span),
                 _ => no_such_member(name, &struct_ty.name, span),
             });
@@ -215,9 +223,7 @@ impl FnCtxt<'_, '_> {
                     span,
                 }),
             },
-            Some(Member::Method { .. } | Member::AssocFn(_)) => {
-                Err(not_called(name, struct_ty, span))
-            }
+            Some(Member::Functions(_)) => Err(not_called(name, struct_ty, span)),
             None => Err(no_such_member(name, &struct_ty.name, span)),
         }
     }
@@ -290,10 +296,15 @@ impl FnCtxt<'_, '_> {
         }
         if let Some(struct_ty) = self.named_struct(receiver)? {
             return match self.lookup_member(struct_ty.id, name, span)? {
-                Some(Member::AssocFn(def)) => self.call(def, name, None, args, span),
-                Some(Member::Method { .. } | Member::Property { .. }) => {
-                    Err(needs_receiver(name, &struct_ty, span))
+                Some(Member::Functions(set)) => {
+                    let associated = self.with_receiver(&set, false);
+                    if associated.is_empty() {
+                        return Err(needs_receiver(name, &struct_ty, span));
+                    }
+                    let resolved = self.resolve_overload(&associated, name, false, args, span)?;
+                    self.call_resolved(resolved, name, None, args, span)
                 }
+                Some(Member::Property { .. }) => Err(needs_receiver(name, &struct_ty, span)),
                 _ => Err(no_such_member(name, &struct_ty.name, span)),
             };
         }
@@ -302,33 +313,45 @@ impl FnCtxt<'_, '_> {
             return Err(no_such_member(name, &receiver.ty.to_string(), span));
         };
         match self.lookup_member(struct_ty.id, name, span)? {
-            Some(Member::Method {
-                def,
-                receiver: kind,
-            }) => {
-                let receiver = match kind {
-                    ReceiverKind::Value => receiver,
-                    ReceiverKind::Reference(mutability) => {
+            Some(Member::Functions(set)) if !self.with_receiver(&set, true).is_empty() => {
+                let methods = self.with_receiver(&set, true);
+                let resolved = self.resolve_overload(&methods, name, true, args, span)?;
+                let receiver = match self.globals.items[resolved.callee].receiver {
+                    Some(ast::Receiver::Reference(mutability, _)) => {
                         if mutability.is_mut() {
                             self.check_mut_receiver(&receiver, name)?;
                         }
                         reference_to(receiver, mutability)
                     }
+                    _ => receiver,
                 };
-                self.call(def, name, Some(receiver), args, span)
+                self.call_resolved(resolved, name, Some(receiver), args, span)
             }
             Some(Member::Property { .. }) => Err(SemanticError::PropertyCalled {
                 name: name.to_owned(),
                 ty: struct_ty.name.to_string(),
                 span,
             }),
-            Some(Member::Field(_) | Member::AssocFn(_)) => Err(SemanticError::NotAMethod {
+            Some(Member::Field(_) | Member::Functions(_)) => Err(SemanticError::NotAMethod {
                 name: name.to_owned(),
                 ty: struct_ty.name.to_string(),
                 span,
             }),
             None => Err(no_such_member(name, &struct_ty.name, span)),
         }
+    }
+
+    /// The functions of `set` that take a receiver (methods), or that do
+    /// not (associated functions).
+    fn with_receiver(
+        &self,
+        set: &[crate::middle::ids::DefId],
+        receiver: bool,
+    ) -> Vec<crate::middle::ids::DefId> {
+        set.iter()
+            .copied()
+            .filter(|&def| self.globals.items[def].receiver.is_some() == receiver)
+            .collect()
     }
 
     /// The struct `expr` names, if it is the name of a struct and not of

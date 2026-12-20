@@ -190,7 +190,7 @@ fn program_without_entry_has_none() {
 fn duplicate_function_is_error() {
     let err = error("fn a()->i32 { return 1; } fn a()->i32 { return 2; }");
     assert!(
-        matches!(err, SemanticError::DuplicateFunction { ref name, .. } if name == "a"),
+        matches!(err, SemanticError::DuplicateOverload { ref name, .. } if name == "a"),
         "unexpected error: {err}"
     );
 }
@@ -1598,9 +1598,11 @@ fn several_impl_blocks_share_one_namespace() {
     )
     .expect("should check");
     let cases: [ErrorCase; 3] = [
+        // An associated function and a method of one name overload each
+        // other, but not with the same parameters after the receiver.
         (
             "struct A {}\nimpl A { fn f() {} }\nimpl A { fn f(self) {} }",
-            |e| matches!(e, SemanticError::DuplicateMember { name, .. } if name == "f"),
+            |e| matches!(e, SemanticError::DuplicateOverload { name, .. } if name == "A.f"),
         ),
         (
             "struct A { i32 x; }\nimpl A { fn x(self) {} }",

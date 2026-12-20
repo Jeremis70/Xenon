@@ -1,0 +1,2 @@
+pub fn f(u8 x) -> u8 { return x; }
+pub fn f(bool b) -> u8 { return 1; }

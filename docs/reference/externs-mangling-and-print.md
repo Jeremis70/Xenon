@@ -71,8 +71,19 @@ Internal functions use package- and module-qualified dotted symbols,
 The generated C entry point is the unmangled `main`; external declarations
 keep their declared linker symbol, such as `write`. A source function named
 `main` is an ordinary internal function (`xe.app.main`) called by the
-generated entry wrapper. Parameter-type suffixes are intentionally not
-present until overloading is implemented.
+generated entry wrapper.
+
+A function whose name has several overloads in its namespace gets its
+parameter types as a suffix, written as in source, comma-separated, with
+no spaces: a space inside a type becomes `_`, and a struct is written by
+its full module path. A method's receiver is not part of it.
+
+- `xe.std.io.print(i128)` and `xe.std.io.print(str)`
+- `xe.app.f(u8,&mut_i32,xe.app.geo.Rect)`, `xe.app.g((i32,u8),*mut_u8)`
+- `xe.app.Rect.scale(f64)` for a method `scale(&mut self, f64 by)`
+
+A name with a single function keeps the plain symbol, and an `extern fn`
+in a set keeps its C name.
 
 ## `print`
 
