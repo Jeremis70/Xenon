@@ -51,9 +51,44 @@ pub enum StatementKind {
     StorageLive(Local),
     /// Marks the end of the local's live range; its value becomes invalid.
     StorageDead(Local),
+    /// Copies the elements of `src` over those of `dst`, first to first:
+    /// two places of as many contiguous elements of one type, which holds
+    /// no reference. With `may_overlap` they may share elements, and the
+    /// copy reads each before storing over it (`memmove`); without, they
+    /// share none (`memcpy`).
+    CopyElements(Box<CopyElements>),
     /// Does nothing. Passes replace statements with `Nop` instead of
     /// removing them so that [`Location`](super::Location)s stay stable.
     Nop,
+}
+
+/// The parts of a [`StatementKind::CopyElements`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopyElements {
+    pub dst: Place,
+    pub src: Place,
+    pub may_overlap: bool,
+}
+
+impl StatementKind {
+    /// The statement as a store of a value into a place, for analyses that
+    /// only see what is read and what is written: an assignment, or a copy
+    /// of elements, which writes `dst` with a copy of `src`. A copy moves
+    /// no reference, so nothing else about it matters to them.
+    pub fn assignment(&self) -> Option<(&Place, std::borrow::Cow<'_, Rvalue>)> {
+        match self {
+            StatementKind::Assign(assign) => {
+                Some((&assign.0, std::borrow::Cow::Borrowed(&assign.1)))
+            }
+            StatementKind::CopyElements(copy) => Some((
+                &copy.dst,
+                std::borrow::Cow::Owned(Rvalue::Use(Operand::Copy(copy.src.clone()))),
+            )),
+            StatementKind::StorageLive(_) | StatementKind::StorageDead(_) | StatementKind::Nop => {
+                None
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -750,6 +785,17 @@ impl fmt::Display for StatementKind {
             StatementKind::Assign(assign) => write!(f, "{} = {}", assign.0, assign.1),
             StatementKind::StorageLive(local) => write!(f, "StorageLive({local})"),
             StatementKind::StorageDead(local) => write!(f, "StorageDead({local})"),
+            StatementKind::CopyElements(copy) => write!(
+                f,
+                "{}({}, {})",
+                if copy.may_overlap {
+                    "move_elements"
+                } else {
+                    "copy_elements"
+                },
+                copy.dst,
+                copy.src
+            ),
             StatementKind::Nop => f.write_str("nop"),
         }
     }

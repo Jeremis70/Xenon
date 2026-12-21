@@ -363,14 +363,14 @@ pub(super) fn aliases(
     let mut rebound = BTreeSet::new();
     for data in body.basic_blocks().iter() {
         for statement in &data.statements {
-            if let StatementKind::Assign(assign) = &statement.kind {
-                if let Rvalue::AddressOf(_, _, source) = &assign.1
+            if let Some((place, rvalue)) = statement.kind.assignment() {
+                if let Rvalue::AddressOf(_, _, source) = &*rvalue
                     && source.projection.first() != Some(&ProjectionElem::Deref)
                 {
                     excluded.insert(source.local);
                 }
-                if assign.0.projection.first() != Some(&ProjectionElem::Deref) {
-                    rebound.insert(assign.0.local);
+                if place.projection.first() != Some(&ProjectionElem::Deref) {
+                    rebound.insert(place.local);
                 }
             }
         }
@@ -404,10 +404,9 @@ pub(super) fn aliases(
         };
         for data in body.basic_blocks().iter() {
             for statement in &data.statements {
-                let StatementKind::Assign(statement) = &statement.kind else {
+                let Some((place, rvalue)) = statement.kind.assignment() else {
                     continue;
                 };
-                let (place, rvalue) = &**statement;
                 // A write through the local leaves it as it is.
                 if place.projection.first() == Some(&ProjectionElem::Deref) {
                     continue;
@@ -416,7 +415,7 @@ pub(super) fn aliases(
                     assign(place.local, None);
                     continue;
                 }
-                let into = match rvalue {
+                let into = match &*rvalue {
                     Rvalue::Use(Operand::Copy(source)) if source.projection.is_empty() => {
                         resolve(source.local, &[])
                     }

@@ -17,6 +17,7 @@
 - [Functions](language/functions.md)
 - [Traits](language/traits.md)
 - [Ranges and Slices](language/ranges-and-slices.md)
+- [Text](language/text.md)
 - [Low-Level Control Flow](language/low-level-control-flow.md)
 - [Program Entry](language/program-entry.md)
 - [Structs and Enums](language/structs-and-enums.md)

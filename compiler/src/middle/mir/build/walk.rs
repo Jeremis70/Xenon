@@ -218,6 +218,24 @@ impl Builder<'_> {
         )];
         let block = self.assert_all(block, same, AssertKind::LengthMismatch, span);
         let source_info = self.source_info(span);
+        // Contiguous elements in the same order are one block of memory
+        // over another: the copy is `memcpy`, or `memmove` if they may
+        // overlap. Elements holding references are copied one by one, as
+        // the borrow check follows each reference stored.
+        if dst.step.is_none()
+            && src.step.is_none()
+            && dst.descending == src.descending
+            && !dst.elem.contains_reference(self.structs)
+        {
+            self.cfg.push_copy_elements(
+                block,
+                source_info,
+                dst.elements,
+                src.elements,
+                overlap == Overlap::SameDirection,
+            );
+            return Ok(Flow::Continue(block, ()));
+        }
         let copy = |this: &mut Self, block: BasicBlock, k: Local| {
             let to = this.walk_element(block, &dst, k, span);
             let from = this.walk_element(block, &src, k, span);

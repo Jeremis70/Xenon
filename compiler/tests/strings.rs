@@ -394,8 +394,19 @@ fn string_literals_prefer_their_default_type() {
     let mixed = "fn m(str a, []u8 b) {}\nfn m([]u8 a, str b) {}\n";
     assert_error_at(
         &format!("{mixed}fn g() {{ m(\"a\", \"b\"); }}"),
-        "the call of `m` is ambiguous: `m(str, []u8)` and `m([]u8, str)` all take these \
-         arguments; give an argument a type with a typed variable, as `let u8 x = 5;`",
+        "the call of `m` is ambiguous: `m(str, []u8)` and `m([]u8, str)` both take these \
+         arguments; give that argument a type of its own with a typed variable, as \
+         `let str x = ...;`, and pass `x`",
         "m(\"a\", \"b\")",
+    );
+}
+
+#[test]
+fn nothing_casts_to_str() {
+    assert_error_at(
+        "fn f(str s) -> str { return s.bytes() as str; }",
+        "cannot cast `[]u8` to `str`: nothing casts to `str`, which is always valid UTF-8: text \
+         comes from a literal",
+        "s.bytes() as str",
     );
 }

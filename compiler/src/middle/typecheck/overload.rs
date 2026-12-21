@@ -177,6 +177,7 @@ impl FnCtxt<'_, '_> {
                 })
             }
             several => Err(SemanticError::AmbiguousCall {
+                hint: self.ambiguity_hint(several, &typed, skip_receiver),
                 name: name.to_owned(),
                 candidates: several
                     .iter()
@@ -189,6 +190,31 @@ impl FnCtxt<'_, '_> {
                     .collect(),
                 span,
             }),
+        }
+    }
+
+    /// How to pick one of `candidates`: give a type of its own to the first
+    /// argument that takes its type from context and that they take with
+    /// different types.
+    fn ambiguity_hint(&self, candidates: &[DefId], typed: &[Arg], skip_receiver: bool) -> String {
+        let params: Vec<&[Type]> = candidates
+            .iter()
+            .map(|&def| self.written_params(def, skip_receiver))
+            .collect();
+        let differing = typed.iter().enumerate().find_map(|(index, arg)| {
+            let first = params[0].get(index)?;
+            (matches!(arg, Arg::Context)
+                && params.iter().any(|other| other.get(index) != Some(first)))
+            .then_some(first)
+        });
+        match differing {
+            Some(ty) => format!(
+                "give that argument a type of its own with a typed variable, as \
+                 `let {ty} x = ...;`, and pass `x`"
+            ),
+            None => "no argument tells them apart, since each passes where all of them \
+                     expect it"
+                .to_owned(),
         }
     }
 

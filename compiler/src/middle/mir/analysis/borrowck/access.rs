@@ -112,8 +112,9 @@ pub(super) fn accesses(cx: &Cx, location: Location) -> Accesses {
     let mut accesses = Accesses::default();
     match data.statements.get(location.statement_index) {
         Some(statement) => match &statement.kind {
-            StatementKind::Assign(assign) => {
-                let (place, rvalue) = &**assign;
+            StatementKind::Assign(_) | StatementKind::CopyElements(_) => {
+                let (place, rvalue) = statement.kind.assignment().expect("a store");
+                let rvalue = &*rvalue;
                 rvalue_accesses(cx, rvalue, place, location, &mut accesses.before);
                 index_reads(place, &mut accesses.before);
                 // A write through a two-phase temporary activates it once

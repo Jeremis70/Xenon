@@ -135,7 +135,9 @@ impl FnCtxt<'_, '_> {
                 span,
             });
         }
-        let overlap = overlap(&dst, &src).ok_or(SemanticError::RangesMayOverlap { span })?;
+        let blocks = !dst.ty.contains_reference(&self.globals.structs.table);
+        let overlap =
+            overlap(&dst, &src, blocks).ok_or(SemanticError::RangesMayOverlap { span })?;
         Ok(StmtKind::CopyElements { dst, src, overlap })
     }
 }
@@ -164,7 +166,11 @@ pub(super) fn hull(sequence: &Expr) -> &Expr {
 
 /// How the elements of `dst` and `src` may share elements, if they can be
 /// copied in place: `None` when a copy would need a buffer.
-fn overlap(dst: &Expr, src: &Expr) -> Option<Overlap> {
+///
+/// `blocks` says the elements hold no reference, so that two ranges by one
+/// in the same direction are copied as blocks of memory, with `memmove`,
+/// which compares their addresses: then where they lie need not be known.
+fn overlap(dst: &Expr, src: &Expr, blocks: bool) -> Option<Overlap> {
     let (dst_hull, src_hull) = (hull(dst), hull(src));
     let (ExprKind::Range { base: dst_base, .. }, ExprKind::Range { base: src_base, .. }) =
         (&dst_hull.kind, &src_hull.kind)
@@ -174,9 +180,13 @@ fn overlap(dst: &Expr, src: &Expr) -> Option<Overlap> {
     if !may_alias(dst_base, src_base) {
         return Some(Overlap::None);
     }
+    let (dst_step, dst_down) = shape(dst);
+    let (src_step, src_down) = shape(src);
+    let by_one_alike = !dst_step && !src_step && dst_down == src_down;
     // Positions compare only in one coordinate system: the same elements.
+    // Else only a `memmove` can find the direction.
     if !same_shape(dst_base, src_base) {
-        return None;
+        return (by_one_alike && blocks).then_some(Overlap::SameDirection);
     }
     if same_place(dst_base, src_base)
         && let (Some(to), Some(from)) = (positions(dst), positions(src))
@@ -184,9 +194,7 @@ fn overlap(dst: &Expr, src: &Expr) -> Option<Overlap> {
     {
         return Some(Overlap::None);
     }
-    let (dst_step, dst_down) = shape(dst);
-    let (src_step, src_down) = shape(src);
-    (!dst_step && !src_step && dst_down == src_down).then_some(Overlap::SameDirection)
+    by_one_alike.then_some(Overlap::SameDirection)
 }
 
 /// Whether `sequence` has a step, and whether it runs down.
@@ -287,10 +295,24 @@ fn positions(sequence: &Expr) -> Option<BTreeSet<BigInt>> {
     if visited > BigInt::from(COMPARED_ELEMENTS) {
         return None;
     }
+    // A walk down starts at the hull's last element: `5 to 0 by -2` is 5,
+    // 3 and 1, not 0, 2 and 4.
+    let descending = matches!(
+        sequence.kind,
+        ExprKind::Walk {
+            descending: true,
+            ..
+        }
+    );
+    let last = &start + &count - 1;
     let mut positions = BTreeSet::new();
     let mut offset = BigInt::ZERO;
     while offset < count {
-        positions.insert(&start + &offset);
+        positions.insert(if descending {
+            &last - &offset
+        } else {
+            &start + &offset
+        });
         offset += &step;
     }
     Some(positions)

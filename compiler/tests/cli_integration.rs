@@ -538,6 +538,55 @@ fn range_places_run() {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
+fn copies_between_ranges_whose_overlap_is_unknown_move_memory() {
+    // Through two pointers to one array, and through a range of a range,
+    // where the ranges lie is not compared: `memmove` finds the direction.
+    let source = "from std import print;
+        // stdout: 10012345
+        // stdout: 10123455
+        // stdout: 10101255
+        // stdout: 10101012
+        fn show([7]i32 a) {
+            var i128 line = 1;
+            for i32 x in a { line = line * 10 + x as i128; }
+            print(line);
+        }
+        #[entry] fn main() {
+            var [7]i32 a = [0, 1, 2, 3, 4, 5, 6];
+            let *mut [7]i32 p = @a;
+            let *mut [7]i32 q = @a;
+            (*p)[1 until 7] = (*q)[0 until 6];
+            show(a);
+            (*q)[0 until 6] = (*p)[1 until 7];
+            show(a);
+            a[2 until 5][0 until 3] = a[0 until 3];
+            show(a);
+            a[last to 4] = a[0 until 5][last to 2];
+            show(a);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn range_places_of_different_lengths_compare_unequal() {
+    // As for slices, a comparison checks the lengths first: different
+    // lengths are unequal, never a trap. `n` is 4 at runtime.
+    let source = "fn compare([]u8 s, usize n) -> u8 {
+             var u8 seen = 0;
+             if s[0 until n - 1] == s[last to 0] { seen += 1; }
+             if s[0 until n - 1] != s[last to 0] { seen += 2; }
+             if s[0 until n by 2] == s[0 until 1] { seen += 4; }
+             if s[0 until n by 2] != s[1 to 1] { seen += 8; }
+             if s[0 until 0] == s[last to n] { seen += 16; }
+             return seen;
+         }
+         #[entry] fn main() -> u8 { let [4]u8 b = [1, 2, 2, 1]; return compare(@b, b.length); }";
+    assert_eq!(compile_and_run(source), 2 + 8 + 16);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
 fn range_places_trap_on_runtime_failures() {
     // `n` is 4 at runtime, out of sight of the compiler. A range that runs
     // down is checked as the mirror of one that runs up.
@@ -1111,6 +1160,20 @@ fn a_source_file_must_be_utf8() {
         .failure()
         .stderr(predicates::str::contains(
             "it is not valid UTF-8, and Xenon source files are UTF-8 text",
+        ));
+}
+
+#[test]
+fn a_source_file_has_no_byte_order_mark() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("bom.xe");
+    std::fs::write(&source, b"\xEF\xBB\xBF#[entry] fn main() {}\n").expect("write source");
+    xenonc()
+        .args(["check", source.to_str().expect("utf8 path")])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "it starts with a byte order mark (BOM); save it as UTF-8 without one",
         ));
 }
 

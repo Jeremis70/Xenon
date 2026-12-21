@@ -216,6 +216,15 @@ pub enum SemanticError {
         "struct `{name}` contains itself; use a pointer `*{name}` to refer to another `{name}`"
     )]
     RecursiveStruct { name: String, span: Span },
+    #[error(
+        "a range of elements has no member `{name}`; refer to it with `@` as a slice first, as \
+         `let {slice} s = @a[..];`, and use `s.{name}`"
+    )]
+    RangeMember {
+        name: String,
+        slice: String,
+        span: Span,
+    },
     #[error("`{found}` has no member `{name}`")]
     NoSuchMember {
         name: String,
@@ -293,14 +302,16 @@ pub enum SemanticError {
         span: Span,
     },
     #[error(
-        "the call of `{name}` is ambiguous: {} all take these arguments; \
-         give an argument a type with a typed variable, as `let u8 x = 5;`",
-        join_candidates(candidates)
+        "the call of `{name}` is ambiguous: {} {} these arguments; {hint}",
+        join_candidates(candidates),
+        if candidates.len() == 2 { "both take" } else { "all take" }
     )]
     AmbiguousCall {
         name: String,
         /// The functions that remain, written `f(T1, T2)`, with their spans.
         candidates: Vec<(String, Span)>,
+        /// How to pick one.
+        hint: String,
         span: Span,
     },
     #[error(
@@ -732,6 +743,7 @@ impl SemanticError {
             | SemanticError::TextRangeAsValue { span }
             | SemanticError::NotASequence { span, .. }
             | SemanticError::RangeAsValue { span }
+            | SemanticError::RangeMember { span, .. }
             | SemanticError::WalkIndexed { span }
             | SemanticError::RangePlaceOfStr { span }
             | SemanticError::RangeLengthMismatch { span, .. }

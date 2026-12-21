@@ -266,9 +266,18 @@ impl FnCtxt<'_, '_> {
         }
         if let Ast::AddressOf(operand) = &value.kind {
             let target = self.check_place(operand)?;
+            // `@a` fits a level referring to `a`, or a view of its
+            // elements: `r = @a` for a `&mut []i32 r` and a `[4]i32 a`
+            // stores a slice of `a` into `*r`.
+            let views = |ty: &Type| match ty.as_slice() {
+                Some((elem, _)) => matches!(&target.ty,
+                    Type::Array(inner, _) | Type::Elements(inner) if **inner == *elem),
+                None => ty.is_str() && target.ty == Type::Text,
+            };
             let level = chain
                 .iter()
                 .position(|ty| ty.pointee() == Some(&target.ty))
+                .or_else(|| chain.iter().position(views))
                 .unwrap_or(if chain[0].is_indirect() {
                     0
                 } else {

@@ -57,6 +57,11 @@ impl fmt::Display for ErrorSite {
 /// A single violated MIR invariant.
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum VerifyErrorKind {
+    #[error(
+        "elements of `{src}` copied over elements of `{dst}`: a copy needs ranges of one element type without references"
+    )]
+    CopiedElementsMismatch { dst: Type, src: Type },
+
     #[error("function has no declaration in the program")]
     MissingDecl,
 
@@ -512,6 +517,14 @@ impl Visitor for Checker<'_> {
             )
         {
             self.report(VerifyErrorKind::StorageMarkerOnFixedLocal(local));
+        }
+        if let StatementKind::CopyElements(copy) = &statement.kind
+            && let (Some(dst), Some(src)) = (self.place_ty(&copy.dst), self.place_ty(&copy.src))
+            && !(dst == src
+                && matches!(dst, Type::Elements(_))
+                && !dst.contains_reference(self.program.structs()))
+        {
+            self.report(VerifyErrorKind::CopiedElementsMismatch { dst, src });
         }
         self.super_statement(statement, location);
     }

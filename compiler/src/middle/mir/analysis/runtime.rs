@@ -142,7 +142,9 @@ fn normalize_body(
                     guards.source_info = statement.source_info;
                     guards.guard_rvalue(&mut assign.1)?;
                 }
-                StatementKind::StorageLive(_)
+                // Construction checked the bounds and the lengths.
+                StatementKind::CopyElements(_)
+                | StatementKind::StorageLive(_)
                 | StatementKind::StorageDead(_)
                 | StatementKind::Nop => {}
             }

@@ -17,8 +17,8 @@ use super::body::{
     BasicBlock, BasicBlockData, Body, Local, LocalDecl, Location, RETURN_PLACE, SourceInfo,
 };
 use super::syntax::{
-    Constant, Operand, Place, ProjectionElem, Rvalue, Statement, StatementKind, Terminator,
-    TerminatorKind,
+    Constant, CopyElements, Operand, Place, ProjectionElem, Rvalue, Statement, StatementKind,
+    Terminator, TerminatorKind,
 };
 
 /// How a place is used at a particular location.
@@ -279,6 +279,13 @@ macro_rules! make_mir_visitor {
                     StatementKind::StorageDead(local) => {
                         let context = PlaceContext::NonUse(NonUseContext::StorageDead);
                         self.visit_local(local, context, location);
+                    }
+                    StatementKind::CopyElements(copy) => {
+                        let CopyElements { dst, src, may_overlap: _ } = &$($mutability)? **copy;
+                        let context = PlaceContext::NonMutatingUse(NonMutatingUseContext::Copy);
+                        self.visit_place(src, context, location);
+                        let context = PlaceContext::MutatingUse(MutatingUseContext::Store);
+                        self.visit_place(dst, context, location);
                     }
                     StatementKind::Nop => {}
                 }

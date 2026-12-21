@@ -364,9 +364,9 @@ impl Loans {
         let mut paths = BTreeSet::new();
         for data in body.basic_blocks().iter() {
             for statement in &data.statements {
-                if let StatementKind::Assign(assign) = &statement.kind {
-                    collect_paths(&assign.0, &mut paths);
-                    match &assign.1 {
+                if let Some((place, rvalue)) = statement.kind.assignment() {
+                    collect_paths(place, &mut paths);
+                    match &*rvalue {
                         Rvalue::AddressOf(_, _, place) => collect_paths(place, &mut paths),
                         rvalue => {
                             for (operand, _) in rvalue_operands(rvalue) {
@@ -677,6 +677,18 @@ fn temp_use(
             }
             self.super_place(place, context, location);
         }
+
+        fn visit_rvalue(&mut self, rvalue: &Rvalue, location: Location) {
+            // The length of a view, read to check an index, reads none of
+            // what it refers to.
+            if let Rvalue::Cast(CastKind::SliceLength, Operand::Copy(view), _) = rvalue
+                && view.local == self.temp
+                && view.projection.is_empty()
+            {
+                return;
+            }
+            self.super_rvalue(rvalue, location);
+        }
     }
     let temp = destination.as_local()?;
     let decl = &body.local_decls()[temp];
@@ -770,10 +782,9 @@ fn addresses(body: &Body) -> BTreeMap<Local, LoanPlace> {
     };
     for data in body.basic_blocks().iter() {
         for statement in &data.statements {
-            let StatementKind::Assign(assign_kind) = &statement.kind else {
+            let Some((destination, rvalue)) = statement.kind.assignment() else {
                 continue;
             };
-            let (destination, rvalue) = &**assign_kind;
             let Some(local) = destination.as_local() else {
                 // A write to a part is an assignment too.
                 if destination.projection.first() != Some(&ProjectionElem::Deref) {
@@ -781,7 +792,7 @@ fn addresses(body: &Body) -> BTreeMap<Local, LoanPlace> {
                 }
                 continue;
             };
-            let place = match rvalue {
+            let place = match &*rvalue {
                 Rvalue::AddressOf(IndirectionKind::Reference, _, place) => {
                     Some(LoanPlace::of(place))
                 }

@@ -32,8 +32,8 @@ use crate::middle::ids::DefId;
 use crate::middle::mir::typing;
 use crate::middle::mir::verify::verify_program;
 use crate::middle::mir::{
-    BasicBlock, BinOp, Body, CastKind, ConstValue, Constant, FnSig, Local, MirPhase, MirProgram,
-    Operand, Place, ProjectionElem, RETURN_PLACE, Rvalue, StatementKind, SwitchTargets,
+    BasicBlock, BinOp, Body, CastKind, ConstValue, Constant, CopyElements, FnSig, Local, MirPhase,
+    MirProgram, Operand, Place, ProjectionElem, RETURN_PLACE, Rvalue, StatementKind, SwitchTargets,
     TerminatorKind, UnOp,
 };
 use crate::middle::target::TargetSpec;
@@ -419,6 +419,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                             .build_store(destination, value)
                             .map_err(llvm_error("store assignment"))?;
                     }
+                    StatementKind::CopyElements(copy) => self.copy_elements(copy, body)?,
                     // Every local has a slot for the whole function.
                     StatementKind::StorageLive(_)
                     | StatementKind::StorageDead(_)
@@ -1237,6 +1238,45 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         let pointer = global.as_pointer_value();
         strings.insert(bytes.clone(), pointer);
         pointer
+    }
+
+    /// Copies the elements of `copy.src` over those of `copy.dst`, as many,
+    /// with `llvm.memmove` when they may overlap and `llvm.memcpy`
+    /// otherwise.
+    fn copy_elements(&self, copy: &CopyElements, body: &Body) -> Result<(), BackendError> {
+        let (dst, len) = self.place_address(&copy.dst, body)?;
+        let (src, _) = self.place_address(&copy.src, body)?;
+        let elem = typing::place_ty(&copy.dst, body, &self.structs)
+            .map_err(|error| invalid_mir(format!("copied elements: {error:?}")))?
+            .elem_ty()
+            .cloned()
+            .ok_or_else(|| invalid_mir("copied places hold no elements".to_owned()))?;
+        let len = len.ok_or_else(|| invalid_mir("copied elements have no length".to_owned()))?;
+        let usize_type = len.get_type();
+        let llvm_elem = self.llvm_type(&elem)?;
+        let size = llvm_elem
+            .size_of()
+            .ok_or_else(|| invalid_mir(format!("`{elem}` has no size")))?;
+        // Both places hold elements of this type, so their addresses have
+        // its alignment.
+        let layout = self.module.get_data_layout();
+        let align = inkwell::targets::TargetData::create(&layout.as_str().to_string_lossy())
+            .get_abi_alignment(&llvm_elem);
+        let size = self
+            .builder
+            .build_int_cast_sign_flag(size, usize_type, false, "element.size")
+            .map_err(llvm_error("element size"))?;
+        let bytes = self
+            .builder
+            .build_int_nuw_mul(len, size, "copy.bytes")
+            .map_err(llvm_error("copy size"))?;
+        if copy.may_overlap {
+            self.builder.build_memmove(dst, align, src, align, bytes)
+        } else {
+            self.builder.build_memcpy(dst, align, src, align, bytes)
+        }
+        .map_err(llvm_error("copy elements"))?;
+        Ok(())
     }
 
     /// The address of `place`, loading every pointer it dereferences.

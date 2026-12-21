@@ -54,12 +54,37 @@ fn main() {
 //# fn area(i32 side) -> i32 { return side * side; }
 //# fn area(u8 side) -> u8 { return side * side; }
 fn main() {
-    area(5);   // error: the call of `area` is ambiguous: `area(i32)` and `area(u8)` all take these arguments; give an argument a type with a typed variable, as `let u8 x = 5;`
+    area(5);   // error: the call of `area` is ambiguous: `area(i32)` and `area(u8)` both take these arguments; give that argument a type of its own with a typed variable, as `let i32 x = ...;`, and pass `x`
 }
 ```
 
 When no function remains, the error lists every overload and the
 arguments it saw.
+
+A string literal could take several types (`str`, `[]u8`, `[N]u8`), but
+`str` is its default type: when more than one function remains, the one
+that gives every string-literal argument the type `str`, including
+literals inside array, tuple and `if` arguments, is called. This is the
+literal's default, not a ranking of functions: a call that gives one
+literal `str` and another `[]u8` stays ambiguous.
+
+```xe
+fn show(str text) { }
+fn show([]u8 bytes) { }
+fn main() {
+    show("hi");                 // `show(str)`
+    let []u8 raw = "hi";
+    show(raw);                  // `show([]u8)`
+}
+```
+
+```xe fails
+fn pair(str a, []u8 b) { }
+fn pair([]u8 a, str b) { }
+fn main() {
+    pair("a", "b");   // error: the call of `pair` is ambiguous: `pair(str, []u8)` and `pair([]u8, str)` both take these arguments; give that argument a type of its own with a typed variable, as `let str x = ...;`, and pass `x`
+}
+```
 
 Overload sets never merge across modules: a file that declares `print`
 cannot also import another `print`, and importing a name brings the whole
