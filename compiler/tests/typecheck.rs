@@ -1999,14 +1999,14 @@ fn for_array_rules() {
     assert!(matches!(
         error("fn f([4]u8 a) { for x in a { x = 1; } }"),
         SemanticError::NotWritable {
-            root: WriteRoot::LoopVariable { .. },
+            root: WriteRoot::ElementCopy { .. },
             ..
         }
     ));
     assert!(matches!(
         error("fn f([2][3]u8 g) { for row in g { row[0] = 1; } }"),
         SemanticError::NotWritable {
-            root: WriteRoot::LoopVariable { .. },
+            root: WriteRoot::ElementCopy { .. },
             ..
         }
     ));
@@ -2231,6 +2231,10 @@ fn parameters_and_loop_variables_cannot_change() {
     assert_checks("fn f(i32 n) { var i32 m = n; m += 1; }");
     assert_error(
         "fn f([3]u8 a) { for x in a { x = 1; } }",
+        "`x` is a copy of the element; to change the elements, loop with `&mut u8 x`",
+    );
+    assert_error(
+        "fn f() { for i32 x in 0 to 3 { x = 1; } }",
         "cannot assign to loop variable `x`",
     );
     assert_error(
@@ -2406,13 +2410,8 @@ fn read_only_self_cannot_be_written() {
     );
 }
 
-#[test]
-fn loops_do_not_iterate_by_mutable_reference() {
-    assert!(matches!(
-        error("fn f() { var [2]u8 a = [1, 2]; for &mut u8 x in a { x = 0; } }"),
-        SemanticError::LoopVariableType { .. }
-    ));
-}
+// `for &mut u8 x in a` was refused here until reference loop variables;
+// see `tests/loops_and_last.rs`.
 
 #[test]
 fn deferred_declarations_are_assigned_later() {

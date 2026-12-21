@@ -322,10 +322,16 @@ impl FnCtxt<'_, '_> {
             return Ok(());
         };
         let root = match blame {
-            Blame::Binding(binding) => {
-                let binding = &self.bindings[binding];
+            Blame::Binding(id) => {
+                let binding = &self.bindings[id];
                 let name = binding.name.clone().unwrap_or_else(|| "_".to_owned());
                 match binding.kind {
+                    BindingKind::LoopName if self.element_copies.contains(&id) => {
+                        WriteRoot::ElementCopy {
+                            name,
+                            elem: binding.ty.clone(),
+                        }
+                    }
                     BindingKind::Param => WriteRoot::Param { name },
                     BindingKind::LoopName => WriteRoot::LoopVariable { name },
                     BindingKind::Local | BindingKind::NamedReturn => WriteRoot::Let { name },

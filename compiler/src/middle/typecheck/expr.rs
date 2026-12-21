@@ -113,6 +113,24 @@ impl FnCtxt<'_, '_> {
                 self.check_index(base, &indices[0], span)
             }
             Ast::Wildcard => Err(SemanticError::WildcardAsValue { span }),
+            // The last index of the innermost `[]`: a literal, which takes
+            // its type from context as `3` would.
+            Ast::Last => match self.lasts.last() {
+                None => Err(SemanticError::LastOutsideBrackets { span }),
+                Some((ty, 0)) => Err(SemanticError::LastOfEmpty {
+                    ty: ty.clone(),
+                    span,
+                }),
+                Some(&(_, len)) => self.int_literal(
+                    BigInt::from(len - 1),
+                    LiteralClass::Int.ty_for(expected),
+                    span,
+                ),
+            },
+            Ast::Range(_) => Err(SemanticError::NotSupportedYet {
+                what: "a range inside `[]`",
+                span,
+            }),
             // `(x)` is `x`, but `(net)` is a module used as a value.
             Ast::Group(inner) => self.check_expr_raw(inner, expected),
             Ast::AddressOf(operand) => {
@@ -544,7 +562,7 @@ impl FnCtxt<'_, '_> {
 /// context, or a conditional expression whose branches both do.
 pub(super) fn needs_context(expr: &ast::Expr) -> bool {
     match &expr.kind {
-        Ast::Address(_) | Ast::AddressOf(_) => true,
+        Ast::Address(_) | Ast::AddressOf(_) | Ast::Last => true,
         Ast::Tuple(elems) => elems.iter().any(needs_context),
         Ast::Array(elems) => elems.iter().all(needs_context),
         Ast::IfElse {

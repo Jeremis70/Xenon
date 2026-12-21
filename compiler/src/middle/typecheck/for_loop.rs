@@ -6,7 +6,7 @@
 
 use num_bigint::BigInt;
 
-use crate::error::{SemanticError, SemanticResult};
+use crate::error::{SemanticError, SemanticResult, WriteAccess};
 use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ids::BindingId;
 use crate::middle::ops::{BinOp, IndirectionKind};
@@ -110,12 +110,22 @@ impl FnCtxt<'_, '_> {
             Some(written) => Some((self.resolve_ty(written)?, written.span)),
             None => None,
         };
-        let expected = match (&written, &value.kind) {
-            (Some((ty, _)), Ast::Array(elems)) => u32::try_from(elems.len())
+        let literal_of = |elem: &Type| match &value.kind {
+            Ast::Array(elems) => u32::try_from(elems.len())
                 .ok()
-                .map(|len| Type::Array(Box::new(ty.clone()), len)),
+                .map(|len| Type::Array(Box::new(elem.clone()), len)),
             _ => None,
         };
+        let mut expected = written.as_ref().and_then(|(ty, _)| literal_of(ty));
+        // `for &mut u8 x in [1, 2]`: elements of the referent's type, when
+        // they cannot have the written one.
+        if let (Some(guess), Some((Type::Reference(referent, _), _))) = (&expected, &written)
+            && self
+                .speculate(|cx| cx.check_expr_has_type(value, guess))
+                .is_err()
+        {
+            expected = literal_of(referent);
+        }
         let array = self.check_expr(value, expected.as_ref())?;
         let Type::Array(elem, len) = &array.ty else {
             return Err(SemanticError::NotIterable {
@@ -124,23 +134,46 @@ impl FnCtxt<'_, '_> {
             });
         };
         let (elem, len) = ((**elem).clone(), *len);
-        if let Some((found, span)) = written
-            && found != elem
-        {
-            return Err(SemanticError::LoopVariableType {
-                expected: elem,
-                found,
-                span,
-            });
+        // The written type picks what the loop variable is: the element
+        // type, a copy of each element; `&E` or `&mut E`, a reference to
+        // it. Nothing in the body decides it.
+        let reference = match &written {
+            Some((found, _)) if *found == elem => None,
+            Some((Type::Reference(referent, mutability), _)) if **referent == elem => {
+                Some(*mutability)
+            }
+            Some((found, span)) => {
+                return Err(SemanticError::LoopVariableType {
+                    expected: elem,
+                    found: found.clone(),
+                    span: *span,
+                });
+            }
+            None => None,
+        };
+        // The loop borrows the array `&mut` when its variable gives
+        // mutable access to something in it: a `&mut` to each element, or
+        // a copy of an element that holds a `&mut`, which the copy
+        // reborrows.
+        let borrow = match reference {
+            Some(mutability) => mutability,
+            None if elem.contains_mut_reference(&self.globals.structs.table) => Mutability::Mut,
+            None => Mutability::Not,
+        };
+        // Changing the elements needs an array that can change. A copy of a
+        // `&mut` writes through it, not into the array.
+        if reference == Some(Mutability::Mut) && array.is_place() {
+            self.check_writable(&array, WriteAccess::Borrow, false)?;
         }
 
         let array = match &array.kind {
             // A place is located once and reached through a reference,
             // without copying the array. The reference also borrows the
-            // array for the whole loop, so the body cannot write it.
+            // array for the whole loop: a shared one keeps the body from
+            // writing it, a `&mut` from reaching it another way.
             _ if array.is_place() => {
                 let reference = Expr {
-                    ty: Type::Reference(Box::new(array.ty.clone()), Mutability::Not),
+                    ty: Type::Reference(Box::new(array.ty.clone()), borrow),
                     span: value.span,
                     kind: ExprKind::AddressOf {
                         kind: IndirectionKind::Reference,
@@ -167,10 +200,14 @@ impl FnCtxt<'_, '_> {
                 ty: Type::Bool,
                 span,
             };
+            let ty = match reference {
+                Some(mutability) => Type::Reference(Box::new(elem), mutability),
+                None => elem,
+            };
             self.counted_loop(label, never, Vec::new(), body, span, |this, _| {
                 if header.name.is_some() {
                     let name = header.name.clone();
-                    this.declare_named(name, elem, BindingKind::LoopName, header.name_span)?;
+                    this.declare_named(name, ty, BindingKind::LoopName, header.name_span)?;
                 }
                 this.check_clauses(header, &mut Vec::new(), &mut Vec::new())
             })?;
@@ -196,7 +233,30 @@ impl FnCtxt<'_, '_> {
                 ty: elem.clone(),
                 span: array_span,
             };
-            this.declare_loop_variable(header, elem, element, stmts)?;
+            match reference {
+                // Each iteration's variable reborrows its element through
+                // the loop's reference to the array.
+                Some(mutability) => {
+                    let ty = Type::Reference(Box::new(elem), mutability);
+                    let element = Expr {
+                        ty: ty.clone(),
+                        span: array_span,
+                        kind: ExprKind::AddressOf {
+                            kind: IndirectionKind::Reference,
+                            place: Box::new(element),
+                            two_phase: false,
+                        },
+                    };
+                    this.declare_loop_variable(header, ty, element, stmts)?;
+                }
+                None => {
+                    if let Some(binding) =
+                        this.declare_loop_variable(header, elem, element, stmts)?
+                    {
+                        this.element_copies.insert(binding);
+                    }
+                }
+            }
             this.check_clauses(header, out, stmts)
         })?;
         out.push(stmt);
@@ -336,9 +396,9 @@ impl FnCtxt<'_, '_> {
         ty: Type,
         init: Expr,
         stmts: &mut Vec<Stmt>,
-    ) -> SemanticResult<()> {
+    ) -> SemanticResult<Option<BindingId>> {
         if header.name.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let span = header.name_span;
         let binding = self.declare_named(header.name.clone(), ty, BindingKind::LoopName, span)?;
@@ -349,7 +409,7 @@ impl FnCtxt<'_, '_> {
             },
             span,
         });
-        Ok(())
+        Ok(Some(binding))
     }
 
     /// Checks the `with`, `where` and `while` clauses of `header`, in order.

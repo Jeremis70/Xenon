@@ -256,6 +256,32 @@ impl<'a> Parser<'a> {
             .is_some_and(|t| t.kind == TokenKind::Ident && t.ident_value().ok() == Some("from"))
     }
 
+    /// The name of a member at the next token, if there is one: a name, or
+    /// a keyword, which can name a field or a method.
+    fn peek_member_name(&self) -> Option<Ident> {
+        let token = self.peek()?;
+        let name = match token.kind {
+            TokenKind::Ident => token.ident_value().ok()?,
+            kind => kind.keyword()?,
+        };
+        Some(Ident {
+            name: name.to_owned(),
+            span: token.span,
+        })
+    }
+
+    /// Parses the name of a member, for `what` in the error if there is
+    /// none: a name or a keyword.
+    fn parse_member_name(&mut self, what: &str) -> ParseResult<Ident> {
+        match self.peek_member_name() {
+            Some(name) => {
+                self.advance();
+                Ok(name)
+            }
+            None => self.parse_ident(what),
+        }
+    }
+
     /// Parses a name, for `what` in the error if there is none.
     fn parse_ident(&mut self, what: &str) -> ParseResult<Ident> {
         match self.peek() {
@@ -462,7 +488,7 @@ impl<'a> Parser<'a> {
         let mut fields = Vec::new();
         while !self.at(TokenKind::RBrace) {
             let is_pub = self.eat(TokenKind::Pub);
-            let binding = self.parse_typed_binding()?;
+            let binding = self.parse_member_binding()?;
             self.expect(TokenKind::Semicolon)?;
             fields.push(FieldDecl {
                 ty: binding.ty,
@@ -500,7 +526,7 @@ impl<'a> Parser<'a> {
 
     /// Parses the property `<type> <name> { <body> }`.
     fn parse_property(&mut self) -> ParseResult<PropertyDecl> {
-        let binding = self.parse_typed_binding()?;
+        let binding = self.parse_member_binding()?;
         let name_span = self.prev_span();
         let body = self.parse_block()?;
         Ok(PropertyDecl {
@@ -523,7 +549,13 @@ impl<'a> Parser<'a> {
     ) -> ParseResult<Function> {
         let fn_token = self.expect(TokenKind::Fn)?;
         let start = fn_token.span.start;
-        let name = self.expect(TokenKind::Ident)?.ident_value()?.to_string();
+        // A method may take a keyword's name: it is only ever called
+        // after `.`.
+        let name = if in_impl {
+            self.parse_member_name("a function name")?.name
+        } else {
+            self.expect(TokenKind::Ident)?.ident_value()?.to_string()
+        };
 
         self.expect(TokenKind::LParen)?;
         let receiver = if in_impl {
@@ -1023,6 +1055,16 @@ impl<'a> Parser<'a> {
         if self.at(TokenKind::SelfValue) {
             return self.error("`self` is a keyword and cannot name a variable");
         }
+        if self.at(TokenKind::Last) {
+            return self.error(
+                "`last` is a keyword: inside `[]` it means the last index; choose another name",
+            );
+        }
+        if let Some(keyword) = self.peek().and_then(|t| t.kind.keyword()) {
+            return self.error(format!(
+                "`{keyword}` is a keyword and cannot name a variable"
+            ));
+        }
         match &ty.kind {
             TypeExprKind::Named(name) => {
                 ParseError::new(format!("expected a type before `{name}`"), ty.span)
@@ -1033,6 +1075,27 @@ impl<'a> Parser<'a> {
             ),
             _ => self.error(format!("expected a variable name after the type `{ty}`")),
         }
+    }
+
+    /// Parses `<type> <name>` declaring a field or a property, whose name
+    /// may be a keyword.
+    fn parse_member_binding(&mut self) -> ParseResult<Binding> {
+        let start = self.peek().map(|t| t.span.start).unwrap_or(0);
+        let ty = self.parse_type()?;
+        let Some(name) = self.peek_member_name() else {
+            return Err(self.missing_binding_name(&ty));
+        };
+        self.advance();
+        Ok(Binding {
+            name: Some(name.name),
+            ty,
+            default: None,
+            mutability: Mutability::Not,
+            span: Span {
+                start,
+                end: name.span.end,
+            },
+        })
     }
 
     fn parse_typed_binding(&mut self) -> ParseResult<Binding> {
@@ -1563,7 +1626,7 @@ impl<'a> Parser<'a> {
         while let Some(t) = self.peek() {
             if t.kind == TokenKind::LBracket {
                 self.advance();
-                let indices = self.parse_bracket_elements()?;
+                let indices = self.parse_index_elements()?;
                 if indices.is_empty() {
                     return Err(self.error("indexing requires at least one index"));
                 }
@@ -1711,6 +1774,10 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::Bool(false),
                 span: token.span,
             }),
+            TokenKind::Last => Ok(Expr {
+                kind: ExprKind::Last,
+                span: token.span,
+            }),
             // `self` is the receiver of the method being defined: a
             // variable the user cannot declare.
             TokenKind::SelfValue => Ok(Expr {
@@ -1780,6 +1847,42 @@ impl<'a> Parser<'a> {
         }
     }
 
+    /// Parses the indices of `base[..]` after its `[`: expressions, each
+    /// of which may be a range `i until j`, `i to j` or `i to last`, with
+    /// an optional `by` step.
+    fn parse_index_elements(&mut self) -> ParseResult<Vec<Expr>> {
+        let mut elems = Vec::new();
+        while !self.at(TokenKind::RBracket) {
+            let start = self.peek_span().start;
+            let first = self.parse_expression()?;
+            if self.at(TokenKind::To) || self.at(TokenKind::Until) {
+                let inclusive = self.advance().is_some_and(|t| t.kind == TokenKind::To);
+                let end = self.parse_expression()?;
+                let step = if self.eat(TokenKind::By) {
+                    Some(self.parse_range_step()?)
+                } else {
+                    None
+                };
+                elems.push(Expr {
+                    kind: ExprKind::Range(Box::new(RangeExpr {
+                        start: Box::new(first),
+                        end: Box::new(end),
+                        inclusive,
+                        step,
+                    })),
+                    span: self.span_since(start),
+                });
+            } else {
+                elems.push(first);
+            }
+            if !self.eat(TokenKind::Comma) {
+                break;
+            }
+        }
+        self.expect(TokenKind::RBracket)?;
+        Ok(elems)
+    }
+
     fn parse_bracket_elements(&mut self) -> ParseResult<Vec<Expr>> {
         let mut elems = Vec::new();
         while !self.at(TokenKind::RBracket) {
@@ -1803,7 +1906,8 @@ impl<'a> Parser<'a> {
     fn parse_field(&mut self, base: Expr) -> ParseResult<Expr> {
         let token = match self.peek() {
             Some(t) if matches!(t.kind, TokenKind::Int | TokenKind::Float) => t,
-            Some(t) if t.kind == TokenKind::Ident => {
+            Some(t) if t.kind == TokenKind::Ident || t.kind.keyword().is_some() => {
+                let member = self.peek_member_name().expect("a name or a keyword");
                 self.advance();
                 if self.at(TokenKind::LParen) {
                     let (args, named) = self.parse_args()?;
@@ -1819,19 +1923,19 @@ impl<'a> Parser<'a> {
                         span: self.span_since(base.span.start),
                         kind: ExprKind::MethodCall(Box::new(MethodCall {
                             receiver: base,
-                            name: t.ident_value()?.to_string(),
-                            name_span: t.span,
+                            name: member.name,
+                            name_span: member.span,
                             args,
                             named,
                         })),
                     });
                 }
                 return Ok(Expr {
-                    span: base.span.to(t.span),
+                    span: base.span.to(member.span),
                     kind: ExprKind::Member {
                         base: Box::new(base),
-                        name: t.ident_value()?.to_string(),
-                        name_span: t.span,
+                        name: member.name,
+                        name_span: member.span,
                     },
                 });
             }
@@ -1929,12 +2033,11 @@ impl<'a> Parser<'a> {
             }
             // Assignment is no expression, so `name =` can only name an
             // argument.
-            let name_token = self.peek().filter(|t| {
-                t.kind == TokenKind::Ident
-                    && self
-                        .tokens
-                        .get(self.position + 1)
-                        .is_some_and(|next| next.kind == TokenKind::Eq)
+            // A field may take a keyword's name.
+            let name_token = self.peek_member_name().filter(|_| {
+                self.tokens
+                    .get(self.position + 1)
+                    .is_some_and(|next| next.kind == TokenKind::Eq)
             });
             let mixed = match name_token {
                 Some(_) => !args.is_empty(),
@@ -1948,7 +2051,7 @@ impl<'a> Parser<'a> {
                     self.advance();
                     self.expect(TokenKind::Eq)?;
                     named.push(NamedArg {
-                        name: name_token.ident_value()?.to_string(),
+                        name: name_token.name,
                         name_span: name_token.span,
                         value: self.parse_expression()?,
                     });
