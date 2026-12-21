@@ -218,7 +218,7 @@ pub enum SemanticError {
     RecursiveStruct { name: String, span: Span },
     #[error(
         "a range of elements has no member `{name}`; refer to it with `@` as a slice first, as \
-         `let {slice} s = @a[..];`, and use `s.{name}`"
+         `let {slice} s = @a[0 to last];`, and use `s.{name}`"
     )]
     RangeMember {
         name: String,

@@ -143,6 +143,17 @@ impl FnCtxt<'_, '_> {
                 Some(&LastOf::Array(_, len)) => {
                     self.int_literal(BigInt::from(len - 1), Type::USize, span)
                 }
+                // `length - 1`: no elements trap on the subtraction.
+                Some(LastOf::Length(length)) => {
+                    let one = self.int_literal(BigInt::from(1), Type::USize, span)?;
+                    Ok(super::operator::binary(
+                        crate::middle::ops::BinOp::Sub,
+                        Type::USize,
+                        length.clone(),
+                        one,
+                        span,
+                    ))
+                }
                 Some(LastOf::Elements) => Ok(Expr {
                     kind: ExprKind::LastIndex { or_zero: false },
                     ty: Type::USize,

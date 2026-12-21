@@ -54,9 +54,6 @@ impl Builder<'_> {
             ExprKind::Range { .. } => (expr, None, false, EmptyWalk::Hull),
             _ => return Err(LowerErrorKind::ElementsAsValue(expr.ty.clone())),
         };
-        let ExprKind::Range { base, start, end } = &hull.kind else {
-            return Err(LowerErrorKind::ElementsAsValue(hull.ty.clone()));
-        };
         let elem = hull
             .ty
             .elem_ty()
@@ -64,8 +61,7 @@ impl Builder<'_> {
             .ok_or_else(|| LowerErrorKind::MalformedArray(hull.ty.clone()))?;
         let span = expr.span;
         let source_info = self.source_info(span);
-        let (block, elements) =
-            unpack!(self.range_place(block, base, start, end, hull.span, stable, empty));
+        let (block, elements) = unpack!(self.range_place(block, hull, stable, empty));
         let Some(&ProjectionElem::Subrange { start, .. }) = elements.projection.last() else {
             return Err(LowerErrorKind::MalformedArray(hull.ty.clone()));
         };
@@ -285,7 +281,9 @@ impl Builder<'_> {
         rhs: &Expr,
         span: Span,
     ) -> LowerResult<Rvalue> {
-        let (block, lhs) = unpack!(self.walk(block, lhs, false));
+        // The left elements are those from before the right operand runs.
+        let stable = super::expr::has_side_effects(rhs);
+        let (block, lhs) = unpack!(self.walk(block, lhs, stable));
         let (block, rhs) = unpack!(self.walk(block, rhs, false));
         let source_info = self.source_info(span);
         let equal = self.cfg.new_temp(Type::Bool, span);

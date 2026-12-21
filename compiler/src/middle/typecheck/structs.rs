@@ -249,7 +249,23 @@ impl FnCtxt<'_, '_> {
                         span,
                     });
                 }
-                return Ok(Some(self.int_literal((*len).into(), Type::USize, span)?));
+                // A constant, unless the base must still be evaluated: a
+                // call, or an index with its bounds check. Then the length
+                // is read from a view of it.
+                if plain_path(&base) {
+                    return Ok(Some(self.int_literal((*len).into(), Type::USize, span)?));
+                }
+                let elem = base.ty.elem_ty().cloned().expect("an array");
+                let view = Type::slice(elem, Mutability::Not);
+                let view = self.address_of(base, Some(&view), span)?;
+                return Ok(Some(Expr {
+                    kind: ExprKind::Cast {
+                        kind: CastKind::SliceLength,
+                        operand: Box::new(view),
+                    },
+                    ty: Type::USize,
+                    span,
+                }));
             }
             (ty, "length") if ty.is_view() => (CastKind::SliceLength, Type::USize),
             (ty, "pointer") if let Some((elem, mutability)) = ty.as_slice() => (
@@ -576,5 +592,15 @@ fn not_called(name: &str, ty: &StructTy, span: Span) -> SemanticError {
         name: name.to_owned(),
         ty: ty.name.to_string(),
         span,
+    }
+}
+
+/// Whether `expr` is a variable, or fields of it and dereferences: a path
+/// whose evaluation has no effect and no check.
+fn plain_path(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Binding(_) => true,
+        ExprKind::Field { base, .. } | ExprKind::Deref(base) => plain_path(base),
+        _ => false,
     }
 }

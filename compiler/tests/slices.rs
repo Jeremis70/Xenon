@@ -314,3 +314,12 @@ fn at_stores_a_view_through_a_reference_to_a_view() {
         assert!(dump.contains("*r@"), "{src}\n{dump}");
     }
 }
+
+#[test]
+fn a_conditional_at_stores_a_view_through_a_reference_to_a_view() {
+    // As `r = @a`, each branch is a slice of an array.
+    assert_checks(
+        "fn f(&mut []i32 r, bool c) { var [2]i32 a = [1, 2]; var [2]i32 b = [3, 4]; \
+         r = @a if c else @b; }",
+    );
+}

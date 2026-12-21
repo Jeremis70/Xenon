@@ -61,6 +61,14 @@ This page tracks long-term goals currently listed in project notes.
 
 ## Slices and text, later
 
+- **Overload resolution checks nested calls again for each candidate.**
+  An argument that takes its type from context, such as `(f(x), 1)`, is
+  checked once per candidate and once more for the winner, so overloaded
+  calls nested in such arguments cost exponential time in their depth
+  (about 3 s at depth 12). Keeping the checked form of the parts with a
+  type of their own across the trials fixes it; the imports those parts
+  use must still be marked used when the winner is checked.
+
 - **Range-place shapes that need care.** Swapping two ranges
   (`a[0 until 4], a[4 until 8] = a[4 until 8], a[0 until 4]`), reversing a
   range in place (`a[0 to last] = a[last to 0]`), and rotating

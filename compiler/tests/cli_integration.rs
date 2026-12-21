@@ -406,6 +406,21 @@ fn std_windows_write_buffer_with_stand_ins() {
         ["3", "6", "-1"],
         "{stdout}"
     );
+    // A chunk ends before a character, never inside one: with a cap of 4
+    // bytes, "abc\u{e9}" is written 3 bytes, then 2, rather than failing
+    // at the cut `\u{e9}`.
+    let source = source.replace("2147483647", "4").replace(
+        "print(write_buffer(2, \"h\u{e9}llo\") as i128);",
+        "print(write_buffer(2, \"abc\u{e9}\") as i128); \
+         print(write_buffer(2, \"\u{e9}\") as i128);",
+    );
+    let output = run_output_with(&source, &[]);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert_eq!(
+        stdout.split_whitespace().collect::<Vec<_>>(),
+        ["3", "3", "2", "-1"],
+        "{stdout}"
+    );
 }
 
 /// Whether a program ended by LLVM's trap.
@@ -707,6 +722,189 @@ fn empty_ranges_are_valid_within_the_elements_or_at_their_end() {
         );
         let status = run_status(&source);
         assert!(trapped(&status), "{operation} should trap: {status:?}");
+    }
+}
+
+/// The base of an index, a range or the left side of `==` is the one from
+/// before the index, the bounds or the right side run: here they re-point
+/// `p` to `b`, and `a` is still read.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn bases_are_kept_before_operands_that_change_them() {
+    let source = "from std import print;
+        // stdout: 1
+        // stdout: 1
+        // stdout: 1
+        fn retarget(&mut &[2]i32 p, &[2]i32 other) -> usize { p = other; return 0; }
+        fn swap(&mut &[2]i32 p, &[2]i32 other) -> [1]i32 { p = other; return [1]; }
+        #[entry] fn main() {
+            let [2]i32 a = [1, 1];
+            let [2]i32 b = [7, 7];
+            var &[2]i32 p = @a;
+            print(p[retarget(@p, @b)] as i128);
+            p = @a;
+            let []i32 s = @p[retarget(@p, @b) until 2];
+            print(s[0] as i128);
+            p = @a;
+            if p[0 until 1] == swap(@p, @b) { print(1); } else { print(0); }
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+/// Bounds are evaluated in the order written, also when the range runs
+/// down; a huge step visits the first element once; `last to last` down
+/// visits the last element, or none of none; `last` in a conditional
+/// bound makes the range run down.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn walks_evaluate_and_count_as_written() {
+    let source = "from std import print;
+        // stdout: 12
+        // stdout: 12
+        // stdout: 5
+        // stdout: 145
+        // stdout: 0
+        // stdout: 7
+        // stdout: 0
+        // stdout: 4321
+        fn hi(&mut i32 t) -> usize { t = t * 10 + 1; return 2; }
+        fn lo(&mut i32 t) -> usize { t = t * 10 + 2; return 0; }
+        fn sum([]i32 s) -> i32 {
+            var i32 t = 0;
+            for &i32 x in s[0 to last by 18446744073709551615] { t += x; }
+            for &i32 x in s[last to 0 by -2] { t += x * 10; }
+            return t;
+        }
+        fn tail([]i32 s) -> i32 {
+            var i32 t = 0;
+            for &i32 x in s[last to last by -1] { t += x; }
+            return t;
+        }
+        fn back(bool flag) -> i32 {
+            let [4]i32 a = [1, 2, 3, 4];
+            var i32 t = 0;
+            for &i32 x in a[(last if flag else 0) to 0] { t = t * 10 + x; }
+            return t;
+        }
+        #[entry] fn main() {
+            var [4]i32 a = [5, 6, 7, 8];
+            var i32 trace = 0;
+            for &i32 x in a[hi(@trace) to lo(@trace) by -1] { }
+            print(trace as i128);
+            trace = 0;
+            for &i32 x in a[hi(@trace) until lo(@trace) by -1] { }
+            print(trace as i128);
+            var i32 once = 0;
+            for &i32 x in a[0 to last by 18446744073709551615] { once += x; }
+            print(once as i128);
+            print(sum(@a) as i128);
+            print(sum(@a[0 until 0]) as i128);
+            print(tail(@a[0 until 3]) as i128);
+            print(tail(@a[0 until 0]) as i128);
+            print(back(true) as i128);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+/// `.length` of an array still evaluates what it is the length of: a call
+/// runs, an index is checked. `last` in an index list of a slice is its
+/// last index, and traps on no elements.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn lengths_and_index_lists_evaluate_their_bases() {
+    let source = "from std import print;
+        // stdout: 1
+        // stdout: 3
+        // stdout: 9
+        fn make(&mut i32 c) -> [3]i32 { c += 1; return [1, 2, 3]; }
+        fn inner([2][3]i32 a, usize i) -> usize { return a[i].length; }
+        fn mark([]mut u8 s) { s[0, last] = 9; }
+        #[entry] fn main() {
+            var i32 c = 0;
+            let usize n = make(@c).length;
+            print(c as i128);
+            let [2][3]i32 a = [[1, 2, 3], [4, 5, 6]];
+            print(inner(a, 1) as i128);
+            var [3]u8 b = [1, 2, 3];
+            mark(@b);
+            print(b[2] as i128);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+    for operation in [
+        "let [2][3]i32 a = [[1, 2, 3], [4, 5, 6]]; let usize k = a[n].length;",
+        "var [0]u8 e = []; let []mut u8 s = @e; s[0, last] = 9;",
+    ] {
+        let source = format!(
+            "fn access(usize n) {{ {operation} }}
+             #[entry] fn main() -> u8 {{ access(5); return 0; }}"
+        );
+        let status = run_status(&source);
+        assert!(trapped(&status), "{operation} should trap: {status:?}");
+    }
+}
+
+/// Literals beside a range place have their own length: compared, a
+/// different length is unequal; copied, a runtime length is checked when
+/// the program runs.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn literals_beside_range_places_keep_their_length() {
+    let source = "from std import print;
+        // stdout: 0
+        // stdout: 1
+        // stdout: 2
+        fn put([]mut i32 s) { s[0 to last] = [1, 2]; }
+        #[entry] fn main() {
+            var [3]i32 a = [1, 2, 3];
+            print(1 if a[0 until 2] == [1] else 0);
+            print(1 if [1, 2] == a[0 until 2] else 0);
+            put(@a[1 to last]);
+            print(a[2] as i128);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+    let status = run_status(
+        "fn put([]mut i32 s) { s[0 to last] = [1, 2]; }
+         #[entry] fn main() -> u8 { var [3]i32 a = [1, 2, 3]; put(@a); return 0; }",
+    );
+    assert!(
+        trapped(&status),
+        "a copy of 2 into 3 should trap: {status:?}"
+    );
+}
+
+/// Borrow-check cases that used to panic the compiler: a constant index
+/// past `u32` inside a range, and a range of `&mut` slots indexed again.
+#[test]
+fn ranges_of_ranges_do_not_crash_the_borrow_check() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (name, source, expected) in [
+        (
+            "huge.xe",
+            "fn f([]i32 s) -> i32 { return s[2 until 4][4294967294]; }\n#[entry] fn main() {}\n",
+            Some("array index out of bounds"),
+        ),
+        (
+            "slots.xe",
+            "fn f([2]&mut i32 refs) { refs[0 until 2][0] = 1; }\n#[entry] fn main() {}\n",
+            None,
+        ),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, source).expect("write source");
+        let assert = xenonc()
+            .args(["check", path.to_str().expect("utf8 path")])
+            .assert()
+            .stderr(predicates::prelude::PredicateBooleanExt::not(
+                predicates::str::contains("panicked"),
+            ));
+        match expected {
+            Some(message) => {
+                assert.failure().stderr(predicates::str::contains(message));
+            }
+            None => {
+                assert.success();
+            }
+        }
     }
 }
 

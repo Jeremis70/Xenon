@@ -96,11 +96,12 @@ fn whole_arrays_slices_and_literals_are_sequences_too() {
          a[0 to last] = b; a[0 to last] = [4, 5, 6]; s[0 until 3] = a; s[0 to last] = t; \
          a[last to 0] = t[0 until 3]; }",
     );
-    // A literal gets the target's element type and length.
+    // A literal gets the target's element type, and its length is
+    // compared with the target's.
     assert_error_at(
         "fn f() { var [4]i32 a = [1, 2, 3, 4]; a[0 until 3] = [7, 8]; }",
-        "array literal expects 3 element(s), found 2",
-        "[7, 8]",
+        "the range assigned to has 3 elements, but the value has 2",
+        "a[0 until 3] = [7, 8];",
     );
     assert_error_at(
         "fn f() { var [4]i32 a = [1, 2, 3, 4]; a[0 until 2] = 5; }",
@@ -425,12 +426,50 @@ fn a_range_has_no_members() {
     assert_error_at(
         "fn f([]i32 s) -> usize { return s[0 to last].length; }",
         "a range of elements has no member `length`; refer to it with `@` as a slice first, as \
-         `let []i32 s = @a[..];`, and use `s.length`",
+         `let []i32 s = @a[0 to last];`, and use `s.length`",
         "s[0 to last]",
     );
     assert_error_at(
         "fn f(str s) -> usize { return s[0 to last].length; }",
         "a range of a `str` is text to refer to: take it with `@`, as in `@s[0 until 2]`",
         "s[0 to last]",
+    );
+}
+
+#[test]
+fn reference_slots_at_runtime_indices_may_be_one() {
+    // `refs[i]` and `refs[j]` are one slot when `i` equals `j`: a reversed
+    // copy between them would need a buffer.
+    assert_error_at(
+        "fn f([2]&mut [4]i32 refs, usize i, usize j) { refs[i][0 until 3] = refs[j][3 to 1]; }",
+        "these ranges may share elements, and copying them would need a buffer; ranges of \
+         one array are copied over each other only both up or both down one by one",
+        "refs[i][0 until 3] = refs[j][3 to 1];",
+    );
+    // Both up by one: a `memmove`. Two different constant slots: apart.
+    assert_checks(
+        "fn f([2]&mut [4]i32 refs, usize i, usize j) { refs[i][0 until 3] = refs[j][1 until 4]; }",
+    );
+    assert_checks("fn g([2]&mut [4]i32 refs) { refs[0][0 until 3] = refs[1][3 to 1]; }");
+}
+
+#[test]
+fn empty_walks_down_count_no_elements() {
+    // `last until 3` of three elements, and `last until 0` of none, are
+    // empty: their hulls start one past their end.
+    assert_checks(
+        "fn f() { var [3]i32 a = [1, 2, 3]; let [3]i32 b = a; a[0 until 0] = b[last until 3]; }",
+    );
+    assert_checks("fn f() { var [0]i32 a = []; let [0]i32 b = []; a[last until 0] = b; }");
+}
+
+#[test]
+fn literals_beside_a_range_take_its_element_type_and_their_own_length() {
+    assert_checks("fn f(&[3]i32 a) -> bool { return a[0 until 2] == [1]; }");
+    assert_checks("fn f([]mut i32 s) { s[0 to last] = [1, 2]; }");
+    assert_error_at(
+        "fn f() { var [3]i32 a = [1, 2, 3]; a[0 to last] = [1, 2]; }",
+        "the range assigned to has 3 elements, but the value has 2",
+        "a[0 to last] = [1, 2];",
     );
 }

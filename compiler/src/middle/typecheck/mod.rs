@@ -125,6 +125,10 @@ pub(super) enum LastOf {
     Array(Type, u32),
     /// Elements whose length is known at runtime.
     Elements,
+    /// Elements whose length is known at runtime, read by this `usize`
+    /// expression wherever `last` is used: an index of an index list is
+    /// evaluated outside its brackets.
+    Length(crate::middle::thir::Expr),
 }
 
 /// The attribute marking the program entry point.
@@ -577,6 +581,9 @@ struct FnCtxt<'g, 'a> {
     /// fits `str` whatever its bytes, so that their validity never picks a
     /// candidate.
     speculating: bool,
+    /// Whether the indices of an index list are being checked: `last` in
+    /// them reads the length of their base again, see [`LastOf::Length`].
+    index_list: bool,
 }
 
 impl<'g, 'a> FnCtxt<'g, 'a> {
@@ -593,6 +600,7 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             lasts: Vec::new(),
             element_copies: std::collections::BTreeSet::new(),
             speculating: false,
+            index_list: false,
         }
     }
 

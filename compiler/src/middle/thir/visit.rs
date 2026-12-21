@@ -113,7 +113,9 @@ pub fn walk_expr<'thir, V: Visitor<'thir>>(visitor: &mut V, expr: &'thir Expr) {
             visitor.visit_expr(base);
             visitor.visit_expr(index);
         }
-        ExprKind::Range { base, start, end } => {
+        ExprKind::Range {
+            base, start, end, ..
+        } => {
             visitor.visit_expr(base);
             visitor.visit_expr(start);
             if let Some(end) = end.expr() {

@@ -127,22 +127,28 @@ pub(super) fn convert(expr: Expr, expected: &Type) -> Expr {
     }
 }
 
-/// All the elements of `array`, an array place: what a slice of the whole
-/// array refers to.
+/// All the elements of `array`, an array place or elements: what a slice
+/// of the whole array refers to. Its bounds are `u32` for an array, whose
+/// length is one, and `usize` for elements of a runtime length.
 pub(super) fn whole_range(array: Expr) -> Expr {
     let span = array.span;
     let elem = array.ty.elem_ty().cloned().expect("an array");
+    let bound = match array.ty {
+        Type::Array(..) => Type::UInt(32),
+        _ => Type::USize,
+    };
     Expr {
         ty: Type::Elements(Box::new(elem)),
         span,
         kind: ExprKind::Range {
             start: Box::new(Expr {
                 kind: ExprKind::Literal(Literal::Int(0.into())),
-                ty: Type::UInt(32),
+                ty: bound,
                 span,
             }),
             base: Box::new(array),
             end: RangeEnd::Length,
+            end_first: false,
         },
     }
 }
@@ -266,23 +272,7 @@ impl FnCtxt<'_, '_> {
         }
         if let Ast::AddressOf(operand) = &value.kind {
             let target = self.check_place(operand)?;
-            // `@a` fits a level referring to `a`, or a view of its
-            // elements: `r = @a` for a `&mut []i32 r` and a `[4]i32 a`
-            // stores a slice of `a` into `*r`.
-            let views = |ty: &Type| match ty.as_slice() {
-                Some((elem, _)) => matches!(&target.ty,
-                    Type::Array(inner, _) | Type::Elements(inner) if **inner == *elem),
-                None => ty.is_str() && target.ty == Type::Text,
-            };
-            let level = chain
-                .iter()
-                .position(|ty| ty.pointee() == Some(&target.ty))
-                .or_else(|| chain.iter().position(views))
-                .unwrap_or(if chain[0].is_indirect() {
-                    0
-                } else {
-                    value_level
-                });
+            let level = address_level(&chain, &target.ty);
             let value = self.address_of(target, Some(&chain[level]), value.span)?;
             let value = self.coerce(value, &chain[level])?;
             return self.finish_assignment(place, level, value);
@@ -351,17 +341,7 @@ impl FnCtxt<'_, '_> {
     fn context_level(&mut self, chain: &[Type], value: &ast::Expr) -> SemanticResult<usize> {
         let value_level = chain.len() - 1;
         Ok(match &value.kind {
-            Ast::AddressOf(operand) => {
-                let target = self.check_place(operand)?;
-                chain
-                    .iter()
-                    .position(|ty| ty.pointee() == Some(&target.ty))
-                    .unwrap_or(if chain[0].is_indirect() {
-                        0
-                    } else {
-                        value_level
-                    })
-            }
+            Ast::AddressOf(operand) => address_level(chain, &self.check_place(operand)?.ty),
             Ast::IfElse { then_branch, .. } => self.context_level(chain, then_branch)?,
             _ => value_level,
         })
@@ -546,7 +526,9 @@ impl FnCtxt<'_, '_> {
             ExprKind::Index { base, index } => {
                 format!("{}[{}]", self.place_text(base), index_text(index))
             }
-            ExprKind::Range { base, start, end } => {
+            ExprKind::Range {
+                base, start, end, ..
+            } => {
                 let end = match end {
                     RangeEnd::Exclusive(end) => format!("until {}", index_text(end)),
                     RangeEnd::Inclusive(end) => format!("to {}", index_text(end)),
@@ -572,4 +554,25 @@ fn index_text(index: &Expr) -> String {
         ExprKind::LastIndex { .. } => "last".to_owned(),
         _ => "..".to_owned(),
     }
+}
+
+/// The level of `chain` that `@x`, with `x` of type `target`, is assigned
+/// at: a level referring to `x`, or a view of its elements (`r = @a` for a
+/// `&mut []i32 r` and a `[4]i32 a` stores a slice of `a` into `*r`); else
+/// the first if it is a reference, the value at the end otherwise.
+fn address_level(chain: &[Type], target: &Type) -> usize {
+    let views = |ty: &Type| match ty.as_slice() {
+        Some((elem, _)) => matches!(target,
+            Type::Array(inner, _) | Type::Elements(inner) if **inner == *elem),
+        None => ty.is_str() && *target == Type::Text,
+    };
+    chain
+        .iter()
+        .position(|ty| ty.pointee() == Some(target))
+        .or_else(|| chain.iter().position(views))
+        .unwrap_or(if chain[0].is_indirect() {
+            0
+        } else {
+            chain.len() - 1
+        })
 }
