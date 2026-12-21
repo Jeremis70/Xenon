@@ -3,7 +3,7 @@
 
 use crate::middle::ops::{BinOp, CastKind, UnOp};
 use crate::middle::thir::visit::{Visitor, walk_expr};
-use crate::middle::thir::{Expr, ExprKind, Literal, LogicalOp, RangeEnd};
+use crate::middle::thir::{EmptyWalk, Expr, ExprKind, Literal, LogicalOp, RangeEnd};
 use crate::source::Span;
 use crate::types::Type;
 
@@ -40,15 +40,13 @@ impl Builder<'_> {
                 self.index_place(block, base, index, expr.span, false)
             }
             ExprKind::Range { base, start, end } => {
-                self.range_place(block, base, start, end, expr.span, false, false)
+                self.range_place(block, base, start, end, expr.span, false, EmptyWalk::Hull)
             }
             // The place of a walk is the range it lies in, which a `for`
             // loop over it refers to.
-            ExprKind::Walk {
-                hull, from_last, ..
-            } => match &hull.kind {
+            ExprKind::Walk { hull, empty, .. } => match &hull.kind {
                 ExprKind::Range { base, start, end } => {
-                    self.range_place(block, base, start, end, hull.span, false, *from_last)
+                    self.range_place(block, base, start, end, hull.span, false, *empty)
                 }
                 _ => Err(LowerErrorKind::ElementsAsValue(hull.ty.clone())),
             },
@@ -85,7 +83,7 @@ impl Builder<'_> {
                 self.index_place(block, base, index, expr.span, true)
             }
             ExprKind::Range { base, start, end } => {
-                self.range_place(block, base, start, end, expr.span, true, false)
+                self.range_place(block, base, start, end, expr.span, true, EmptyWalk::Hull)
             }
             _ => self.as_place(block, expr),
         }
@@ -167,7 +165,7 @@ impl Builder<'_> {
             ExprKind::Range { .. } | ExprKind::Walk { .. } => {
                 return Err(LowerErrorKind::ElementsAsValue(expr.ty.clone()));
             }
-            ExprKind::LastIndex => {
+            &ExprKind::LastIndex { or_zero } => {
                 let (place, ty) = self
                     .brackets
                     .last()
@@ -175,6 +173,43 @@ impl Builder<'_> {
                     .ok_or(LowerErrorKind::LastOutsideBrackets)?;
                 let (block, len) = unpack!(self.elements_len(block, &place, &ty, expr.span));
                 let source_info = self.source_info(expr.span);
+                if or_zero {
+                    // `len - 1`, or 0 of no elements.
+                    let index = self.cfg.new_temp(Type::USize, expr.span);
+                    let zero = Operand::constant(Constant::int(0, Type::USize));
+                    self.cfg.push_assign(
+                        block,
+                        source_info,
+                        index.into(),
+                        Rvalue::Use(zero.clone()),
+                    );
+                    let empty = self.cfg.new_temp(Type::Bool, expr.span);
+                    self.cfg.push_assign(
+                        block,
+                        source_info,
+                        empty.into(),
+                        Rvalue::binary(BinOp::Eq, len.clone(), zero),
+                    );
+                    let some = self.cfg.new_block();
+                    let next = self.cfg.new_block();
+                    self.switch_bool(block, Operand::Copy(empty.into()), next, some, expr.span);
+                    self.cfg.push_assign(
+                        some,
+                        source_info,
+                        index.into(),
+                        Rvalue::binary(
+                            BinOp::Sub,
+                            len,
+                            Operand::constant(Constant::int(1, Type::USize)),
+                        ),
+                    );
+                    self.cfg
+                        .terminate(some, source_info, TerminatorKind::Goto { target: next });
+                    return Ok(Flow::Continue(
+                        next,
+                        Rvalue::Use(Operand::Copy(index.into())),
+                    ));
+                }
                 let nonempty = self.cfg.new_temp(Type::Bool, expr.span);
                 self.cfg.push_assign(
                     block,
@@ -340,8 +375,7 @@ impl Builder<'_> {
     /// checking that it lies within `base` and does not end before it
     /// starts.
     ///
-    /// With `start_at_end_if_empty`, the range of no elements starts at
-    /// their end whatever its start: a walk down from `last` of nothing.
+    /// `empty` says what a walk down allows beyond that: see [`EmptyWalk`].
     #[allow(clippy::too_many_arguments)]
     pub(super) fn range_place(
         &mut self,
@@ -351,7 +385,7 @@ impl Builder<'_> {
         end: &RangeEnd,
         span: Span,
         stable: bool,
-        start_at_end_if_empty: bool,
+        empty: EmptyWalk,
     ) -> LowerResult<Place> {
         if base.ty.elem_ty().is_none() {
             return Err(LowerErrorKind::MalformedArray(base.ty.clone()));
@@ -367,7 +401,7 @@ impl Builder<'_> {
         let (mut block, len) =
             unpack!(self.elements_len_as(block, &base_place, &base.ty, &ty, span));
         // An array has elements: `last` of none is refused before.
-        if start_at_end_if_empty && !matches!(base.ty, Type::Array(..)) {
+        if empty == EmptyWalk::FromLast && !matches!(base.ty, Type::Array(..)) {
             let source_info = self.source_info(span);
             let empty = self.cfg.new_temp(Type::Bool, span);
             self.cfg.push_assign(
@@ -392,6 +426,69 @@ impl Builder<'_> {
             conditions.push((BinOp::Ge, start_operand.clone(), zero()));
         }
         let (block, end) = match end {
+            // `s until e` down, the hull `e + 1 to s`: at the end of the
+            // elements, `s` must equal `e`, and the range is empty there.
+            Some((end, true)) if empty == EmptyWalk::Until => {
+                let source_info = self.source_info(span);
+                let end_operand = Operand::Copy(end.into());
+                let one = Operand::constant(Constant::int(1, ty.clone()));
+                let after = self.cfg.new_temp(ty.clone(), span);
+                let at_end = self.cfg.new_temp(Type::Bool, span);
+                self.cfg.push_assign(
+                    block,
+                    source_info,
+                    at_end.into(),
+                    Rvalue::binary(BinOp::Eq, end_operand.clone(), len.clone()),
+                );
+                let edge = self.cfg.new_block();
+                let inside = self.cfg.new_block();
+                let join = self.cfg.new_block();
+                self.switch_bool(block, Operand::Copy(at_end.into()), edge, inside, span);
+                // At the end: `e + 1` is past `s` by one, and the range
+                // starts and ends at `s`. `e + 1` is at least one.
+                let other = self.cfg.new_temp(ty.clone(), span);
+                self.cfg.push_assign(
+                    edge,
+                    source_info,
+                    other.into(),
+                    Rvalue::binary(BinOp::Sub, start_operand.clone(), one.clone()),
+                );
+                let edge = self.assert_all(
+                    edge,
+                    vec![(BinOp::Eq, Operand::Copy(other.into()), end_operand.clone())],
+                    AssertKind::RangeCheck,
+                    span,
+                );
+                self.cfg.push_assign(
+                    edge,
+                    source_info,
+                    start.into(),
+                    Rvalue::Use(end_operand.clone()),
+                );
+                self.cfg.push_assign(
+                    edge,
+                    source_info,
+                    after.into(),
+                    Rvalue::Use(end_operand.clone()),
+                );
+                self.cfg
+                    .terminate(edge, source_info, TerminatorKind::Goto { target: join });
+                // Within: as any `to`.
+                let mut first = vec![(BinOp::Lt, end_operand.clone(), len)];
+                if ty.is_signed_integer() {
+                    first.push((BinOp::Ge, end_operand.clone(), zero()));
+                }
+                let inside = self.assert_all(inside, first, AssertKind::RangeCheck, span);
+                self.cfg.push_assign(
+                    inside,
+                    source_info,
+                    after.into(),
+                    Rvalue::binary(BinOp::Add, end_operand, one),
+                );
+                self.cfg
+                    .terminate(inside, source_info, TerminatorKind::Goto { target: join });
+                (join, after)
+            }
             Some((end, true)) => {
                 // `to end`: `end` is an index, and `end + 1` cannot
                 // overflow once it is below the length.

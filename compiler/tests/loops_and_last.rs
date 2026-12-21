@@ -198,9 +198,14 @@ fn a_mut_loop_needs_a_writable_array() {
         "cannot take a mutable address through `&[2]u8`: `a` is read-only; make it `&mut [2]u8`",
         "in |a",
     );
-    // Through a `&mut`, or a temporary array: fine.
+    // Through a `&mut`: fine. An array literal is a temporary: the change
+    // would be lost.
     assert!(check("fn f(&mut [2]u8 a) { for &mut u8 x in a { x = 0; } }").is_ok());
-    assert!(check("fn f() { for &mut u8 x in [1, 2] { x = 0; } }").is_ok());
+    assert_error_at(
+        "fn f() { for &mut u8 x in [1, 2] { x = 0; } }",
+        "a `&mut` loop over a temporary array would lose the change; store it in a `var` first",
+        "[1, 2]",
+    );
 }
 
 #[test]
@@ -246,4 +251,29 @@ fn clauses_work_with_reference_loop_variables() {
         )
         .is_ok()
     );
+}
+
+#[test]
+fn a_mut_loop_over_a_temporary_array_would_lose_the_change() {
+    assert_error_at(
+        "fn mk() -> [3]i32 { return [1, 2, 3]; }\nfn f() { for &mut i32 x in mk() { x = 0; } }",
+        "a `&mut` loop over a temporary array would lose the change; store it in a `var` first",
+        "in |mk()",
+    );
+    // A shared loop over it reads it, and a result that refers to
+    // elements, a `[]mut` or a `&mut [N]T`, changes them where they are.
+    assert_checks("fn mk() -> [3]i32 { return [1, 2, 3]; }\nfn f() { for &i32 x in mk() { } }");
+    assert_checks(
+        "fn view([]mut i32 s) -> []mut i32 { return s; }\n\
+         fn whole(&mut [3]i32 a) -> &mut [3]i32 { return a; }\n\
+         fn f() { var [3]i32 a = [1, 2, 3]; for &mut i32 x in view(@a) { x = 0; } \
+         for &mut i32 x in whole(@a) { x = 1; } }",
+    );
+}
+
+#[track_caller]
+fn assert_checks(src: &str) {
+    if let Err(error) = check(src) {
+        panic!("{src}\n{error}");
+    }
 }

@@ -66,7 +66,11 @@ A string literal could take several types (`str`, `[]u8`, `[N]u8`), but
 that gives every string-literal argument the type `str`, including
 literals inside array, tuple and `if` arguments, is called. This is the
 literal's default, not a ranking of functions: a call that gives one
-literal `str` and another `[]u8` stays ambiguous.
+literal `str` and another `[]u8` stays ambiguous. What a literal holds
+never picks a function, except that a `[N]u8` needs exactly `N` bytes:
+`show("\xFF")` calls `show(str)` as any literal does, and is then an
+error, since `"\xFF"` is no UTF-8; a `[]u8` variable holding it calls
+`show([]u8)`.
 
 ```xe
 fn show(str text) { }
@@ -95,6 +99,16 @@ share a module. Methods overload the same way, by their parameters after
 the receiver: two methods of one name whose parameters differ only by
 `self`, `&self` or `&mut self` are a duplicate, since `x.f()` could not
 tell them apart. Properties cannot be overloaded.
+
+For the same reason, two functions whose parameters differ only in a
+`mut`, `&T` and `&mut T`, `[]T` and `[]mut T` or `*T` and `*mut T`, are an
+error where they are declared: a `&mut` argument fits a `&` parameter
+too, so no call could pick the `&` one. Give them two names:
+
+```xe fails
+fn get(&i32 r) -> i32 { return r; }
+fn get(&mut i32 r) -> i32 { return r; }   // error: `get(&i32)` and `get(&mut i32)` differ only in `mut`: an argument for the `mut` one fits the other too, so no call could choose; give them different names, as `get` and `get_mut`
+```
 
 The symbol of a function in a set of two or more carries its parameter
 types; see [Extern functions, symbols, and `print`](../reference/externs-mangling-and-print.md#internal-symbols).

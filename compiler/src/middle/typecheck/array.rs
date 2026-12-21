@@ -5,7 +5,7 @@ use num_bigint::BigInt;
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ops::{BinOp, CastKind, IndirectionKind};
-use crate::middle::thir::{Expr, ExprKind, Literal, RangeEnd, Stmt, StmtKind};
+use crate::middle::thir::{EmptyWalk, Expr, ExprKind, Literal, RangeEnd, Stmt, StmtKind};
 use crate::source::Span;
 use crate::types::{Mutability, Type};
 
@@ -220,6 +220,23 @@ impl FnCtxt<'_, '_> {
         let from_last = matches!(range.start.kind, Ast::Last);
         let to_end = range.inclusive && matches!(range.end.kind, Ast::Last);
         let check_bound = |cx: &mut Self, bound: &ast::Expr| {
+            // A bare `last` bound computes no `last` of no elements: the
+            // range is empty there.
+            if matches!(bound.kind, Ast::Last) {
+                match cx.lasts.last() {
+                    Some(LastOf::Array(_, 0)) => {
+                        return cx.int_literal(BigInt::from(0), Type::USize, bound.span);
+                    }
+                    Some(LastOf::Elements) => {
+                        return Ok(Expr {
+                            kind: ExprKind::LastIndex { or_zero: true },
+                            ty: Type::USize,
+                            span: bound.span,
+                        });
+                    }
+                    _ => {}
+                }
+            }
             let bound = cx.check_expr(bound, Some(&Type::ISize))?;
             if bound.ty.is_integer() {
                 Ok(bound)
@@ -330,7 +347,12 @@ impl FnCtxt<'_, '_> {
                 hull: Box::new(hull),
                 step: step.map(Box::new),
                 descending,
-                from_last: descending && from_last,
+                empty: match (descending, from_last, range.inclusive) {
+                    (false, _, _) => EmptyWalk::Hull,
+                    (true, true, _) => EmptyWalk::FromLast,
+                    (true, false, false) => EmptyWalk::Until,
+                    (true, false, true) => EmptyWalk::Hull,
+                },
                 range_span,
             },
             ty,

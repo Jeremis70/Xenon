@@ -569,7 +569,7 @@ fn index_text(index: &Expr) -> String {
     match &index.kind {
         ExprKind::Literal(Literal::Int(value)) => value.to_string(),
         ExprKind::Cast { operand, .. } => index_text(operand),
-        ExprKind::LastIndex => "last".to_owned(),
+        ExprKind::LastIndex { .. } => "last".to_owned(),
         _ => "..".to_owned(),
     }
 }

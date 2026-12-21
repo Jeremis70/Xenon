@@ -234,6 +234,28 @@ fn name_overloads(
                 });
             }
         }
+        // A `&mut T`, `[]mut T` or `*mut T` argument passes where the
+        // shared one is expected: overloads differing only there could not
+        // be told apart by any call.
+        let shared = |key: &[Type]| key.iter().map(shared_top).collect::<Vec<_>>();
+        for (index, &def) in set.iter().enumerate() {
+            if let Some(first) = keys[..index]
+                .iter()
+                .position(|key| shared(key) == shared(keys[index]))
+            {
+                let signature = |def: DefId, key: &[Type]| {
+                    let params: Vec<String> = key.iter().map(Type::to_string).collect();
+                    format!("{}({})", items[def].name, params.join(", "))
+                };
+                return Err(SemanticError::OverloadsDifferInMut {
+                    name: items[def].name.to_string(),
+                    first: signature(set[first], keys[first]),
+                    second: signature(def, keys[index]),
+                    first_span: items[set[first]].span,
+                    span: items[def].span,
+                });
+            }
+        }
         for (&def, key) in set.iter().zip(&keys) {
             if items[def].is_extern {
                 continue;
@@ -551,6 +573,10 @@ struct FnCtxt<'g, 'a> {
     lasts: Vec<LastOf>,
     /// The loop variables that hold a copy of an array's element.
     element_copies: std::collections::BTreeSet<BindingId>,
+    /// Whether an overload candidate is being tried: a string literal then
+    /// fits `str` whatever its bytes, so that their validity never picks a
+    /// candidate.
+    speculating: bool,
 }
 
 impl<'g, 'a> FnCtxt<'g, 'a> {
@@ -566,6 +592,7 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             loops: Vec::new(),
             lasts: Vec::new(),
             element_copies: std::collections::BTreeSet::new(),
+            speculating: false,
         }
     }
 
@@ -726,5 +753,14 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             (Some(first), Some(last)) => first.span.to(last.span),
             _ => fallback,
         }
+    }
+}
+
+/// `ty` with its outer reference or pointer, if any, made shared.
+fn shared_top(ty: &Type) -> Type {
+    match ty {
+        Type::Reference(inner, _) => Type::Reference(inner.clone(), Mutability::Not),
+        Type::Pointer(inner, _) => Type::Pointer(inner.clone(), Mutability::Not),
+        other => other.clone(),
     }
 }

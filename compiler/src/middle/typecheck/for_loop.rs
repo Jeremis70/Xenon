@@ -11,7 +11,8 @@ use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ids::BindingId;
 use crate::middle::ops::{BinOp, CastKind, IndirectionKind};
 use crate::middle::thir::{
-    BindingKind, Block, ConditionPlacement, Expr, ExprKind, Literal, LoopCondition, Stmt, StmtKind,
+    BindingKind, Block, ConditionPlacement, EmptyWalk, Expr, ExprKind, Literal, LoopCondition,
+    Stmt, StmtKind,
 };
 use crate::source::Span;
 use crate::types::{MAX_INT_WIDTH, Mutability, Type};
@@ -131,14 +132,14 @@ impl FnCtxt<'_, '_> {
         let (array, walk) = if super::range_place::is_range_place(value) {
             let sequence = self.check_sequence(value, super::expr::Access::Value, None)?;
             match sequence.kind {
-                // Down from a bare `last`, the loop refers to the walk
-                // itself, whose place is the range it lies in, empty on no
-                // elements.
+                // Down from a bare `last` or until its other bound, the
+                // loop refers to the walk itself, whose place is the range
+                // it lies in, which may be empty where its hull is not.
                 ExprKind::Walk {
                     hull,
                     step,
                     descending,
-                    from_last: true,
+                    empty: empty @ (EmptyWalk::FromLast | EmptyWalk::Until),
                     range_span,
                 } => (
                     Expr {
@@ -148,7 +149,7 @@ impl FnCtxt<'_, '_> {
                             hull,
                             step: None,
                             descending: false,
-                            from_last: true,
+                            empty,
                             range_span,
                         },
                     },
@@ -209,6 +210,16 @@ impl FnCtxt<'_, '_> {
         };
         // Changing the elements needs an array that can change. A copy of a
         // `&mut` writes through it, not into the array.
+        // An array value owns its elements, and nothing refers to it after
+        // the loop: changing them would be lost. A `[]mut` or `&mut [N]T`
+        // result refers to elements that outlive it.
+        if reference == Some(Mutability::Mut)
+            && walk.is_none()
+            && !array.is_place()
+            && matches!(array.ty, Type::Array(..))
+        {
+            return Err(SemanticError::MutLoopOverTemporary { span: value.span });
+        }
         if reference == Some(Mutability::Mut) && walk.is_some() {
             self.check_writable(&array, WriteAccess::Borrow, false)?;
         } else if reference == Some(Mutability::Mut) && array.ty.is_slice() {

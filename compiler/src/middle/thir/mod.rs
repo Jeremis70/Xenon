@@ -229,6 +229,21 @@ impl Expr {
 /// [`Index`](ExprKind::Index) of a place)
 /// denote memory locations; using one as a value reads it. Every other
 /// expression produces a value.
+/// What a walk down allows of no elements beyond what its hull does: an
+/// empty range is valid whenever its bounds are within the elements or at
+/// their end, which a hull ending at the walk's start cannot say alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyWalk {
+    /// Only what the hull allows.
+    Hull,
+    /// The walk starts at a bare `last`, and its hull runs to the end of the
+    /// elements: on none, it is empty rather than a trap.
+    FromLast,
+    /// `s until e` down, whose hull is `e + 1 to s`: with `s` equal to `e`
+    /// it is empty, even at the end of the elements.
+    Until,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     /// A constant of the expression's type.
@@ -269,16 +284,17 @@ pub enum ExprKind {
         hull: Box<Expr>,
         step: Option<Box<Expr>>,
         descending: bool,
-        /// The hull ends at the end of possibly empty elements because the
-        /// walk starts at `last`: on none, it is empty rather than a trap.
-        from_last: bool,
+        /// What the walk allows of no elements beyond what its hull does.
+        empty: EmptyWalk,
         /// The range as written, for messages.
         range_span: Span,
     },
     /// The last index of the elements in the innermost brackets around
     /// it, a `usize`: `last` in `s[last]` when `s` is a slice. MIR
-    /// construction checks that there are elements.
-    LastIndex,
+    /// construction checks that there are elements, unless `or_zero`: a
+    /// bare `last` bound of a range is 0 of none, so that the range is
+    /// empty there rather than a trap.
+    LastIndex { or_zero: bool },
     /// Builds a struct, the expression's type, from all of its fields.
     ///
     /// Each value is paired with the index of its field. The values are in

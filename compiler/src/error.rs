@@ -324,6 +324,18 @@ pub enum SemanticError {
         first_span: Span,
         span: Span,
     },
+    #[error(
+        "`{first}` and `{second}` differ only in `mut`: an argument for the `mut` one fits \
+         the other too, so no call could choose; give them different names, as `{name}` and \
+         `{name}_mut`"
+    )]
+    OverloadsDifferInMut {
+        name: String,
+        first: String,
+        second: String,
+        first_span: Span,
+        span: Span,
+    },
     #[error("function `{name}` is defined more than once")]
     DuplicateFunction {
         name: String,
@@ -548,7 +560,8 @@ pub enum SemanticError {
     StringLiteralNotMutable { span: Span },
     #[error(
         "a `str` must be valid UTF-8, and this literal is not (byte `\\x{byte:02X}`); \
-         give it the type `[]u8` to hold bytes"
+         give it the type `[]u8` to hold bytes; as an argument, pass a variable such as \
+         `let []u8 b = \"...\";`"
     )]
     StringNotUtf8 { byte: u8, span: Span },
     #[error(
@@ -570,6 +583,10 @@ pub enum SemanticError {
          range of"
     )]
     WalkIndexed { span: Span },
+    #[error(
+        "a `&mut` loop over a temporary array would lose the change; store it in a `var` first"
+    )]
+    MutLoopOverTemporary { span: Span },
     #[error("`{ty}` has no elements to copy, compare or walk one by one")]
     NotASequence { ty: Type, span: Span },
     #[error(
@@ -743,6 +760,7 @@ impl SemanticError {
             | SemanticError::TextRangeAsValue { span }
             | SemanticError::NotASequence { span, .. }
             | SemanticError::RangeAsValue { span }
+            | SemanticError::MutLoopOverTemporary { span }
             | SemanticError::RangeMember { span, .. }
             | SemanticError::WalkIndexed { span }
             | SemanticError::RangePlaceOfStr { span }
@@ -806,6 +824,7 @@ impl SemanticError {
             | SemanticError::PropertyCalled { span, .. }
             | SemanticError::DuplicateFunction { span, .. }
             | SemanticError::DuplicateOverload { span, .. }
+            | SemanticError::OverloadsDifferInMut { span, .. }
             | SemanticError::ConflictingExtern { span, .. }
             | SemanticError::ExternEntrySymbolConflict { span }
             | SemanticError::SymbolClash { span, .. }
@@ -857,6 +876,9 @@ impl SemanticError {
                 first_span, span, ..
             }
             | SemanticError::DuplicateOverload {
+                first_span, span, ..
+            }
+            | SemanticError::OverloadsDifferInMut {
                 first_span, span, ..
             }
             | SemanticError::DuplicateStruct {
