@@ -625,6 +625,12 @@ impl<'a> Parser<'a> {
         let token = self.peek().ok_or_else(|| self.error("expected type"))?;
         let start = token.span.start;
         let kind = match token.kind {
+            TokenKind::LBracket if self.nth_is(1, TokenKind::RBracket) => {
+                self.advance();
+                self.advance();
+                let mutability = self.parse_mutability();
+                TypeExprKind::Slice(Box::new(self.parse_type()?), mutability)
+            }
             TokenKind::LBracket => {
                 self.advance();
                 let length = self.expect(TokenKind::Int)?;

@@ -9,7 +9,7 @@ use num_bigint::BigInt;
 use crate::error::{SemanticError, SemanticResult, WriteAccess};
 use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ids::BindingId;
-use crate::middle::ops::{BinOp, IndirectionKind};
+use crate::middle::ops::{BinOp, CastKind, IndirectionKind};
 use crate::middle::thir::{
     BindingKind, Block, ConditionPlacement, Expr, ExprKind, Literal, LoopCondition, Stmt, StmtKind,
 };
@@ -19,7 +19,7 @@ use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 use super::FnCtxt;
 use super::expr::needs_context;
 use super::operator::{binary, widen};
-use super::place::deref_all;
+use super::place::{convert, deref_all};
 
 impl FnCtxt<'_, '_> {
     /// Checks a `for` loop, appending what it desugars to.
@@ -127,13 +127,17 @@ impl FnCtxt<'_, '_> {
             expected = literal_of(referent);
         }
         let array = self.check_expr(value, expected.as_ref())?;
-        let Type::Array(elem, len) = &array.ty else {
-            return Err(SemanticError::NotIterable {
-                ty: array.ty,
-                span: value.span,
-            });
+        // An array has its length in its type; a slice, at runtime.
+        let (elem, len) = match (&array.ty, array.ty.as_slice()) {
+            (Type::Array(elem, len), _) => ((**elem).clone(), Some(*len)),
+            (_, Some((elem, _))) => (elem.clone(), None),
+            _ => {
+                return Err(SemanticError::NotIterable {
+                    ty: array.ty,
+                    span: value.span,
+                });
+            }
         };
-        let (elem, len) = ((**elem).clone(), *len);
         // The written type picks what the loop variable is: the element
         // type, a copy of each element; `&E` or `&mut E`, a reference to
         // it. Nothing in the body decides it.
@@ -162,11 +166,31 @@ impl FnCtxt<'_, '_> {
         };
         // Changing the elements needs an array that can change. A copy of a
         // `&mut` writes through it, not into the array.
-        if reference == Some(Mutability::Mut) && array.is_place() {
+        if reference == Some(Mutability::Mut) && array.ty.is_slice() {
+            let elements = Expr {
+                ty: Type::Elements(Box::new(elem.clone())),
+                span: array.span,
+                kind: ExprKind::Deref(Box::new(array.clone())),
+            };
+            self.check_writable(&elements, WriteAccess::Borrow, false)?;
+        } else if reference == Some(Mutability::Mut) && array.is_place() {
             self.check_writable(&array, WriteAccess::Borrow, false)?;
         }
 
         let array = match &array.kind {
+            // A slice is copied, as a `[]T` unless the loop changes what it
+            // refers to: the copy borrows the elements for the whole loop.
+            _ if array.ty.is_slice() => {
+                let shared = !matches!(array.ty.as_slice(), Some((_, Mutability::Mut)));
+                let view_ty =
+                    Type::slice(elem.clone(), if shared { Mutability::Not } else { borrow });
+                let view = self.let_temp(convert(array, &view_ty), out);
+                Expr {
+                    ty: Type::Elements(Box::new(elem.clone())),
+                    span: value.span,
+                    kind: ExprKind::Deref(Box::new(self.read(view, value.span))),
+                }
+            }
             // A place is located once and reached through a reference,
             // without copying the array. The reference also borrows the
             // array for the whole loop: a shared one keeps the body from
@@ -191,7 +215,7 @@ impl FnCtxt<'_, '_> {
             }
         };
 
-        if len == 0 {
+        if len == Some(0) {
             // Nothing to walk, and no element to read: the body is checked
             // but never runs, so no loop is emitted. An element access here
             // would be reported as an index that is always out of bounds.
@@ -218,7 +242,30 @@ impl FnCtxt<'_, '_> {
         let index_ty = Type::UInt(self.target().pointer_width().max(32));
         let zero = self.int_literal(BigInt::ZERO, index_ty.clone(), span)?;
         let index = self.let_temp(zero, out);
-        let len = self.int_literal(BigInt::from(len), index_ty, span)?;
+        let len = match (len, &array.kind) {
+            (Some(len), _) => self.int_literal(BigInt::from(len), index_ty, span)?,
+            (None, ExprKind::Deref(view)) => {
+                let length = Expr {
+                    kind: ExprKind::Cast {
+                        kind: CastKind::SliceLength,
+                        operand: view.clone(),
+                    },
+                    ty: Type::USize,
+                    span,
+                };
+                let length = Expr {
+                    kind: ExprKind::Cast {
+                        kind: CastKind::IntToInt,
+                        operand: Box::new(length),
+                    },
+                    ty: index_ty,
+                    span,
+                };
+                let length = self.let_temp(length, out);
+                self.read(length, span)
+            }
+            (None, _) => unreachable!("a slice is read through its copy"),
+        };
         let condition = binary(BinOp::Lt, Type::Bool, self.read(index, span), len, span);
         let increment = vec![self.advance(index, &BigInt::from(1), false, span)];
         // The element is read where the array is named: the loop's use of

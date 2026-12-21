@@ -515,6 +515,8 @@ pub enum SemanticError {
     LastOutsideBrackets { span: Span },
     #[error("`last` has no value here: `{ty}` is empty")]
     LastOfEmpty { ty: Type, span: Span },
+    #[error("a slice is contiguous and ascending; loop over the range or copy it")]
+    SliceNotAscending { span: Span },
     #[error("{what} is not supported yet")]
     NotSupportedYet { what: &'static str, span: Span },
 }
@@ -558,6 +560,7 @@ impl WriteAccess {
     /// The message, with its fix, for changing `root` this way.
     pub fn message(&self, root: &WriteRoot) -> String {
         let made_mut = |ty: &Type| match ty {
+            Type::Reference(..) if let Some((elem, _)) = ty.as_slice() => format!("[]mut {elem}"),
             Type::Reference(inner, _) => format!("&mut {inner}"),
             Type::Pointer(inner, _) => format!("*mut {inner}"),
             other => other.to_string(),
@@ -648,6 +651,7 @@ impl SemanticError {
             | SemanticError::LastOutsideBrackets { span }
             | SemanticError::LastOfEmpty { span, .. }
             | SemanticError::NotSupportedYet { span, .. }
+            | SemanticError::SliceNotAscending { span }
             | SemanticError::TypeMismatch { span, .. }
             | SemanticError::ConditionNotBool { span, .. }
             | SemanticError::ReturnTypeMismatch { span, .. }

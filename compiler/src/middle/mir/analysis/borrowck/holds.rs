@@ -313,8 +313,10 @@ pub(super) struct Cx<'a> {
 
 impl Cx<'_> {
     /// The type of `place`, if it is well formed.
-    pub fn place_ty(&self, place: &Place) -> Option<&Type> {
-        place_ty(place, self.body, self.structs).ok()
+    pub fn place_ty(&self, place: &Place) -> Option<Type> {
+        place_ty(place, self.body, self.structs)
+            .ok()
+            .map(std::borrow::Cow::into_owned)
     }
 
     /// Whether `place` can hold a reference.
@@ -636,7 +638,8 @@ impl Cx<'_> {
                 // gone, and so are the loans taken through the references
                 // it held. A part at a runtime index may be any element:
                 // the value is only added.
-                let exact = self.mode == BorrowMode::Places && !path.contains(&Elem::AnyIndex);
+                let exact =
+                    self.mode == BorrowMode::Places && !path.iter().any(|elem| elem.is_inexact());
                 if exact {
                     self.split(holds, local, &path);
                     holds.remove_under(local, &path);

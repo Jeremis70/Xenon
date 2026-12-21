@@ -117,6 +117,15 @@ pub fn check_modules(
 /// `self` as a variable of this name, which no declaration can use.
 const SELF_NAME: &str = "self";
 
+/// What `last` refers to in the innermost `[]` around it.
+#[derive(Debug, Clone)]
+pub(super) enum LastOf {
+    /// An array of this type and length: `last` is a constant.
+    Array(Type, u32),
+    /// Elements whose length is known at runtime.
+    Elements,
+}
+
 /// The attribute marking the program entry point.
 const ENTRY_ATTRIBUTE: &str = "entry";
 
@@ -135,6 +144,9 @@ fn validate_extern_type(ty: &Type, is_result: bool, span: Span) -> SemanticResul
     let hint = match ty {
         Type::Int(width) => format!("no C equivalent; use i{} and `as`", c_integer_width(*width)),
         Type::UInt(width) => format!("no C equivalent; use u{} and `as`", c_integer_width(*width)),
+        Type::Reference(..) if ty.is_slice() => {
+            "pass `s.pointer` and `s.length` as separate arguments".to_owned()
+        }
         Type::Reference(..) => "use `*T` and pass `@x`".to_owned(),
         Type::Array(..) => "pass a raw pointer and an explicit count".to_owned(),
         Type::Tuple(_) if is_result => {
@@ -246,9 +258,10 @@ fn mangled_type(ty: &Type, structs: &StructItems<'_>, resolver: &Resolver<'_>) -
         Type::Pointer(pointee, mutability) => {
             format!("*{}{}", mutability_prefix(*mutability), inner(pointee))
         }
-        Type::Reference(referent, mutability) => {
-            format!("&{}{}", mutability_prefix(*mutability), inner(referent))
-        }
+        Type::Reference(referent, mutability) => match &**referent {
+            Type::Elements(elem) => format!("[]{}{}", mutability_prefix(*mutability), inner(elem)),
+            _ => format!("&{}{}", mutability_prefix(*mutability), inner(referent)),
+        },
         Type::Array(elem, len) => format!("[{len}]{}", inner(elem)),
         Type::Tuple(elems) if elems.len() == 1 => format!("({},)", inner(&elems[0])),
         Type::Tuple(elems) => format!(
@@ -533,7 +546,7 @@ struct FnCtxt<'g, 'a> {
     loops: Vec<LoopFrame>,
     /// The types of the bases of the `[]` being checked, innermost last,
     /// with their lengths: what `last` is the last index of.
-    lasts: Vec<(Type, u32)>,
+    lasts: Vec<LastOf>,
     /// The loop variables that hold a copy of an array's element.
     element_copies: std::collections::BTreeSet<BindingId>,
 }

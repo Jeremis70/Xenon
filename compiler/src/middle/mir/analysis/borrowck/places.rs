@@ -30,6 +30,40 @@ pub(super) enum Elem {
     AnyIndex,
     /// The element of an array at an index known at compile time.
     Index(u32),
+    /// Some elements of an array or of elements, whichever they are.
+    AnyRange,
+    /// The elements of an array or of elements from the first index up to
+    /// the second, exclusive, known at compile time.
+    Range(u32, u32),
+}
+
+impl Elem {
+    /// Whether this is one element of an array or of elements.
+    pub fn is_index(self) -> bool {
+        matches!(self, Elem::AnyIndex | Elem::Index(_))
+    }
+
+    /// Whether this is a range of elements.
+    pub fn is_range(self) -> bool {
+        matches!(self, Elem::AnyRange | Elem::Range(..))
+    }
+
+    /// Whether this step may stand for storage other than what it names
+    /// exactly: an element at a runtime index, or a range.
+    pub fn is_inexact(self) -> bool {
+        matches!(self, Elem::AnyIndex | Elem::AnyRange | Elem::Range(..))
+    }
+
+    /// The step an index or range taken inside this range comes to,
+    /// counted from the start of what this range is taken from.
+    fn inside(self, inner: Elem) -> Elem {
+        match (self, inner) {
+            (Elem::Range(start, _), Elem::Index(index)) => Elem::Index(start + index),
+            (Elem::Range(start, _), Elem::Range(from, to)) => Elem::Range(start + from, start + to),
+            (_, inner) if inner.is_index() => Elem::AnyIndex,
+            _ => Elem::AnyRange,
+        }
+    }
 }
 
 /// A place with array indices folded together.
@@ -43,19 +77,31 @@ pub(super) struct LoanPlace {
 
 impl LoanPlace {
     /// The place `place` refers to, with its indices folded.
+    ///
+    /// An index or range taken in a range is counted from the start of
+    /// what the range is taken from, so that it compares with the indices
+    /// and ranges taken there directly: `a[2 until 6][1]` is `a[3]`.
     pub fn of(place: &Place) -> Self {
+        let mut elems: Vec<Elem> = Vec::with_capacity(place.projection.len());
+        for elem in &place.projection {
+            let elem = match elem {
+                ProjectionElem::Deref => Elem::Deref,
+                ProjectionElem::Field(index) => Elem::Field(*index),
+                ProjectionElem::Index(_) => Elem::AnyIndex,
+                ProjectionElem::ConstantIndex(index) => Elem::Index(*index),
+                ProjectionElem::Subrange { .. } => Elem::AnyRange,
+                ProjectionElem::ConstantSubrange { start, end } => Elem::Range(*start, *end),
+            };
+            match elems.last_mut() {
+                Some(range) if range.is_range() && (elem.is_index() || elem.is_range()) => {
+                    *range = range.inside(elem);
+                }
+                _ => elems.push(elem),
+            }
+        }
         Self {
             local: place.local,
-            elems: place
-                .projection
-                .iter()
-                .map(|elem| match elem {
-                    ProjectionElem::Deref => Elem::Deref,
-                    ProjectionElem::Field(index) => Elem::Field(*index),
-                    ProjectionElem::Index(_) => Elem::AnyIndex,
-                    ProjectionElem::ConstantIndex(index) => Elem::Index(*index),
-                })
-                .collect(),
+            elems,
         }
     }
 
@@ -120,6 +166,13 @@ pub(super) type Path = Vec<Elem>;
 pub(super) fn disjoint(a: Elem, b: Elem) -> bool {
     match (a, b) {
         (Elem::Field(a), Elem::Field(b)) | (Elem::Index(a), Elem::Index(b)) => a != b,
+        // An empty range holds no storage.
+        (Elem::Range(start, end), _) | (_, Elem::Range(start, end)) if start == end => true,
+        (Elem::Range(start, end), Elem::Index(index))
+        | (Elem::Index(index), Elem::Range(start, end)) => index < start || index >= end,
+        (Elem::Range(a_start, a_end), Elem::Range(b_start, b_end)) => {
+            a_end <= b_start || b_end <= a_start
+        }
         _ => false,
     }
 }
@@ -153,7 +206,12 @@ pub(super) fn path_ty(ty: &Type, path: &[Elem], structs: &StructTable) -> Option
     for elem in path {
         ty = match (elem, &ty) {
             (Elem::Field(index), _) => structs.field_ty(&ty, *index)?.clone(),
-            (Elem::AnyIndex | Elem::Index(_), Type::Array(inner, _)) => (**inner).clone(),
+            (elem, Type::Array(inner, _) | Type::Elements(inner)) if elem.is_index() => {
+                (**inner).clone()
+            }
+            (elem, Type::Array(inner, _) | Type::Elements(inner)) if elem.is_range() => {
+                Type::Elements(inner.clone())
+            }
             _ => return None,
         };
     }
@@ -183,11 +241,18 @@ pub(super) fn constant_indices(
     }
     impl MutVisitor for Rewrite {
         fn visit_projection_elem(&mut self, elem: &mut ProjectionElem, _location: Location) {
-            if let ProjectionElem::Index(local) = *elem
-                && let Some(index) = self.known[local]
-            {
-                *elem = ProjectionElem::ConstantIndex(index);
-                self.changed = true;
+            match *elem {
+                ProjectionElem::Index(local) if let Some(index) = self.known[local] => {
+                    *elem = ProjectionElem::ConstantIndex(index);
+                    self.changed = true;
+                }
+                ProjectionElem::Subrange { start, end }
+                    if let (Some(start), Some(end)) = (self.known[start], self.known[end]) =>
+                {
+                    *elem = ProjectionElem::ConstantSubrange { start, end };
+                    self.changed = true;
+                }
+                _ => {}
             }
         }
     }
@@ -226,6 +291,7 @@ pub(super) fn mut_reference_paths(ty: &Type, structs: &StructTable) -> Vec<Vec<E
     match ty {
         Type::Reference(_, mutability) if mutability.is_mut() => vec![Vec::new()],
         Type::Array(elem, len) if *len > 0 => prefixed(Elem::AnyIndex, elem).collect(),
+        Type::Elements(elem) => prefixed(Elem::AnyIndex, elem).collect(),
         Type::Tuple(_) | Type::Struct(_) => structs
             .field_tys(ty)
             .unwrap_or_default()
@@ -251,7 +317,7 @@ pub(super) fn may_receive_references(ty: &Type, structs: &StructTable) -> bool {
         Type::Reference(inner, mutability) => {
             mutability.is_mut() && inner.contains_reference(structs)
         }
-        Type::Array(elem, _) => may_receive_references(elem, structs),
+        Type::Array(elem, _) | Type::Elements(elem) => may_receive_references(elem, structs),
         Type::Tuple(_) | Type::Struct(_) => structs
             .field_tys(ty)
             .unwrap_or_default()
@@ -365,9 +431,23 @@ impl<'a> Namer<'a> {
                         _ => format!("{text}[_]"),
                     };
                     match ty {
-                        Type::Array(elem, _) => ty = elem,
+                        Type::Array(elem, _) | Type::Elements(elem) => ty = elem,
                         _ => return Some(text),
                     }
+                }
+                // What follows a range counts from its start: name the
+                // range alone.
+                Elem::AnyRange | Elem::Range(..) => {
+                    // All the elements of an array: the array itself.
+                    if let (Elem::Range(0, end), Type::Array(_, len)) = (elem, ty)
+                        && end == len
+                    {
+                        return Some(text);
+                    }
+                    return Some(match elem {
+                        Elem::Range(start, end) => format!("{text}[{start} until {end}]"),
+                        _ => format!("{text}[_ until _]"),
+                    });
                 }
             }
         }
@@ -384,6 +464,8 @@ impl fmt::Display for LoanPlace {
                 Elem::Field(index) => format!("{text}.{index}"),
                 Elem::AnyIndex => format!("{text}[_]"),
                 Elem::Index(index) => format!("{text}[{index}]"),
+                Elem::AnyRange => format!("{text}[_.._]"),
+                Elem::Range(start, end) => format!("{text}[{start}..{end}]"),
             };
         }
         f.write_str(&text)

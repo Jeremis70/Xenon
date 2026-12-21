@@ -9,6 +9,8 @@
 //! identical types (except shift amounts): any implicit conversions of the
 //! source language are made explicit as casts before MIR is built.
 
+use std::borrow::Cow;
+
 use thiserror::Error;
 
 use crate::index::IndexVec;
@@ -80,57 +82,91 @@ pub enum TypingError {
     },
 }
 
-/// The type of the value stored at `place`.
+/// The type of the value stored at `place`. Only a range of elements has
+/// a type no local or constant stores.
 pub fn place_ty<'a>(
     place: &Place,
     decls: &'a impl HasLocalDecls,
     structs: &'a StructTable,
-) -> Result<&'a Type, TypingError> {
-    let mut ty = &decls
-        .local_decls()
-        .get(place.local)
-        .ok_or(TypingError::UnknownLocal(place.local))?
-        .ty;
+) -> Result<Cow<'a, Type>, TypingError> {
+    let mut ty = Cow::Borrowed(
+        &decls
+            .local_decls()
+            .get(place.local)
+            .ok_or(TypingError::UnknownLocal(place.local))?
+            .ty,
+    );
     for elem in &place.projection {
-        ty = match elem {
-            ProjectionElem::Deref => ty
-                .pointee()
-                .ok_or_else(|| TypingError::DerefOfNonPointer(ty.clone()))?,
-            ProjectionElem::Field(index) => {
-                structs
-                    .field_ty(ty, *index)
-                    .ok_or_else(|| TypingError::InvalidField {
-                        ty: ty.clone(),
-                        index: *index,
-                    })?
-            }
-            ProjectionElem::Index(index) => {
-                let index_ty = &decls
-                    .local_decls()
-                    .get(*index)
-                    .ok_or(TypingError::UnknownLocal(*index))?
-                    .ty;
-                if !index_ty.is_integer() {
-                    return Err(TypingError::InvalidIndex(index_ty.clone()));
-                }
-                match ty {
-                    Type::Array(elem, _) => elem,
-                    _ => return Err(TypingError::IndexOfNonArray(ty.clone())),
-                }
-            }
-            ProjectionElem::ConstantIndex(index) => match ty {
-                Type::Array(elem, len) if index < len => elem,
-                Type::Array(..) => {
-                    return Err(TypingError::InvalidField {
-                        ty: ty.clone(),
-                        index: *index,
-                    });
-                }
-                _ => return Err(TypingError::IndexOfNonArray(ty.clone())),
-            },
+        ty = match ty {
+            Cow::Borrowed(ty) => projection_ty(ty, elem, decls, structs)?,
+            Cow::Owned(ty) => Cow::Owned(projection_ty(&ty, elem, decls, structs)?.into_owned()),
         };
     }
     Ok(ty)
+}
+
+/// The type of `elem` applied to a place of type `ty`.
+fn projection_ty<'a>(
+    ty: &'a Type,
+    elem: &ProjectionElem,
+    decls: &impl HasLocalDecls,
+    structs: &'a StructTable,
+) -> Result<Cow<'a, Type>, TypingError> {
+    for index in elem.index_locals() {
+        let index_ty = &decls
+            .local_decls()
+            .get(index)
+            .ok_or(TypingError::UnknownLocal(index))?
+            .ty;
+        if !index_ty.is_integer() {
+            return Err(TypingError::InvalidIndex(index_ty.clone()));
+        }
+    }
+    Ok(match elem {
+        ProjectionElem::Deref => Cow::Borrowed(
+            ty.pointee()
+                .ok_or_else(|| TypingError::DerefOfNonPointer(ty.clone()))?,
+        ),
+        ProjectionElem::Field(index) => {
+            Cow::Borrowed(structs.field_ty(ty, *index).ok_or_else(|| {
+                TypingError::InvalidField {
+                    ty: ty.clone(),
+                    index: *index,
+                }
+            })?)
+        }
+        ProjectionElem::Index(_) => Cow::Borrowed(
+            ty.elem_ty()
+                .ok_or_else(|| TypingError::IndexOfNonArray(ty.clone()))?,
+        ),
+        ProjectionElem::ConstantIndex(index) => match ty {
+            Type::Array(elem, len) if index < len => Cow::Borrowed(elem),
+            Type::Array(..) => {
+                return Err(TypingError::InvalidField {
+                    ty: ty.clone(),
+                    index: *index,
+                });
+            }
+            Type::Elements(elem) => Cow::Borrowed(elem),
+            _ => return Err(TypingError::IndexOfNonArray(ty.clone())),
+        },
+        ProjectionElem::Subrange { .. } => match ty {
+            Type::Elements(_) => Cow::Borrowed(ty),
+            Type::Array(elem, _) => Cow::Owned(Type::Elements(elem.clone())),
+            _ => return Err(TypingError::IndexOfNonArray(ty.clone())),
+        },
+        ProjectionElem::ConstantSubrange { start, end } => match ty {
+            Type::Array(_, len) if start > end || end > len => {
+                return Err(TypingError::InvalidField {
+                    ty: ty.clone(),
+                    index: *end,
+                });
+            }
+            Type::Elements(_) => Cow::Borrowed(ty),
+            Type::Array(elem, _) => Cow::Owned(Type::Elements(elem.clone())),
+            _ => return Err(TypingError::IndexOfNonArray(ty.clone())),
+        },
+    })
 }
 
 /// The type of the value produced by `operand`.
@@ -138,10 +174,10 @@ pub fn operand_ty<'a>(
     operand: &'a Operand,
     decls: &'a impl HasLocalDecls,
     structs: &'a StructTable,
-) -> Result<&'a Type, TypingError> {
+) -> Result<Cow<'a, Type>, TypingError> {
     match operand {
         Operand::Copy(place) => place_ty(place, decls, structs),
-        Operand::Constant(constant) => Ok(&constant.ty),
+        Operand::Constant(constant) => Ok(Cow::Borrowed(&constant.ty)),
     }
 }
 
@@ -152,12 +188,12 @@ pub fn rvalue_ty(
     structs: &StructTable,
 ) -> Result<Type, TypingError> {
     match rvalue {
-        Rvalue::Use(operand) => operand_ty(operand, decls, structs).cloned(),
-        Rvalue::UnaryOp(op, operand) => unary_op_ty(*op, operand_ty(operand, decls, structs)?),
+        Rvalue::Use(operand) => operand_ty(operand, decls, structs).map(Cow::into_owned),
+        Rvalue::UnaryOp(op, operand) => unary_op_ty(*op, &*operand_ty(operand, decls, structs)?),
         Rvalue::BinaryOp(op, operands) => binary_op_ty(
             *op,
-            operand_ty(&operands.0, decls, structs)?,
-            operand_ty(&operands.1, decls, structs)?,
+            &*operand_ty(&operands.0, decls, structs)?,
+            &*operand_ty(&operands.1, decls, structs)?,
         ),
         Rvalue::Overflows(op, operands) => {
             let lhs = operand_ty(&operands.0, decls, structs)?;
@@ -165,32 +201,32 @@ pub fn rvalue_ty(
             if !op.is_overflow_checkable() {
                 return Err(TypingError::UncheckableOverflowOp(*op));
             }
-            binary_op_ty(*op, lhs, rhs)?;
+            binary_op_ty(*op, &lhs, &rhs)?;
             if !lhs.is_integer() {
                 return Err(TypingError::InvalidBinaryOperand {
                     op: *op,
-                    ty: lhs.clone(),
+                    ty: lhs.into_owned(),
                 });
             }
             Ok(Type::Bool)
         }
         Rvalue::Cast(kind, operand, target) => {
             let source = operand_ty(operand, decls, structs)?;
-            check_cast(*kind, source, target)?;
+            check_cast(*kind, &source, target)?;
             Ok(target.clone())
         }
         Rvalue::CastLoses(kind, operand, target) => {
             let source = operand_ty(operand, decls, structs)?;
-            check_cast(*kind, source, target)?;
+            check_cast(*kind, &source, target)?;
             Ok(Type::Bool)
         }
         Rvalue::AddressOf(kind, mutability, place) => {
-            Ok(kind.pointer_to(place_ty(place, decls, structs)?.clone(), *mutability))
+            Ok(kind.pointer_to(place_ty(place, decls, structs)?.into_owned(), *mutability))
         }
         Rvalue::Aggregate(AggregateKind::Tuple, operands) => Ok(Type::Tuple(
             operands
                 .iter()
-                .map(|operand| operand_ty(operand, decls, structs).cloned())
+                .map(|operand| operand_ty(operand, decls, structs).map(Cow::into_owned))
                 .collect::<Result<_, _>>()?,
         )),
         Rvalue::Aggregate(AggregateKind::Array(elem, len), operands) => {
@@ -199,7 +235,7 @@ pub fn rvalue_ty(
                 return Err(TypingError::InvalidAggregate(ty));
             }
             for operand in operands {
-                if operand_ty(operand, decls, structs)? != elem.as_ref() {
+                if *operand_ty(operand, decls, structs)? != **elem {
                     return Err(TypingError::InvalidAggregate(ty));
                 }
             }
@@ -344,6 +380,13 @@ pub fn check_cast(kind: CastKind, from: &Type, to: &Type) -> Result<(), TypingEr
         CastKind::PtrToPtr => from.is_indirect() && to.is_indirect(),
         CastKind::PtrToInt => from.is_indirect() && *to == Type::USize,
         CastKind::IntToPtr => *from == Type::USize && to.is_indirect(),
+        CastKind::SliceLength => from.is_slice() && *to == Type::USize,
+        CastKind::SlicePointer => match (from.as_slice(), to) {
+            (Some((elem, from_mut)), Type::Pointer(pointee, to_mut)) => {
+                **pointee == *elem && (from_mut.is_mut() || !to_mut.is_mut())
+            }
+            _ => false,
+        },
     };
     if valid {
         Ok(())

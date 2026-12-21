@@ -118,10 +118,12 @@ impl Visitor for PlaceUses {
     }
 
     fn visit_place(&mut self, place: &Place, context: PlaceContext, _location: Location) {
-        for elem in &place.projection {
-            if let ProjectionElem::Index(index) = elem {
-                self.uses.push((*index, Path::new()));
-            }
+        for index in place
+            .projection
+            .iter()
+            .flat_map(ProjectionElem::index_locals)
+        {
+            self.uses.push((index, Path::new()));
         }
         let elems = LoanPlace::of(place).elems;
         let indirect = elems.contains(&Elem::Deref);
@@ -139,7 +141,7 @@ impl Visitor for PlaceUses {
                     self.defs.push((place.local, Path::new()));
                 } else if self.mode == BorrowMode::Whole {
                     self.read(place.local, Path::new());
-                } else if !elems.contains(&Elem::AnyIndex) {
+                } else if !elems.iter().any(|elem| elem.is_inexact()) {
                     self.defs.push((place.local, elems));
                 }
                 // An element at a runtime index is neither read nor known

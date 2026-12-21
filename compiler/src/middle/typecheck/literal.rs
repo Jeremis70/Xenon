@@ -49,7 +49,7 @@ impl LiteralClass {
 pub(super) fn literal_class(expr: &Expr) -> Option<LiteralClass> {
     match &expr.kind {
         // `last` in the `[]` of an array is a constant index.
-        ExprKind::Int(_) | ExprKind::Last => Some(LiteralClass::Int),
+        ExprKind::Int(_) => Some(LiteralClass::Int),
         ExprKind::Float(_) => Some(LiteralClass::Float),
         ExprKind::UnaryOp {
             op: UnaryOp::Neg,

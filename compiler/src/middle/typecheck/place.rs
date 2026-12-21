@@ -17,7 +17,7 @@ use crate::error::{SemanticError, SemanticResult, WriteAccess, WriteRoot};
 use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ids::BindingId;
 use crate::middle::ops::{CastKind, IndirectionKind};
-use crate::middle::thir::{BindingKind, Expr, ExprKind, Literal};
+use crate::middle::thir::{BindingKind, Expr, ExprKind, Literal, RangeEnd};
 use crate::source::Span;
 use crate::types::Type;
 
@@ -25,10 +25,13 @@ use super::expr::{if_else, needs_context};
 use super::{FnCtxt, SELF_NAME};
 
 /// The types reached from `ty` by following references one at a time: `ty`
-/// itself, then what it refers to, down to a type that is not a reference.
+/// itself, then what it refers to, down to a type that is not a reference
+/// or to a slice, whose elements are no value.
 pub(super) fn levels(ty: &Type) -> Vec<Type> {
     let mut levels = vec![ty.clone()];
-    while let Type::Reference(inner, _) = levels.last().expect("never empty") {
+    while let Type::Reference(inner, _) = levels.last().expect("never empty")
+        && !matches!(**inner, Type::Elements(_))
+    {
         let inner = (**inner).clone();
         levels.push(inner);
     }
@@ -56,12 +59,23 @@ pub(super) fn deref_n(mut expr: Expr, count: usize) -> Expr {
 }
 
 /// Follows every reference from `expr`, down to a value that is not a
-/// reference. Pointers are never followed implicitly.
+/// reference, or to a slice. Pointers are never followed implicitly.
 pub(super) fn deref_all(mut expr: Expr) -> Expr {
-    while matches!(expr.ty, Type::Reference(..)) {
+    while matches!(expr.ty, Type::Reference(..)) && !expr.ty.is_slice() {
         expr = deref_once(expr);
     }
     expr
+}
+
+/// [`deref_all`], then into the elements of a slice: the base of an index
+/// or a range.
+pub(super) fn deref_to_elements(expr: Expr) -> Expr {
+    let expr = deref_all(expr);
+    if expr.ty.is_slice() {
+        deref_once(expr)
+    } else {
+        expr
+    }
 }
 
 /// Follows references from `expr` until its type is `expected` or converts
@@ -90,12 +104,45 @@ pub(super) fn convert(expr: Expr, expected: &Type) -> Expr {
     if !expr.ty.coerces_to(expected) {
         return expr;
     }
+    if expr.ty.unsizes_to(expected) {
+        // `&[N]T` to `[]T`: a slice of the whole array.
+        let span = expr.span;
+        return Expr {
+            ty: expected.clone(),
+            span,
+            kind: ExprKind::AddressOf {
+                kind: IndirectionKind::Reference,
+                place: Box::new(whole_range(deref_once(expr))),
+                two_phase: false,
+            },
+        };
+    }
     Expr {
         ty: expected.clone(),
         span: expr.span,
         kind: ExprKind::Cast {
             kind: CastKind::PtrToPtr,
             operand: Box::new(expr),
+        },
+    }
+}
+
+/// All the elements of `array`, an array place: what a slice of the whole
+/// array refers to.
+pub(super) fn whole_range(array: Expr) -> Expr {
+    let span = array.span;
+    let elem = array.ty.elem_ty().cloned().expect("an array");
+    Expr {
+        ty: Type::Elements(Box::new(elem)),
+        span,
+        kind: ExprKind::Range {
+            start: Box::new(Expr {
+                kind: ExprKind::Literal(Literal::Int(0.into())),
+                ty: Type::UInt(32),
+                span,
+            }),
+            base: Box::new(array),
+            end: RangeEnd::Length,
         },
     }
 }
@@ -142,6 +189,18 @@ impl FnCtxt<'_, '_> {
             Some(Type::Reference(_, mutability)) => (IndirectionKind::Reference, *mutability),
             Some(Type::Pointer(_, mutability)) => (IndirectionKind::Pointer, *mutability),
             _ => return Err(SemanticError::AddressOfWithoutType { span }),
+        };
+        // A slice refers to elements: those of an array, or a range.
+        let place = match expected.and_then(Type::as_slice) {
+            Some((elem, _)) => {
+                let elements = deref_to_elements(place.clone());
+                match &elements.ty {
+                    Type::Array(inner, _) if **inner == *elem => whole_range(elements),
+                    Type::Elements(_) => elements,
+                    _ => place,
+                }
+            }
+            None => place,
         };
         if mutability.is_mut() {
             self.check_writable(&place, WriteAccess::Borrow, false)?;
@@ -379,7 +438,9 @@ impl FnCtxt<'_, '_> {
                     binding_data.mutability.is_mut() || (initializing && binding_data.deferred);
                 (!writable).then_some(Blame::Binding(*binding))
             }
-            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.blame(base, false),
+            ExprKind::Field { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::Range { base, .. } => self.blame(base, false),
             ExprKind::Deref(pointer) => self.blame_deref(pointer),
             _ => None,
         }
@@ -402,7 +463,9 @@ impl FnCtxt<'_, '_> {
     /// The read-only references crossed to read the reference `expr`.
     fn blame_reached<'e>(&self, expr: &'e Expr) -> Option<Blame<'e>> {
         match &expr.kind {
-            ExprKind::Field { base, .. } | ExprKind::Index { base, .. } => self.blame_reached(base),
+            ExprKind::Field { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::Range { base, .. } => self.blame_reached(base),
             ExprKind::Deref(pointer) => self.blame_deref(pointer),
             _ => None,
         }
@@ -453,15 +516,15 @@ impl FnCtxt<'_, '_> {
                 format!("{}.{name}", self.place_text(base))
             }
             ExprKind::Index { base, index } => {
-                let index = match &index.kind {
-                    ExprKind::Literal(Literal::Int(value)) => value.to_string(),
-                    ExprKind::Cast { operand, .. } => match &operand.kind {
-                        ExprKind::Literal(Literal::Int(value)) => value.to_string(),
-                        _ => "..".to_owned(),
-                    },
-                    _ => "..".to_owned(),
+                format!("{}[{}]", self.place_text(base), index_text(index))
+            }
+            ExprKind::Range { base, start, end } => {
+                let end = match end {
+                    RangeEnd::Exclusive(end) => format!("until {}", index_text(end)),
+                    RangeEnd::Inclusive(end) => format!("to {}", index_text(end)),
+                    RangeEnd::Length => "to last".to_owned(),
                 };
-                format!("{}[{index}]", self.place_text(base))
+                format!("{}[{} {end}]", self.place_text(base), index_text(start))
             }
             ExprKind::Deref(pointer) => match pointer.ty {
                 Type::Reference(..) => self.place_text(pointer),
@@ -469,5 +532,15 @@ impl FnCtxt<'_, '_> {
             },
             _ => "..".to_owned(),
         }
+    }
+}
+
+/// An index as the source wrote it when it is a constant, else `..`.
+fn index_text(index: &Expr) -> String {
+    match &index.kind {
+        ExprKind::Literal(Literal::Int(value)) => value.to_string(),
+        ExprKind::Cast { operand, .. } => index_text(operand),
+        ExprKind::LastIndex => "last".to_owned(),
+        _ => "..".to_owned(),
     }
 }

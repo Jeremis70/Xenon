@@ -12,8 +12,8 @@ use crate::middle::ops::IndirectionKind;
 use crate::types::Type;
 
 use super::{
-    Block, ConditionPlacement, Expr, ExprKind, Function, Literal, LoopCondition, Stmt, StmtKind,
-    ThirProgram,
+    Block, ConditionPlacement, Expr, ExprKind, Function, Literal, LoopCondition, RangeEnd, Stmt,
+    StmtKind, ThirProgram,
 };
 
 const INDENT: &str = "    ";
@@ -194,6 +194,24 @@ impl Printer<'_> {
                 self.expr(index)?;
                 self.out.write_str("]")
             }
+            ExprKind::Range { base, start, end } => {
+                self.expr(base)?;
+                self.out.write_str("[")?;
+                self.expr(start)?;
+                match end {
+                    RangeEnd::Exclusive(end) => {
+                        self.out.write_str(" until ")?;
+                        self.expr(end)?;
+                    }
+                    RangeEnd::Inclusive(end) => {
+                        self.out.write_str(" to ")?;
+                        self.expr(end)?;
+                    }
+                    RangeEnd::Length => self.out.write_str(" to last")?,
+                }
+                self.out.write_str("]")
+            }
+            ExprKind::LastIndex => self.out.write_str("last"),
             ExprKind::Struct { fields } => {
                 let def = match &expr.ty {
                     Type::Struct(struct_ty) => self.program.structs.get(struct_ty.id),

@@ -224,6 +224,11 @@ pub enum AssertKind {
     LossyCast,
     /// An array index is negative or not smaller than its length.
     BoundsCheck,
+    /// A range of elements does not lie within its array or slice, or
+    /// ends before it starts.
+    RangeCheck,
+    /// `last` of something with no elements.
+    LastOfEmpty,
 }
 
 impl AssertKind {
@@ -231,6 +236,8 @@ impl AssertKind {
     pub fn description(&self) -> &'static str {
         match self {
             AssertKind::BoundsCheck => "array index out of bounds",
+            AssertKind::RangeCheck => "range out of bounds",
+            AssertKind::LastOfEmpty => "`last` of an empty slice",
             AssertKind::Overflow(BinOp::Add) => "attempt to add with overflow",
             AssertKind::Overflow(BinOp::Sub) => "attempt to subtract with overflow",
             AssertKind::Overflow(BinOp::Mul) => "attempt to multiply with overflow",
@@ -323,6 +330,24 @@ pub enum ProjectionElem {
     Index(Local),
     /// Selects an array element with a compile-time index.
     ConstantIndex(u32),
+    /// Selects the elements from `start` up to `end`, exclusive, of an
+    /// array or of elements, as elements; construction must guard the
+    /// bounds. Both locals hold integers of one type.
+    Subrange { start: Local, end: Local },
+    /// [`ProjectionElem::Subrange`] with bounds known at compile time.
+    ConstantSubrange { start: u32, end: u32 },
+}
+
+impl ProjectionElem {
+    /// The locals the projection reads: an index or the bounds of a range.
+    pub fn index_locals(&self) -> impl Iterator<Item = Local> {
+        let (first, second) = match *self {
+            ProjectionElem::Index(index) => (Some(index), None),
+            ProjectionElem::Subrange { start, end } => (Some(start), Some(end)),
+            _ => (None, None),
+        };
+        first.into_iter().chain(second)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +594,10 @@ impl fmt::Display for Place {
                 ProjectionElem::Field(index) => format!("{text}.{index}"),
                 ProjectionElem::Index(index) => format!("{text}[{index}]"),
                 ProjectionElem::ConstantIndex(index) => format!("{text}[{index}]"),
+                ProjectionElem::Subrange { start, end } => format!("{text}[{start}..{end}]"),
+                ProjectionElem::ConstantSubrange { start, end } => {
+                    format!("{text}[{start}..{end}]")
+                }
             };
         }
         f.write_str(&text)

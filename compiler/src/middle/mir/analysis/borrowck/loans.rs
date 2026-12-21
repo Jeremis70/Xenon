@@ -842,14 +842,15 @@ pub(super) fn reborrow_plan(
     let Ok(ty) = place_ty(place, body, structs) else {
         return Vec::new();
     };
-    match (ty, cast) {
-        (_, Some(Type::Pointer(..))) => Vec::new(),
+    match (&*ty, cast) {
+        // Only a reference keeps what a copy of a reference refers to.
+        (_, Some(target)) if !matches!(target, Type::Reference(..)) => Vec::new(),
         (Type::Reference(_, from), Some(Type::Reference(_, to)))
             if from.is_mut() && !to.is_mut() =>
         {
             vec![(Vec::new(), LoanKind::Shared)]
         }
-        _ => mut_reference_paths(ty, structs)
+        _ => mut_reference_paths(&ty, structs)
             .into_iter()
             .map(|path| (path, LoanKind::Mut))
             .collect(),
