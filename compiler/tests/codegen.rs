@@ -942,9 +942,15 @@ fn function_ir<'a>(ir: &'a str, name: &str) -> &'a str {
     let start = ir
         .find(&format!("@xe.app.{name}("))
         .unwrap_or_else(|| panic!("no function `{name}` in\n{ir}"));
-    let end = ir[start..]
-        .find("\n}\n")
-        .map_or(ir.len(), |end| start + end);
+    // The first line that closes a body, whatever the line endings: the
+    // IR file has `\r\n` on Windows.
+    let mut end = start;
+    for line in ir[start..].split_inclusive('\n') {
+        if line.trim_end() == "}" {
+            break;
+        }
+        end += line.len();
+    }
     &ir[start..end]
 }
 
