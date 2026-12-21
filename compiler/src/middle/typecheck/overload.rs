@@ -7,10 +7,21 @@
 //! ([`needs_context`]) must be able to take the parameter's type. Exactly
 //! one candidate may remain.
 //!
+//! Every argument, and every part of an argument that takes its type from
+//! context that has a type of its own (an element of a tuple or array, the
+//! condition or a branch of a conditional, an operand such as `n` in
+//! `1 << n`, the place of `@place`), is typed once, without an expected
+//! type, before any candidate is tried. The checker reuses those for the
+//! rest of the resolution: trying a candidate only types the literals and
+//! puts the parts together, so nested overloaded calls are checked once
+//! however many candidates each level tries.
+//!
 //! An argument that takes its type from context is tried against each
 //! candidate by the real checker, in a mode that commits nothing: the
-//! bindings, scopes and import marks it would make are discarded. Every
-//! other argument is typed once, without an expected type.
+//! bindings, scopes and import marks it would make are discarded. Marking
+//! the imports the parts use while they are typed first is right: they
+//! belong to the call whichever candidate wins. The winner's arguments are
+//! checked for real before resolution ends.
 
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast;
@@ -77,10 +88,30 @@ impl FnCtxt<'_, '_> {
                 typed: args.iter().map(|_| None).collect(),
             });
         }
+        let mut kept = Vec::new();
+        let resolved = self.resolve_among(set, name, skip_receiver, args, span, &mut kept);
+        for key in kept {
+            self.typed_once.remove(&key);
+        }
+        resolved
+    }
+
+    /// [`Self::resolve_overload`] for a set of several functions, keeping
+    /// the parts it types once under the keys it adds to `kept`.
+    fn resolve_among(
+        &mut self,
+        set: &[DefId],
+        name: &str,
+        skip_receiver: bool,
+        args: &[ast::Expr],
+        span: Span,
+        kept: &mut Vec<(usize, bool)>,
+    ) -> SemanticResult<Resolved> {
         let typed = args
             .iter()
             .map(|arg| {
                 Ok(if needs_context(arg) {
+                    self.type_parts(arg, kept)?;
                     Arg::Context
                 } else {
                     Arg::Typed(self.check_expr_raw(arg, None)?)
@@ -128,14 +159,19 @@ impl FnCtxt<'_, '_> {
         match survivors.as_slice() {
             [callee] => {
                 let params = self.written_params(*callee, skip_receiver).to_vec();
+                // The context arguments are checked here, while their parts
+                // are still kept.
                 let typed = typed
                     .into_iter()
+                    .zip(args)
                     .zip(&params)
-                    .map(|(arg, param)| match arg {
-                        Arg::Typed(expr) => Some(convert(deref_to(expr, Some(param)), param)),
-                        Arg::Context => None,
+                    .map(|((typed, arg), param)| {
+                        Ok(Some(match typed {
+                            Arg::Typed(expr) => convert(deref_to(expr, Some(param)), param),
+                            Arg::Context => self.check_expr_has_type(arg, param)?,
+                        }))
                     })
-                    .collect();
+                    .collect::<SemanticResult<_>>()?;
                 Ok(Resolved {
                     callee: *callee,
                     typed,
@@ -216,6 +252,54 @@ impl FnCtxt<'_, '_> {
                      expect it"
                 .to_owned(),
         }
+    }
+
+    /// Types once each part of `expr`, which takes its type from context,
+    /// that has a type of its own, and keeps it for the checker, adding its
+    /// key to `kept`. The literals are left to be typed per candidate.
+    fn type_parts(
+        &mut self,
+        expr: &ast::Expr,
+        kept: &mut Vec<(usize, bool)>,
+    ) -> SemanticResult<()> {
+        use ast::ExprKind as Ast;
+        let key = |expr: &ast::Expr, place: bool| (std::ptr::from_ref(expr) as usize, place);
+        if !needs_context(expr) {
+            let typed = self.check_expr_raw(expr, None)?;
+            self.typed_once.insert(key(expr, false), typed);
+            kept.push(key(expr, false));
+            return Ok(());
+        }
+        match &expr.kind {
+            Ast::Tuple(elems) | Ast::Array(elems) => {
+                for elem in elems {
+                    self.type_parts(elem, kept)?;
+                }
+            }
+            Ast::IfElse {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                self.type_parts(condition, kept)?;
+                self.type_parts(then_branch, kept)?;
+                self.type_parts(else_branch, kept)?;
+            }
+            Ast::BinOp { lhs, rhs, .. } => {
+                self.type_parts(lhs, kept)?;
+                self.type_parts(rhs, kept)?;
+            }
+            Ast::Group(inner) | Ast::UnaryOp { operand: inner, .. } => {
+                self.type_parts(inner, kept)?;
+            }
+            Ast::AddressOf(operand) => {
+                let place = self.check_place(operand)?;
+                self.typed_once.insert(key(operand, true), place);
+                kept.push(key(operand, true));
+            }
+            _ => {}
+        }
+        Ok(())
     }
 
     /// Whether the context argument `arg` can take the type `param`: the

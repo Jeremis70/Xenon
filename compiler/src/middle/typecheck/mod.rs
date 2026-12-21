@@ -75,6 +75,7 @@ use scope::Scopes;
 /// `target` resolves the width of `usize`, `isize`, and pointers, which
 /// literal range checks depend on.
 pub fn check_program(program: &ast::Program, target: &TargetSpec) -> SemanticResult<ThirProgram> {
+    EXPRESSION_CHECKS.set(0);
     if let Some(import) = program.imports.first() {
         return Err(SemanticError::ImportsInSingleFile { span: import.span });
     }
@@ -129,6 +130,18 @@ pub(super) enum LastOf {
     /// expression wherever `last` is used: an index of an index list is
     /// evaluated outside its brackets.
     Length(crate::middle::thir::Expr),
+}
+
+thread_local! {
+    static EXPRESSION_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many expressions the last [`check_program`] on this thread typed:
+/// tests use it to show that the work grows with the size of the program,
+/// whatever overload resolution tries.
+#[doc(hidden)]
+pub fn expression_checks() -> u64 {
+    EXPRESSION_CHECKS.get()
 }
 
 /// The attribute marking the program entry point.
@@ -584,6 +597,10 @@ struct FnCtxt<'g, 'a> {
     /// Whether the indices of an index list are being checked: `last` in
     /// them reads the length of their base again, see [`LastOf::Length`].
     index_list: bool,
+    /// The parts of the arguments of the calls being resolved that have a
+    /// type of their own, typed once: by the address of their syntax, and
+    /// whether they were checked as a place (the operand of `@`).
+    typed_once: std::collections::HashMap<(usize, bool), crate::middle::thir::Expr>,
 }
 
 impl<'g, 'a> FnCtxt<'g, 'a> {
@@ -601,6 +618,7 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             element_copies: std::collections::BTreeSet::new(),
             speculating: false,
             index_list: false,
+            typed_once: std::collections::HashMap::new(),
         }
     }
 
