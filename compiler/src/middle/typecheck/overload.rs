@@ -388,31 +388,61 @@ impl FnCtxt<'_, '_> {
 
 /// Whether the checker hands the expected type of `expr` on to its parts:
 /// a tuple, an array, a conditional, a group, a unary operation, or an
-/// arithmetic, bitwise, shift or power operation. Every other kind that
-/// has a type of its own (a variable, a field, a call, an index, a cast, a
-/// comparison, a logical operation...) is typed the same with or without
-/// one, and is a leaf typed once.
+/// arithmetic, bitwise, shift or power operation.
+///
+/// Every kind and operator is listed, with no catch-all, so that a new one
+/// does not compile until someone decides: a kind that reads its expected
+/// type and is not listed here would be typed differently once a second
+/// overload exists. The literals and `@` read it too, but take their type
+/// from it, so [`needs_context`] covers them.
 fn shaped(expr: &ast::Expr) -> bool {
     use ast::BinOp as Op;
     use ast::ExprKind as Ast;
     match &expr.kind {
-        Ast::Tuple(_) | Ast::Array(_) | Ast::IfElse { .. } | Ast::Group(_) => true,
-        Ast::UnaryOp { .. } => true,
-        Ast::BinOp { op, .. } => matches!(
-            op,
+        Ast::Tuple(_)
+        | Ast::Array(_)
+        | Ast::IfElse { .. }
+        | Ast::Group(_)
+        | Ast::UnaryOp { .. } => true,
+        Ast::BinOp { op, .. } => match op {
             Op::Add
-                | Op::Sub
-                | Op::Mul
-                | Op::Div
-                | Op::Mod
-                | Op::BitwiseAnd
-                | Op::BitwiseOr
-                | Op::BitwiseXor
-                | Op::LShift
-                | Op::RShift
-                | Op::Pow
-        ),
-        _ => false,
+            | Op::Sub
+            | Op::Mul
+            | Op::Div
+            | Op::Mod
+            | Op::BitwiseAnd
+            | Op::BitwiseOr
+            | Op::BitwiseXor
+            | Op::LShift
+            | Op::RShift
+            | Op::Pow => true,
+            // Their operands take each other's type, never the result's.
+            Op::Eq
+            | Op::NotEq
+            | Op::Lt
+            | Op::Gt
+            | Op::LtEq
+            | Op::GtEq
+            | Op::LogicalAnd
+            | Op::LogicalOr
+            | Op::LogicalXor => false,
+        },
+        // Taken care of by `needs_context`.
+        Ast::Int(_) | Ast::Float(_) | Ast::Str(_) | Ast::Address(_) | Ast::AddressOf(_) => false,
+        // Typed the same with or without an expected type.
+        Ast::Bool(_)
+        | Ast::Ident(_)
+        | Ast::Deref(_)
+        | Ast::Index { .. }
+        | Ast::Field { .. }
+        | Ast::Member { .. }
+        | Ast::MethodCall(_)
+        | Ast::Wildcard
+        | Ast::Last
+        | Ast::Range(_)
+        | Ast::Call { .. }
+        | Ast::NamedCall { .. }
+        | Ast::Cast { .. } => false,
     }
 }
 
