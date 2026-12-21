@@ -232,6 +232,8 @@ pub enum AssertKind {
     LastOfEmpty,
     /// A range of a `str` cuts through a character.
     CharBoundary,
+    /// A copy between range places of different lengths.
+    LengthMismatch,
 }
 
 impl AssertKind {
@@ -242,6 +244,8 @@ impl AssertKind {
             AssertKind::RangeCheck => "range out of bounds",
             AssertKind::LastOfEmpty => "`last` of an empty slice",
             AssertKind::CharBoundary => "range of a `str` cuts through a character",
+            AssertKind::LengthMismatch => "ranges of different lengths",
+
             AssertKind::Overflow(BinOp::Add) => "attempt to add with overflow",
             AssertKind::Overflow(BinOp::Sub) => "attempt to subtract with overflow",
             AssertKind::Overflow(BinOp::Mul) => "attempt to multiply with overflow",

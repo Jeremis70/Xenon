@@ -80,6 +80,13 @@ impl FnCtxt<'_, '_> {
                 require_power_operands(&lhs.ty, &rhs.ty, span)?;
                 Ok(binary(BinOp::Pow, lhs.ty.clone(), lhs, rhs, span))
             }
+            OpClass::Comparison(bin_op)
+                if super::range_place::is_range_place(lhs)
+                    || super::range_place::is_range_place(rhs) =>
+            {
+                let (lhs, rhs) = self.check_sequence_pair(lhs, rhs)?;
+                self.sequence_comparison(op, bin_op, lhs, rhs, span)
+            }
             OpClass::Comparison(bin_op) => {
                 // Comparing reads: `s == @a` borrows `a` shared even when
                 // `s` is a `[]mut T`.
@@ -169,6 +176,41 @@ impl FnCtxt<'_, '_> {
     /// [`Self::common_int_type`]).
     /// Floats of different widths compare at the wider width. Pointers only
     /// support `==` and `!=` between identical types.
+    /// Checks `lhs == rhs` or `lhs != rhs` between sequences, one of them
+    /// a range place: as many elements, pairwise equal.
+    fn sequence_comparison(
+        &self,
+        op: &AstOp,
+        bin_op: BinOp,
+        lhs: Expr,
+        rhs: Expr,
+        span: Span,
+    ) -> SemanticResult<Expr> {
+        let invalid = |detail: String| SemanticError::InvalidOperands {
+            op: format!("{op:?}"),
+            detail,
+            span,
+        };
+        if lhs.ty != rhs.ty {
+            return Err(invalid(format!(
+                "incompatible types `{}` and `{}`",
+                lhs.ty, rhs.ty
+            )));
+        }
+        if !matches!(bin_op, BinOp::Eq | BinOp::Ne) {
+            return Err(invalid(format!(
+                "ranges only support `==` and `!=`, not `{op:?}`"
+            )));
+        }
+        if lhs.ty.contains_reference(&self.globals.structs.table) {
+            return Err(invalid(format!(
+                "ranges of references cannot be compared: `{}`",
+                lhs.ty
+            )));
+        }
+        Ok(binary(bin_op, Type::Bool, lhs, rhs, span))
+    }
+
     fn comparison(
         &self,
         op: &AstOp,

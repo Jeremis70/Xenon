@@ -40,8 +40,18 @@ impl Builder<'_> {
                 self.index_place(block, base, index, expr.span, false)
             }
             ExprKind::Range { base, start, end } => {
-                self.range_place(block, base, start, end, expr.span, false)
+                self.range_place(block, base, start, end, expr.span, false, false)
             }
+            // The place of a walk is the range it lies in, which a `for`
+            // loop over it refers to.
+            ExprKind::Walk {
+                hull, from_last, ..
+            } => match &hull.kind {
+                ExprKind::Range { base, start, end } => {
+                    self.range_place(block, base, start, end, hull.span, false, *from_last)
+                }
+                _ => Err(LowerErrorKind::ElementsAsValue(hull.ty.clone())),
+            },
             _ => {
                 let (block, temp) = unpack!(self.as_temp(block, expr));
                 Ok(Flow::Continue(block, temp.into()))
@@ -75,7 +85,7 @@ impl Builder<'_> {
                 self.index_place(block, base, index, expr.span, true)
             }
             ExprKind::Range { base, start, end } => {
-                self.range_place(block, base, start, end, expr.span, true)
+                self.range_place(block, base, start, end, expr.span, true, false)
             }
             _ => self.as_place(block, expr),
         }
@@ -154,7 +164,9 @@ impl Builder<'_> {
                 let (block, operand) = unpack!(self.as_operand(block, expr));
                 (block, Rvalue::Use(operand))
             }
-            ExprKind::Range { .. } => return Err(LowerErrorKind::ElementsAsValue(expr.ty.clone())),
+            ExprKind::Range { .. } | ExprKind::Walk { .. } => {
+                return Err(LowerErrorKind::ElementsAsValue(expr.ty.clone()));
+            }
             ExprKind::LastIndex => {
                 let (place, ty) = self
                     .brackets
@@ -233,6 +245,9 @@ impl Builder<'_> {
             }
             ExprKind::Binary { op, lhs, rhs } if lhs.ty.is_aggregate() => {
                 unpack!(self.tuple_comparison(block, *op, lhs, rhs, expr.span))
+            }
+            ExprKind::Binary { op, lhs, rhs } if lhs.ty.is_unsized() => {
+                unpack!(self.walk_comparison(block, *op, lhs, rhs, expr.span))
             }
             ExprKind::Binary { op, lhs, rhs } if lhs.ty.is_slice() => {
                 unpack!(self.slice_comparison(block, *op, lhs, rhs, expr.span))
@@ -324,7 +339,11 @@ impl Builder<'_> {
     /// Lowers the range `base[start ..]` of elements to a place, after
     /// checking that it lies within `base` and does not end before it
     /// starts.
-    fn range_place(
+    ///
+    /// With `start_at_end_if_empty`, the range of no elements starts at
+    /// their end whatever its start: a walk down from `last` of nothing.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn range_place(
         &mut self,
         block: BasicBlock,
         base: &Expr,
@@ -332,6 +351,7 @@ impl Builder<'_> {
         end: &RangeEnd,
         span: Span,
         stable: bool,
+        start_at_end_if_empty: bool,
     ) -> LowerResult<Place> {
         if base.ty.elem_ty().is_none() {
             return Err(LowerErrorKind::MalformedArray(base.ty.clone()));
@@ -344,7 +364,27 @@ impl Builder<'_> {
         self.brackets.pop();
         let end_kind = end;
         let (block, (start, end)) = unpack!(bounds);
-        let (block, len) = unpack!(self.elements_len_as(block, &base_place, &base.ty, &ty, span));
+        let (mut block, len) =
+            unpack!(self.elements_len_as(block, &base_place, &base.ty, &ty, span));
+        // An array has elements: `last` of none is refused before.
+        if start_at_end_if_empty && !matches!(base.ty, Type::Array(..)) {
+            let source_info = self.source_info(span);
+            let empty = self.cfg.new_temp(Type::Bool, span);
+            self.cfg.push_assign(
+                block,
+                source_info,
+                empty.into(),
+                Rvalue::binary(BinOp::Eq, len.clone(), zero()),
+            );
+            let clamp = self.cfg.new_block();
+            let next = self.cfg.new_block();
+            self.switch_bool(block, Operand::Copy(empty.into()), clamp, next, span);
+            self.cfg
+                .push_assign(clamp, source_info, start.into(), Rvalue::Use(zero()));
+            self.cfg
+                .terminate(clamp, source_info, TerminatorKind::Goto { target: next });
+            block = next;
+        }
         let text_len = (base.ty == Type::Text).then(|| len.clone());
         let start_operand = Operand::Copy(start.into());
         let mut conditions = Vec::new();
@@ -484,7 +524,7 @@ impl Builder<'_> {
     }
 
     /// The number of elements of `place`, of type `ty`, as a `usize`.
-    fn elements_len(
+    pub(super) fn elements_len(
         &mut self,
         block: BasicBlock,
         place: &Place,
@@ -557,7 +597,7 @@ impl Builder<'_> {
 
     /// Asserts that every comparison of `conditions` holds, failing with
     /// `kind`; returns the block after the check.
-    fn assert_all(
+    pub(super) fn assert_all(
         &mut self,
         block: BasicBlock,
         conditions: Vec<(BinOp, Operand, Operand)>,
@@ -724,7 +764,7 @@ impl Builder<'_> {
 
     /// Compares the values of type `ty` at `lhs` and `rhs`, element by
     /// element for tuples, structs, and arrays, and returns the `bool` result.
-    fn elements_equal(
+    pub(super) fn elements_equal(
         &mut self,
         mut block: BasicBlock,
         lhs: Place,

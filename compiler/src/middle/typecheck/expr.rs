@@ -33,6 +33,17 @@ impl FnCtxt<'_, '_> {
     /// Checks the `base` of an element or member access, following every
     /// reference to the aggregate or struct it leads to.
     pub(super) fn check_base(&mut self, base: &ast::Expr, access: Access) -> SemanticResult<Expr> {
+        // A range of elements is no value, but its elements can be reached:
+        // `a[1 until 3][0]` reads `a[1]`.
+        if let Ast::Index {
+            base: inner,
+            indices,
+        } = &base.kind
+            && super::range_place::is_range_place(base)
+        {
+            let inner = self.check_base(inner, access)?;
+            return self.check_index(inner, &indices[0], base.span);
+        }
         Ok(deref_all(match access {
             Access::Place => self.check_place(base)?,
             Access::Value => self.check_expr_raw(base, None)?,
@@ -116,10 +127,7 @@ impl FnCtxt<'_, '_> {
                     return Err(SemanticError::TextRangeAsValue { span });
                 }
                 if let Type::Elements(_) = element.ty {
-                    return Err(SemanticError::NotSupportedYet {
-                        what: "copying a range of elements",
-                        span,
-                    });
+                    return Err(SemanticError::RangeAsValue { span });
                 }
                 Ok(element)
             }

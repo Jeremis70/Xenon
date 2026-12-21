@@ -123,9 +123,9 @@ fn last_works_in_an_index_list() {
 // ── Ranges inside `[]` ──────────────────────────────────────────────────────
 
 #[test]
-fn a_range_is_not_copied_yet() {
-    // A range of elements is a place: `@` makes a slice of it, but it is
-    // not read as a value before range places.
+fn a_range_is_not_a_value() {
+    // A range of elements is a place: `@` makes a slice of it, and it is
+    // copied, compared or walked element by element, never read whole.
     for (src, at) in [
         ("fn f([4]u8 a) -> u8 { return a[0 to 2]; }", "a[0 to 2]"),
         (
@@ -133,7 +133,12 @@ fn a_range_is_not_copied_yet() {
             "a[1 until last]",
         ),
     ] {
-        assert_error_at(src, "copying a range of elements is not supported yet", at);
+        assert_error_at(
+            src,
+            "a range of elements is not a value: copy it into another range \
+             (`b[0 to last] = a[1 to 3]`), compare it, loop over it, or refer to it with `@`",
+            at,
+        );
     }
 }
 

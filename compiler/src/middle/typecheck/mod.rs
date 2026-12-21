@@ -45,6 +45,7 @@ mod literal;
 mod operator;
 mod overload;
 mod place;
+mod range_place;
 mod resolve;
 mod scope;
 mod stmt;

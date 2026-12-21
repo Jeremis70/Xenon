@@ -549,6 +549,46 @@ pub enum SemanticError {
     StrNotIterable { span: Span },
     #[error("a range of a `str` is text to refer to: take it with `@`, as in `@s[0 until 2]`")]
     TextRangeAsValue { span: Span },
+    #[error(
+        "a range of elements is not a value: copy it into another range \
+         (`b[0 to last] = a[1 to 3]`), compare it, loop over it, or refer to it with `@`"
+    )]
+    RangeAsValue { span: Span },
+    #[error(
+        "a range that runs down or by a step has no indices of its own; index what it is a \
+         range of"
+    )]
+    WalkIndexed { span: Span },
+    #[error("`{ty}` has no elements to copy, compare or walk one by one")]
+    NotASequence { ty: Type, span: Span },
+    #[error(
+        "the bytes of a `str` are not taken one by one, which could cut its characters; use \
+         `.bytes()`"
+    )]
+    RangePlaceOfStr { span: Span },
+    #[error("the range assigned to has {target} elements, but the value has {value}")]
+    RangeLengthMismatch {
+        target: num_bigint::BigInt,
+        value: num_bigint::BigInt,
+        span: Span,
+    },
+    #[error(
+        "these ranges may share elements, and copying them would need a buffer; ranges of \
+         one array are copied over each other only both up or both down one by one"
+    )]
+    RangesMayOverlap { span: Span },
+    #[error(
+        "this range runs {}, but its step is {}: write `by {}{step}`",
+        if *descending { "down" } else { "up" },
+        if *descending { "positive" } else { "negative" },
+        if *descending { "-" } else { "" }
+    )]
+    RangeStepDirection {
+        step: num_bigint::BigInt,
+        /// Which way the bounds run.
+        descending: bool,
+        span: Span,
+    },
     #[error("{what} is not supported yet")]
     NotSupportedYet { what: &'static str, span: Span },
 }
@@ -690,6 +730,13 @@ impl SemanticError {
             | SemanticError::StrIndex { span }
             | SemanticError::StrNotIterable { span }
             | SemanticError::TextRangeAsValue { span }
+            | SemanticError::NotASequence { span, .. }
+            | SemanticError::RangeAsValue { span }
+            | SemanticError::WalkIndexed { span }
+            | SemanticError::RangePlaceOfStr { span }
+            | SemanticError::RangeLengthMismatch { span, .. }
+            | SemanticError::RangesMayOverlap { span }
+            | SemanticError::RangeStepDirection { span, .. }
             | SemanticError::TypeMismatch { span, .. }
             | SemanticError::ConditionNotBool { span, .. }
             | SemanticError::ReturnTypeMismatch { span, .. }

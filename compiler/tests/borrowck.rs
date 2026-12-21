@@ -2528,6 +2528,72 @@ fn a_returned_slice_borrows_the_whole_parameter() {
     );
 }
 
+// ── Range places ────────────────────────────────────────────────────────────
+//
+// A copy, a comparison or a loop over a range reads and writes its elements
+// one by one: it conflicts with loans of them, and of nothing else.
+
+#[test]
+fn copies_write_the_target_and_read_the_value() {
+    accepts(&main_with(
+        "var [4]i32 b = a; b[0 to last] = a[last to 0]; a[0 until 2] = a[2 until 4]; \
+         let []mut i32 s = @a; s[0 until 3] = s[1 to last];",
+    ));
+    // A view of other elements stays usable.
+    accepts(&main_with(
+        "let []i32 p = @a[0 until 2]; var [2]i32 b = [0, 0]; b[0 to last] = a[2 to last]; \
+         let i32 v = p[0];",
+    ));
+    rejects(
+        &main_with(
+            "let []i32 p = @a; var [4]i32 b = a; a[0 to last] = b[last to 0]; let i32 v = p[0];",
+        ),
+        "cannot write `a[_]` while `a` is borrowed",
+        &[
+            "`a` is borrowed here",
+            "so `a[_]` can't be written here",
+            USED_AGAIN,
+        ],
+    );
+    rejects(
+        &main_with(
+            "var [4]i32 b = a; let []mut i32 p = @a; b[0 to last] = a[last to 0]; p[0] = 1;",
+        ),
+        "cannot read `a[_]` while `a` is borrowed exclusively (`&mut`)",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here",
+            "so `a[_]` can't be read here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn comparisons_and_loops_over_ranges_read_their_elements() {
+    accepts(&main_with(
+        "let []i32 p = @a; if a[0 until 2] == p[last to 2] { x = 2; } \
+         for i32 v in a[last to 0] { x = v; } let i32 w = p[0];",
+    ));
+    rejects(
+        &main_with("let []mut i32 p = @a; if a[0 until 2] == a[last to 2] { x = 2; } p[0] = 1;"),
+        "cannot read `a[_]` while `a` is borrowed exclusively (`&mut`)",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here",
+            "so `a[_]` can't be read here",
+            USED_AGAIN,
+        ],
+    );
+    // A loop over a range borrows the range for the whole loop.
+    rejects(
+        &main_with("for &mut i32 v in a[last to 0] { a[0] = 1; v = 2; }"),
+        "cannot write `a[0]` while `a` is borrowed exclusively (`&mut`)",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here, for the whole loop",
+            "so `a[0]` can't be written here",
+        ],
+    );
+}
+
 // ── Strings ─────────────────────────────────────────────────────────────────
 //
 // A string literal is static data: no loan, so it outlives everything. A

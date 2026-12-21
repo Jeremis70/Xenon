@@ -155,6 +155,15 @@ pub enum StmtKind {
     Expr(Expr),
     /// Evaluates `place`, then `value`, then stores `value` into `place`.
     Assign { place: Expr, value: Expr },
+    /// Copies the elements of `src` into those of `dst`, one by one, in
+    /// their orders: ranges, or walks of them. Both have the same number of
+    /// elements, else the copy traps before storing anything. `overlap`
+    /// says how the two may share elements.
+    CopyElements {
+        dst: Expr,
+        src: Expr,
+        overlap: Overlap,
+    },
     /// `place op= value`: evaluates `place` once, then `value`, then reads
     /// the old value, applies `op`, and stores the result.
     ///
@@ -207,6 +216,7 @@ impl Expr {
             ExprKind::Binding(_) | ExprKind::Deref(_) => true,
             ExprKind::Field { base, .. } => base.is_place(),
             ExprKind::Index { base, .. } | ExprKind::Range { base, .. } => base.is_place(),
+            ExprKind::Walk { hull, .. } => hull.is_place(),
             _ => false,
         }
     }
@@ -247,6 +257,23 @@ pub enum ExprKind {
         base: Box<Expr>,
         start: Box<Expr>,
         end: RangeEnd,
+    },
+    /// The elements of a range in another order than up one by one: down
+    /// from its end, or every `step`-th one. `hull` is the ascending
+    /// [`ExprKind::Range`] they lie in, checked like any range; the walk
+    /// starts at its end when `descending`, at its start otherwise.
+    ///
+    /// A walk is no place of its own: it is copied, compared or looped
+    /// over element by element, never sliced.
+    Walk {
+        hull: Box<Expr>,
+        step: Option<Box<Expr>>,
+        descending: bool,
+        /// The hull ends at the end of possibly empty elements because the
+        /// walk starts at `last`: on none, it is empty rather than a trap.
+        from_last: bool,
+        /// The range as written, for messages.
+        range_span: Span,
     },
     /// The last index of the elements in the innermost brackets around
     /// it, a `usize`: `last` in `s[last]` when `s` is a slice. MIR
@@ -300,6 +327,17 @@ pub enum ExprKind {
 }
 
 /// The value of an [`ExprKind::Literal`].
+/// How the two sides of a [`StmtKind::CopyElements`] may share elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlap {
+    /// They share none: any order of copying is right.
+    None,
+    /// They may share some, but both run up with step 1 (or both down): a
+    /// copy in the right direction, picked at runtime, reads each element
+    /// before storing over it.
+    SameDirection,
+}
+
 /// Where a [`ExprKind::Range`] ends.
 #[derive(Debug, Clone, PartialEq)]
 pub enum RangeEnd {

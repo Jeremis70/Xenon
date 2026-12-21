@@ -55,6 +55,7 @@ mod control_flow;
 mod expr;
 mod scope;
 mod stmt;
+mod walk;
 
 use thiserror::Error;
 
