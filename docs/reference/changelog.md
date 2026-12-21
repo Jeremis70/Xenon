@@ -14,17 +14,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   arguments, then those whose parameter types its arguments have exactly
   (or, for literals and `@`, could take). One must remain; otherwise the
   error lists the candidates, or says the call is ambiguous. A string
-  literal's default type is `str`. Sets never merge across modules, a
+  literal's default type is `str`, and what it holds never picks a
+  function (but a `[N]u8` needs `N` bytes). Overloads that differ only in
+  a `mut` (`&T` and `&mut T`, `[]T` and `[]mut T`, `*T` and `*mut T`) are
+  an error, since no call could pick the shared one. Sets never merge across modules, a
   Xenon function may overload an `extern fn`'s name, and the symbols of a
   set carry the parameter types: `xe.std.io.print(i128)`. See
   [Functions](../language/functions.md#overloading).
 - `last` inside `[]`, the last index of what is indexed (innermost
   brackets), and ranges inside `[]`: `a[i until j]`, `a[i to j]`,
   `a[i to last]`, with `by` and directions as in `for` ranges; a start
-  that mentions `last` runs down (`a[last to 0]`).
+  that mentions `last` runs down (`a[last to 0]`). A bare `last` bound
+  computes no index, so `a[last to last]` of nothing is empty, and an
+  empty range is valid whenever its bounds are at most the length, in
+  either direction.
 - Reference loop variables: `for &T x in a` and `for &mut T x in a`. The
   loop borrows the array `&mut` whenever its variable gives mutable access
-  into it, so loops over arrays of `&mut` work.
+  into it, so loops over arrays of `&mut` work. A `&mut` loop over a
+  temporary array, such as a function's result, is an error: the change
+  would be lost.
 - Slices, `[]T` and `[]mut T`: made with `@` and a slice destination, from
   arrays, ranges of them and other slices; `.length`, `.pointer`,
   indexing, `last`, sub-ranges, `for`, `==`. `&[N]T` and `[]mut T`
@@ -189,7 +197,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - A `for` loop over an array whose elements hold a `&mut` borrows the
   array `&mut` instead of being refused.
 - A source file that is not valid UTF-8 is refused with a message saying
-  so, rather than as an I/O error.
+  so, rather than as an I/O error. A byte order mark at the very start of
+  a file is skipped.
 - The Windows `write_buffer` writes through `WriteFile` and
   `WriteConsoleW` instead of the C runtime's `write`; output is
   byte-identical to the other platforms, and `print` stops when standard

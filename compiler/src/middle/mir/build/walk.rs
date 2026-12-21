@@ -7,7 +7,7 @@
 //! walk; nothing is copied anywhere else first.
 
 use crate::middle::ops::{BinOp, CastKind, UnOp};
-use crate::middle::thir::{Expr, ExprKind, Overlap};
+use crate::middle::thir::{EmptyWalk, Expr, ExprKind, Overlap};
 use crate::source::Span;
 use crate::types::Type;
 
@@ -43,15 +43,15 @@ impl Builder<'_> {
         expr: &Expr,
         stable: bool,
     ) -> LowerResult<Walk> {
-        let (hull, step, descending, from_last) = match &expr.kind {
+        let (hull, step, descending, empty) = match &expr.kind {
             ExprKind::Walk {
                 hull,
                 step,
                 descending,
-                from_last,
+                empty,
                 ..
-            } => (&**hull, step.as_deref(), *descending, *from_last),
-            ExprKind::Range { .. } => (expr, None, false, false),
+            } => (&**hull, step.as_deref(), *descending, *empty),
+            ExprKind::Range { .. } => (expr, None, false, EmptyWalk::Hull),
             _ => return Err(LowerErrorKind::ElementsAsValue(expr.ty.clone())),
         };
         let ExprKind::Range { base, start, end } = &hull.kind else {
@@ -65,7 +65,7 @@ impl Builder<'_> {
         let span = expr.span;
         let source_info = self.source_info(span);
         let (block, elements) =
-            unpack!(self.range_place(block, base, start, end, hull.span, stable, from_last));
+            unpack!(self.range_place(block, base, start, end, hull.span, stable, empty));
         let Some(&ProjectionElem::Subrange { start, .. }) = elements.projection.last() else {
             return Err(LowerErrorKind::MalformedArray(hull.ty.clone()));
         };

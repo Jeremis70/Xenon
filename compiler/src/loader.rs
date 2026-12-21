@@ -544,17 +544,13 @@ impl Loader<'_> {
                     },
                     span: None,
                 })?;
-                if text.starts_with('\u{FEFF}') {
-                    return Err(ProgramError::Load {
-                        error: LoadError::Io {
-                            path: file.clone(),
-                            message: "it starts with a byte order mark (BOM); save it as UTF-8 \
-                                      without one"
-                                .to_owned(),
-                        },
-                        span: None,
-                    });
-                }
+                // A byte order mark some editors write at the very start
+                // says nothing in UTF-8: it is skipped. Anywhere else it is
+                // an ordinary character.
+                let text = match text.strip_prefix('\u{FEFF}') {
+                    Some(rest) => rest.to_owned(),
+                    None => text,
+                };
                 // Shown as `util.xe`, like the entry file, not `./util.xe`.
                 let shown = file
                     .strip_prefix(".")

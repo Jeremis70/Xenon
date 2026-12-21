@@ -94,7 +94,7 @@ impl FnCtxt<'_, '_> {
                 span,
             }),
             Ast::Address(value) => self.address_literal(value, expected, span),
-            Ast::Str(bytes) => string_literal(bytes, expected, span),
+            Ast::Str(bytes) => string_literal(bytes, expected, self.speculating, span),
             Ast::Ident(_) | Ast::Deref(_) => self.check_place(expr),
             Ast::Field { base, index } => self.check_field(base, *index, Access::Value, span),
             Ast::Member { base, name, .. } => self.check_member(base, name, Access::Value, span),
@@ -144,7 +144,7 @@ impl FnCtxt<'_, '_> {
                     self.int_literal(BigInt::from(len - 1), Type::USize, span)
                 }
                 Some(LastOf::Elements) => Ok(Expr {
-                    kind: ExprKind::LastIndex,
+                    kind: ExprKind::LastIndex { or_zero: false },
                     ty: Type::USize,
                     span,
                 }),
@@ -648,7 +648,12 @@ pub(super) fn if_else(
 /// A string literal, typed by its destination: `[]u8` holds any bytes, a
 /// `[N]u8` copies exactly `N`, and anything else gets the default type,
 /// `str`, which must be valid UTF-8.
-fn string_literal(bytes: &[u8], expected: Option<&Type>, span: Span) -> SemanticResult<Expr> {
+fn string_literal(
+    bytes: &[u8],
+    expected: Option<&Type>,
+    speculating: bool,
+    span: Span,
+) -> SemanticResult<Expr> {
     let byte = Type::UInt(8);
     let literal = |ty: Type| Expr {
         kind: ExprKind::Literal(Literal::Bytes(bytes.into())),
@@ -685,6 +690,7 @@ fn string_literal(bytes: &[u8], expected: Option<&Type>, span: Span) -> Semantic
         }
         _ => match std::str::from_utf8(bytes) {
             Ok(_) => Ok(literal(Type::str())),
+            Err(_) if speculating => Ok(literal(Type::str())),
             Err(error) => Err(SemanticError::StringNotUtf8 {
                 byte: bytes[error.valid_up_to()],
                 span,

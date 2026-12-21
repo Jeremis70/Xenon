@@ -76,10 +76,17 @@ Inside `[]`, a range picks elements:
 
 The same direction rules apply, with `last` counting as a known bound: a
 range whose start mentions `last` and whose end does not runs down, so
-`a[last to 0]` is the elements from the last to the first. A range that
-starts at a bare `last` and runs down is empty when there are no
-elements, as `0 to last` is; `last - 1 to 0` of nothing is a runtime
-error, as `a[last]` is. As in a loop, a `by` must agree with the bounds
+`a[last to 0]` is the elements from the last to the first.
+
+A bare `last` as a bound computes no index: when there are no elements,
+`a[last to last]`, `a[last to 0]` and `a[0 to last]` are empty, of a slice
+and of an empty array alike. `a[last]` alone and arithmetic on `last`
+still need elements: `last - 1 to 0` of nothing is an error, as `a[last]`
+is.
+
+An empty range is valid whenever its bounds are within the elements or at
+their end, whichever way it runs: `a[j until j]` and `a[j until j by -1]`
+are empty for every `j` from 0 to `a.length`. As in a loop, a `by` must agree with the bounds
 when they show a direction:
 
 ```xe fails

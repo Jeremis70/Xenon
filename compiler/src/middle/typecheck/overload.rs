@@ -230,7 +230,9 @@ impl FnCtxt<'_, '_> {
         let scopes = self.scopes.clone();
         let loops = self.loops.len();
         let globals = self.globals;
+        let speculating = std::mem::replace(&mut self.speculating, true);
         let result = globals.resolver.quietly(|| f(self));
+        self.speculating = speculating;
         self.bindings.truncate(bindings);
         self.scopes = scopes;
         self.loops.truncate(loops);

@@ -630,6 +630,77 @@ fn range_places_trap_on_runtime_failures() {
     assert_eq!(compile_and_run(source), 9);
 }
 
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn empty_ranges_are_valid_within_the_elements_or_at_their_end() {
+    // Lengths 0 and 3 at runtime. A bare `last` bound computes no `last`:
+    // on no elements the range is empty. `j until j` is empty in both
+    // directions, `j` at the length included.
+    let source = "from std import print;
+        // stdout: 0
+        // stdout: 1
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        // stdout: 321
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        fn count([]i32 s) -> i128 { var i128 n = 0; for &i32 x in s { n += 1; } return n; }
+        fn down(&[]i32 s, usize j) -> i128 {
+            var i128 n = 0; for &i32 x in s[j until j by -1] { n += 1; } return n;
+        }
+        fn back(&[]i32 s) -> i128 {
+            var i128 t = 0; for &i32 x in s[last to 0] { t = t * 10 + x as i128; } return t;
+        }
+        #[entry] fn main() {
+            var [3]i32 a = [1, 2, 3];
+            let []i32 none = @a[0 until 0];
+            let []i32 all = @a;
+            print(count(@none[last to last]));
+            print(count(@all[last to last]));
+            print(count(@none[0 to last]));
+            print(count(@none[last until last]));
+            print(back(@none));
+            print(back(@all));
+            print(down(@all, 3));
+            print(down(@none, 0));
+            print(count(@all[3 until 3]));
+            print(count(@none[0 until 0]));
+            // On arrays, with constant bounds.
+            var i128 n = 0;
+            for &i32 x in a[3 until 3 by -1] { n += 1; }
+            print(n);
+            let [0]i32 z = [];
+            for &i32 x in z[last to last] { n += 1; }
+            for &i32 x in z[last to 0] { n += 1; }
+            print(n);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+    // Past the end, or with elements at the end: traps. `last` alone and
+    // arithmetic on it still need elements.
+    for operation in [
+        "for u8 x in t[n until n - 1 by -1] { }",
+        "for u8 x in t[n + 1 until n + 1 by -1] { }",
+        "for u8 x in t[n + 1 until n + 1] { }",
+        "let []u8 e = @t[0 until 0]; let u8 x = e[last];",
+        "let []u8 e = @t[0 until 0]; for u8 x in e[last - 1 to last] { }",
+    ] {
+        let source = format!(
+            "fn access([]u8 t, usize n) {{ {operation} }}
+             #[entry] fn main() -> u8 {{
+                 let [4]u8 b = [1, 2, 3, 4];
+                 access(@b, b.length); return 0;
+             }}"
+        );
+        let status = run_status(&source);
+        assert!(trapped(&status), "{operation} should trap: {status:?}");
+    }
+}
+
 #[test]
 fn arrays_require_initialization_and_report_bounds_in_json() {
     for target in ["a[0]", "a[0, 1]"] {
@@ -1163,18 +1234,24 @@ fn a_source_file_must_be_utf8() {
         ));
 }
 
+#[cfg(feature = "llvm-backend")]
 #[test]
-fn a_source_file_has_no_byte_order_mark() {
+fn a_byte_order_mark_is_skipped_only_at_the_start_of_a_file() {
+    // At the start, it is skipped; inside a literal, it is a character:
+    // three bytes.
+    let source = "\u{FEFF}from std import print;
+        // stdout: 3
+        #[entry] fn main() { let str s = \"\u{FEFF}\"; print(s.length as i128); }";
+    assert_eq!(compile_and_run(source), 0);
+    // Elsewhere outside a literal, it is no token.
     let dir = tempfile::tempdir().expect("tempdir");
     let source = dir.path().join("bom.xe");
-    std::fs::write(&source, b"\xEF\xBB\xBF#[entry] fn main() {}\n").expect("write source");
+    std::fs::write(&source, "#[entry] fn main() {}\n\u{FEFF}\n").expect("write source");
     xenonc()
         .args(["check", source.to_str().expect("utf8 path")])
         .assert()
         .failure()
-        .stderr(predicates::str::contains(
-            "it starts with a byte order mark (BOM); save it as UTF-8 without one",
-        ));
+        .stderr(predicates::str::contains("invalid token"));
 }
 
 #[test]

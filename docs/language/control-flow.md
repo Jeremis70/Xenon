@@ -68,6 +68,18 @@ let [3]i32 values = [1, 2, 3];
 for &mut i32 v in values { }   // error: `values` is `let`; declare it with `var` to change it through a reference
 ```
 
+An array that is no variable, such as one a function returns, is gone
+after the loop, and so would be the changes: a `&mut` loop over it is an
+error. A `[]mut T` or `&mut [N]T` result refers to elements that outlive
+it, and a `&mut` loop over it changes them.
+
+```xe fails
+fn three() -> [3]i32 { return [1, 2, 3]; }
+fn main() {
+    for &mut i32 v in three() { v = 0; }   // error: a `&mut` loop over a temporary array would lose the change; store it in a `var` first
+}
+```
+
 `break` and `continue` work as in `while`; `continue` moves on to the next
 element. The loop variable cannot be assigned.
 

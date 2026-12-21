@@ -99,7 +99,7 @@ pub fn walk_stmt<'thir, V: Visitor<'thir>>(visitor: &mut V, stmt: &'thir Stmt) {
 /// Visits the children of `expr`, in evaluation order.
 pub fn walk_expr<'thir, V: Visitor<'thir>>(visitor: &mut V, expr: &'thir Expr) {
     match &expr.kind {
-        ExprKind::Literal(_) | ExprKind::Binding(_) | ExprKind::LastIndex => {}
+        ExprKind::Literal(_) | ExprKind::Binding(_) | ExprKind::LastIndex { .. } => {}
         ExprKind::Deref(operand)
         | ExprKind::Field { base: operand, .. }
         | ExprKind::Unary { operand, .. }

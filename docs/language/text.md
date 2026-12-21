@@ -29,7 +29,7 @@ tag[0] = 0;
 ```
 
 ```xe fails
-let str bad = "\xFF";   // error: a `str` must be valid UTF-8, and this literal is not (byte `\xFF`); give it the type `[]u8` to hold bytes
+let str bad = "\xFF";   // error: a `str` must be valid UTF-8, and this literal is not (byte `\xFF`); give it the type `[]u8` to hold bytes; as an argument, pass a variable such as `let []u8 b = "...";`
 ```
 
 A literal is static data, stored once in the program: a `str` or `[]u8`
@@ -58,7 +58,9 @@ inside one is an error suggesting `\n`, and a literal without its closing
 quote is reported at the end of the line it starts on.
 
 Source files are UTF-8 themselves; a file that is not is refused when it
-is loaded.
+is loaded. A byte order mark at the very start of a file, which some
+editors write, is skipped; anywhere else it is an ordinary character, kept
+inside a literal and refused outside one.
 
 ## The UTF-8 guarantee
 

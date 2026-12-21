@@ -202,7 +202,8 @@ fn a_literal_must_fit_its_destination() {
         (
             "fn f() { let str s = \"\\xFF\"; }",
             "a `str` must be valid UTF-8, and this literal is not (byte `\\xFF`); give it the \
-             type `[]u8` to hold bytes",
+             type `[]u8` to hold bytes; as an argument, pass a variable such as \
+             `let []u8 b = \"...\";`",
             "\"\\xFF\"",
         ),
         (
@@ -377,8 +378,6 @@ fn str_is_a_built_in_type_name() {
 fn string_literals_prefer_their_default_type() {
     let set = "fn f(str s) -> bool { return true; }\nfn f([]u8 s) -> u16 { return 2; }\n";
     assert_checks(&format!("{set}fn g() {{ let bool b = f(\"a\"); }}"));
-    // A literal that cannot be a `str` picks the other.
-    assert_checks(&format!("{set}fn g() {{ let u16 b = f(\"\\xFF\"); }}"));
     // Nested in an array, a tuple or an `if`.
     let arrays = "fn h([2]str s) -> bool { return true; }\nfn h([2][]u8 s) -> u16 { return 2; }\n";
     assert_checks(&format!(
@@ -408,5 +407,30 @@ fn nothing_casts_to_str() {
         "cannot cast `[]u8` to `str`: nothing casts to `str`, which is always valid UTF-8: text \
          comes from a literal",
         "s.bytes() as str",
+    );
+}
+
+#[test]
+fn utf8_validity_never_picks_an_overload() {
+    // `"\xFF"` fits `str` like any literal, which is its default type; then
+    // it is no `str`.
+    assert_error_at(
+        "fn f(str s) {}\nfn f([]u8 b) {}\nfn g() { f(\"\\xFF\"); }",
+        "a `str` must be valid UTF-8, and this literal is not (byte `\\xFF`); give it the \
+         type `[]u8` to hold bytes; as an argument, pass a variable such as \
+         `let []u8 b = \"...\";`",
+        "\"\\xFF\"",
+    );
+    // Through a variable, the bytes go to `f([]u8)`.
+    assert!(
+        check("fn f(str s) {}\nfn f([]u8 b) {}\nfn g() { let []u8 b = \"\\xFF\"; f(b); }").is_ok()
+    );
+    // A `[N]u8` length still decides.
+    assert!(
+        check(
+            "fn f([3]u8 s) -> u8 { return 1; }\nfn f([2]u8 b) -> u16 { return 2; }\n\
+             fn g() { let u16 x = f(\"ab\"); }"
+        )
+        .is_ok()
     );
 }

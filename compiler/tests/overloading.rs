@@ -216,18 +216,18 @@ fn every_kind_of_context_argument_is_tried() {
 
 #[test]
 fn an_at_place_takes_mut_only_from_a_writable_place() {
-    let set = "fn f(&mut i32 r) -> bool { return true; }\n\
-               fn f(&i32 r) -> u16 { return 2; }\n";
-    // A `let` cannot be borrowed `&mut`: only `f(&i32)` fits.
+    let set = "fn f(&mut [2]i32 r) -> bool { return true; }\n\
+               fn f([]i32 r) -> u16 { return 2; }\n";
+    // A `let` cannot be borrowed `&mut`: only `f([]i32)` fits.
     assert_checks(&format!(
-        "{set}fn g() {{ let i32 x = 1; let u16 a = f(@x); }}"
+        "{set}fn g() {{ let [2]i32 x = [1, 2]; let u16 a = f(@x); }}"
     ));
     // A `var` can be both.
     assert_error_at(
-        &format!("{set}fn g() {{ var i32 x = 1; f(@x); }}"),
-        "the call of `f` is ambiguous: `f(&mut i32)` and `f(&i32)` both take these arguments; \
-         give that argument a type of its own with a typed variable, as \
-         `let &mut i32 x = ...;`, and pass `x`",
+        &format!("{set}fn g() {{ var [2]i32 x = [1, 2]; f(@x); }}"),
+        "the call of `f` is ambiguous: `f(&mut [2]i32)` and `f([]i32)` both take these \
+         arguments; give that argument a type of its own with a typed variable, as \
+         `let &mut [2]i32 x = ...;`, and pass `x`",
         "f(@x)",
     );
 }
@@ -436,8 +436,8 @@ fn properties_cannot_be_overloaded() {
 
 #[test]
 fn the_ambiguity_hint_names_a_type_that_picks_one() {
-    // Three candidates, and a typed argument that cannot tell `&i32` from
-    // `&mut i32`: no typed variable helps.
+    // Three candidates; then a typed argument that converts to a slice: no
+    // typed variable helps.
     assert_error_at(
         "fn f(i32 a) {}\nfn f(u8 a) {}\nfn f(i8 a) {}\nfn g() { f(5); }",
         "the call of `f` is ambiguous: `f(i32)`, `f(u8)` and `f(i8)` all take these \
@@ -446,10 +446,32 @@ fn the_ambiguity_hint_names_a_type_that_picks_one() {
         "f(5)",
     );
     assert_error_at(
-        "fn f(&i32 a) {}\nfn f(&mut i32 a) {}\nfn g(&mut i32 r) { f(r); }",
-        "the call of `f` is ambiguous: `f(&i32)` and `f(&mut i32)` both take these \
+        "fn f([]i32 a) {}\nfn f(&[3]i32 a) {}\nfn g(&[3]i32 r) { f(r); }",
+        "the call of `f` is ambiguous: `f([]i32)` and `f(&[3]i32)` both take these \
          arguments; no argument tells them apart, since each passes where all of them expect \
          it",
         "f(r)",
     );
+}
+
+#[test]
+fn overloads_differing_only_in_mut_are_refused() {
+    for (first, second, shown) in [
+        ("&i32", "&mut i32", "`get(&i32)` and `get(&mut i32)`"),
+        ("[]i32", "[]mut i32", "`get([]i32)` and `get([]mut i32)`"),
+        ("*u8", "*mut u8", "`get(*u8)` and `get(*mut u8)`"),
+    ] {
+        assert_error_at(
+            &format!("fn get({first} a) {{}}\nfn get({second} a) {{}}\n"),
+            &format!(
+                "{shown} differ only in `mut`: an argument for the `mut` one fits the other \
+                 too, so no call could choose; give them different names, as `get` and \
+                 `get_mut`"
+            ),
+            &format!("fn get({second} a) {{}}"),
+        );
+    }
+    // A difference elsewhere, or inside the type, still tells them apart.
+    assert!(check("fn get(&i32 a, u8 b) {}\nfn get(&mut i32 a, i8 b) {}\n").is_ok());
+    assert!(check("fn get(&&i32 a) {}\nfn get(&&mut i32 a) {}\n").is_ok());
 }
