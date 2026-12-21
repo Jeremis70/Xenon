@@ -2683,3 +2683,39 @@ fn literals_are_static_and_cuts_borrow_their_text() {
         &["`tag` is borrowed here", "and returned here"],
     );
 }
+
+/// A copy reads its source while it writes its destination: a view of the
+/// destination that ends at the copy still conflicts, rather than letting
+/// the two ranges overlap in one `memcpy`.
+#[test]
+fn a_copy_conflicts_with_a_view_of_its_destination_ending_there() {
+    rejects(
+        "fn f() { var [5]i32 a = [1, 2, 3, 4, 5]; let []i32 p = @a; \
+         a[1 until 4] = p[0 until 3]; }",
+        "cannot write `a[1 until 4]` while `a` is borrowed",
+        &[
+            "`a` is borrowed here",
+            "so `a[1 until 4]` can't be written here",
+        ],
+    );
+    rejects(
+        "fn f() { var [5]i32 a = [1, 2, 3, 4, 5]; let []i32 p = @a[1 to last]; \
+         a[0 until 3] = p[0 until 3]; }",
+        "cannot write `a[0 until 3]` while `a[1 until 5]` is borrowed",
+        &[
+            "`a[1 until 5]` is borrowed here",
+            "so `a[0 until 3]` can't be written here",
+        ],
+    );
+    // A view of another array is no conflict.
+    accepts(
+        "fn f() { var [5]i32 a = [1, 2, 3, 4, 5]; let [5]i32 b = a; let []i32 p = @b; \
+         a[1 until 4] = p[0 until 3]; }",
+    );
+}
+
+/// The length of a view is a number: it carries no loan.
+#[test]
+fn the_length_of_a_view_carries_no_loan() {
+    accepts("fn g([3]i32 a) -> usize { let []i32 s = @a; return s.length; }");
+}

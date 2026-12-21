@@ -23,14 +23,17 @@ fn area(i32 width, i32 height) -> i32 { return width * height; }
 fn area(u8 side) -> u8 { return side * side; }
 ```
 
-A call picks its function in two steps, with no ranking and no implicit
-conversion:
+A call picks its function in two steps, with no ranking:
 
 1. **Argument count.** Only the functions with as many parameters as the
    call has arguments remain.
 2. **Exact types.** An argument with a type of its own must have exactly
-   the parameter's type, after following references as any argument does
-   (a `&mut T` still passes where a `&T` is expected). An argument that takes
+   the parameter's type, or convert to it as any argument does: references
+   are followed, a `&mut T` passes where a `&T` is expected, a `*mut T`
+   where a `*T` is, and a `&[N]T`, `&mut [N]T` or `[]mut T` where a `[]T`
+   is. An exact match does not beat a conversion: with `f([]i32)` and
+   `f(&[3]i32)`, a `&[3]i32` argument fits both, and the call is
+   ambiguous. An argument that takes
    its type from context (an integer, float or address literal, `@place`,
    or a tuple, array or `if` made of them) fits a parameter whose type it
    could take: `5` fits `i32` and `u8` but not `bool`, and `300` does not

@@ -117,6 +117,15 @@ pub(super) fn accesses(cx: &Cx, location: Location) -> Accesses {
                 let rvalue = &*rvalue;
                 rvalue_accesses(cx, rvalue, place, location, &mut accesses.before);
                 index_reads(place, &mut accesses.before);
+                // A copy of elements writes while it reads: the loans its
+                // source is reached through are live during the write, so
+                // a view of the destination ending at the copy conflicts.
+                if let StatementKind::CopyElements(_) = &statement.kind {
+                    accesses.before.push(Access {
+                        depth: Depth::Shallow,
+                        ..Access::new(LoanPlace::of(place), AccessKind::Write)
+                    });
+                }
                 // A write through a two-phase temporary activates it once
                 // the value is read.
                 activations(cx, location, &mut accesses.after);

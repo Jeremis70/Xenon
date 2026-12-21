@@ -58,8 +58,17 @@ impl Elem {
     /// counted from the start of what this range is taken from.
     fn inside(self, inner: Elem) -> Elem {
         match (self, inner) {
-            (Elem::Range(start, _), Elem::Index(index)) => Elem::Index(start + index),
-            (Elem::Range(start, _), Elem::Range(from, to)) => Elem::Range(start + from, start + to),
+            // A position past `u32` is out of bounds, which is reported
+            // elsewhere: here it is some element.
+            (Elem::Range(start, _), Elem::Index(index)) => {
+                start.checked_add(index).map_or(Elem::AnyIndex, Elem::Index)
+            }
+            (Elem::Range(start, _), Elem::Range(from, to)) => {
+                match (start.checked_add(from), start.checked_add(to)) {
+                    (Some(from), Some(to)) => Elem::Range(from, to),
+                    _ => Elem::AnyRange,
+                }
+            }
             (_, inner) if inner.is_index() => Elem::AnyIndex,
             _ => Elem::AnyRange,
         }

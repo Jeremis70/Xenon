@@ -39,17 +39,10 @@ impl Builder<'_> {
             ExprKind::Index { base, index } => {
                 self.index_place(block, base, index, expr.span, false)
             }
-            ExprKind::Range { base, start, end } => {
-                self.range_place(block, base, start, end, expr.span, false, EmptyWalk::Hull)
-            }
+            ExprKind::Range { .. } => self.range_place(block, expr, false, EmptyWalk::Hull),
             // The place of a walk is the range it lies in, which a `for`
             // loop over it refers to.
-            ExprKind::Walk { hull, empty, .. } => match &hull.kind {
-                ExprKind::Range { base, start, end } => {
-                    self.range_place(block, base, start, end, hull.span, false, *empty)
-                }
-                _ => Err(LowerErrorKind::ElementsAsValue(hull.ty.clone())),
-            },
+            ExprKind::Walk { hull, empty, .. } => self.range_place(block, hull, false, *empty),
             _ => {
                 let (block, temp) = unpack!(self.as_temp(block, expr));
                 Ok(Flow::Continue(block, temp.into()))
@@ -82,9 +75,7 @@ impl Builder<'_> {
             ExprKind::Index { base, index } => {
                 self.index_place(block, base, index, expr.span, true)
             }
-            ExprKind::Range { base, start, end } => {
-                self.range_place(block, base, start, end, expr.span, true, EmptyWalk::Hull)
-            }
+            ExprKind::Range { .. } => self.range_place(block, expr, true, EmptyWalk::Hull),
             _ => self.as_place(block, expr),
         }
     }
@@ -343,6 +334,9 @@ impl Builder<'_> {
         if base.ty.elem_ty().is_none() {
             return Err(LowerErrorKind::MalformedArray(base.ty.clone()));
         }
+        // An index that may change what the base is reached through comes
+        // after the base: the base is kept as it was.
+        let stable = stable || has_side_effects(index);
         let (block, base_place) = unpack!(self.base_place(block, base, stable));
         self.brackets.push((base_place.clone(), base.ty.clone()));
         let index_temp = self.as_temp(block, index);
@@ -376,25 +370,36 @@ impl Builder<'_> {
     /// starts.
     ///
     /// `empty` says what a walk down allows beyond that: see [`EmptyWalk`].
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn range_place(
         &mut self,
         block: BasicBlock,
-        base: &Expr,
-        start: &Expr,
-        end: &RangeEnd,
-        span: Span,
+        range: &Expr,
         stable: bool,
         empty: EmptyWalk,
     ) -> LowerResult<Place> {
+        let span = range.span;
+        let ExprKind::Range {
+            base,
+            start,
+            end,
+            end_first,
+        } = &range.kind
+        else {
+            return Err(LowerErrorKind::ElementsAsValue(range.ty.clone()));
+        };
         if base.ty.elem_ty().is_none() {
             return Err(LowerErrorKind::MalformedArray(base.ty.clone()));
         }
         let ty = start.ty.clone();
         let zero = || Operand::constant(Constant::int(0, ty.clone()));
+        // As for an index: bounds come after the base.
+        let stable = stable
+            || has_side_effects(start)
+            || matches!(end, RangeEnd::Exclusive(end) | RangeEnd::Inclusive(end)
+                if has_side_effects(end));
         let (block, base_place) = unpack!(self.base_place(block, base, stable));
         self.brackets.push((base_place.clone(), base.ty.clone()));
-        let bounds = self.range_bounds(block, start, end);
+        let bounds = self.range_bounds(block, start, end, *end_first);
         self.brackets.pop();
         let end_kind = end;
         let (block, (start, end)) = unpack!(bounds);
@@ -621,18 +626,28 @@ impl Builder<'_> {
         block: BasicBlock,
         start: &Expr,
         end: &RangeEnd,
+        end_first: bool,
     ) -> LowerResult<(Local, Option<(Local, bool)>)> {
+        let (end, inclusive) = match end {
+            RangeEnd::Exclusive(end) => (Some(&**end), false),
+            RangeEnd::Inclusive(end) => (Some(&**end), true),
+            RangeEnd::Length => (None, false),
+        };
+        let (block, first) = match end {
+            Some(end) if end_first => {
+                let (block, local) = unpack!(self.as_temp(block, end));
+                (block, Some(local))
+            }
+            _ => (block, None),
+        };
         let (block, start) = unpack!(self.as_temp(block, start));
-        let (block, end) = match end {
-            RangeEnd::Exclusive(end) => {
+        let (block, end) = match (end, first) {
+            (_, Some(local)) => (block, Some((local, inclusive))),
+            (Some(end), None) => {
                 let (block, local) = unpack!(self.as_temp(block, end));
-                (block, Some((local, false)))
+                (block, Some((local, inclusive)))
             }
-            RangeEnd::Inclusive(end) => {
-                let (block, local) = unpack!(self.as_temp(block, end));
-                (block, Some((local, true)))
-            }
-            RangeEnd::Length => (block, None),
+            (None, _) => (block, None),
         };
         Ok(Flow::Continue(block, (start, end)))
     }

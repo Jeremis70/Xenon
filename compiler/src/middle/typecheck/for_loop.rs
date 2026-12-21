@@ -213,11 +213,10 @@ impl FnCtxt<'_, '_> {
         // An array value owns its elements, and nothing refers to it after
         // the loop: changing them would be lost. A `[]mut` or `&mut [N]T`
         // result refers to elements that outlive it.
-        if reference == Some(Mutability::Mut)
-            && walk.is_none()
-            && !array.is_place()
-            && matches!(array.ty, Type::Array(..))
-        {
+        if reference == Some(Mutability::Mut) && {
+            let owner = owner_of(&array);
+            !owner.is_place() && !owner.ty.is_view() && !matches!(owner.ty, Type::Reference(..))
+        } {
             return Err(SemanticError::MutLoopOverTemporary { span: value.span });
         }
         if reference == Some(Mutability::Mut) && walk.is_some() {
@@ -342,10 +341,9 @@ impl FnCtxt<'_, '_> {
             }
             (None, _) => unreachable!("a slice is read through its copy"),
         };
-        // A walk visits `(len + step - 1) / step` elements, the `k`-th at
-        // `k * step` from its first: up from the start, or down from the
-        // end. The length is far below the largest index, so nothing
-        // overflows.
+        // A walk visits `(len - 1) / step + 1` elements, none of none, the
+        // `k`-th at `k * step` from its first: up from the start, or down
+        // from the end. No sum can overflow, whatever the step.
         let (step, descending) = match walk {
             Some((Some(step), descending)) => (Some(*step), descending),
             Some((None, descending)) => (None, descending),
@@ -354,10 +352,22 @@ impl FnCtxt<'_, '_> {
         let step = step.map(|step| widen_to_index(step, &len.ty));
         let count = match &step {
             Some(step) => {
-                let less = self.int_literal(BigInt::from(1), len.ty.clone(), span)?;
-                let room = binary(BinOp::Sub, len.ty.clone(), step.clone(), less, span);
-                let sum = binary(BinOp::Add, len.ty.clone(), len.clone(), room, span);
-                binary(BinOp::Div, len.ty.clone(), sum, step.clone(), span)
+                let ty = len.ty.clone();
+                let zero = self.int_literal(BigInt::from(0), ty.clone(), span)?;
+                let one = self.int_literal(BigInt::from(1), ty.clone(), span)?;
+                let before = binary(BinOp::Sub, ty.clone(), len.clone(), one.clone(), span);
+                let quotient = binary(BinOp::Div, ty.clone(), before, step.clone(), span);
+                let some = binary(BinOp::Add, ty.clone(), quotient, one, span);
+                let empty = binary(BinOp::Eq, Type::Bool, len.clone(), zero.clone(), span);
+                Expr {
+                    kind: ExprKind::If {
+                        condition: Box::new(empty),
+                        then_expr: Box::new(zero),
+                        else_expr: Box::new(some),
+                    },
+                    ty,
+                    span,
+                }
             }
             None => len.clone(),
         };
@@ -919,5 +929,17 @@ fn widen_to_index(step: Expr, ty: &Type) -> Expr {
             span: step.span,
         },
         _ => step,
+    }
+}
+
+/// What owns the elements of `sequence`: itself, or what a range of it,
+/// an element or a field of it is taken of, down to a dereference.
+fn owner_of(sequence: &Expr) -> &Expr {
+    match &sequence.kind {
+        ExprKind::Range { base, .. }
+        | ExprKind::Index { base, .. }
+        | ExprKind::Field { base, .. } => owner_of(base),
+        ExprKind::Walk { hull, .. } => owner_of(hull),
+        _ => sequence,
     }
 }

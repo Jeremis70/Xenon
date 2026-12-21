@@ -99,11 +99,11 @@ impl FnCtxt<'_, '_> {
     ) -> SemanticResult<(Expr, Expr)> {
         if is_range_place(lhs) {
             let lhs = self.check_sequence(lhs, Access::Value, None)?;
-            let rhs = self.check_sequence(rhs, Access::Value, Some(&like(&lhs)))?;
+            let rhs = self.check_sequence(rhs, Access::Value, Some(&like(&lhs, rhs)))?;
             Ok((lhs, rhs))
         } else {
             let rhs = self.check_sequence(rhs, Access::Value, None)?;
-            let lhs = self.check_sequence(lhs, Access::Value, Some(&like(&rhs)))?;
+            let lhs = self.check_sequence(lhs, Access::Value, Some(&like(&rhs, lhs)))?;
             Ok((lhs, rhs))
         }
     }
@@ -118,7 +118,7 @@ impl FnCtxt<'_, '_> {
     ) -> SemanticResult<StmtKind> {
         let dst = self.check_sequence(target, Access::Place, None)?;
         self.check_writable(hull(&dst), WriteAccess::Assign, false)?;
-        let src = self.check_sequence(value, Access::Value, Some(&like(&dst)))?;
+        let src = self.check_sequence(value, Access::Value, Some(&like(&dst, value)))?;
         if dst.ty != src.ty {
             return Err(SemanticError::TypeMismatch {
                 expected: dst.ty.to_string(),
@@ -142,17 +142,32 @@ impl FnCtxt<'_, '_> {
     }
 }
 
-/// What a sequence compared with or copied to `sequence` is expected to
-/// be: an array of as many elements, when known, else a slice.
-fn like(sequence: &Expr) -> Type {
+/// What `other`, compared with or copied to `sequence`, is expected to be:
+/// elements of its type, as many as an array literal has, else as many as
+/// `sequence` has when known, else a slice. Lengths are compared after.
+fn like(sequence: &Expr, other: &ast::Expr) -> Type {
     let elem = sequence
         .ty
         .elem_ty()
         .cloned()
         .expect("a sequence has elements");
+    if let Some(len) = literal_len(other) {
+        return Type::Array(Box::new(elem), len);
+    }
     match constant_count(sequence).and_then(|count| u32::try_from(count).ok()) {
         Some(count) => Type::Array(Box::new(elem), count),
         None => Type::slice(elem, crate::types::Mutability::Not),
+    }
+}
+
+/// The number of elements of the array literal `expr`, if it is one, or a
+/// conditional whose first branch is one.
+fn literal_len(expr: &ast::Expr) -> Option<u32> {
+    match &expr.kind {
+        Ast::Array(elems) => u32::try_from(elems.len()).ok(),
+        Ast::Group(inner) => literal_len(inner),
+        Ast::IfElse { then_branch, .. } => literal_len(then_branch),
+        _ => None,
     }
 }
 
@@ -218,7 +233,7 @@ fn may_alias(a: &Expr, b: &Expr) -> bool {
     }
     match (&a.kind, &b.kind) {
         (ExprKind::Binding(a), ExprKind::Binding(b)) => a == b,
-        (ExprKind::Deref(a), ExprKind::Deref(b)) => same_place(a, b),
+        (ExprKind::Deref(a), ExprKind::Deref(b)) => may_be_same_slot(a, b),
         (ExprKind::Field { base: a, index: i }, ExprKind::Field { base: b, index: j }) => {
             i == j && may_alias(a, b)
         }
@@ -261,6 +276,24 @@ fn same_shape(a: &Expr, b: &Expr) -> bool {
             i == j && same_shape(a, b)
         }
         (ExprKind::Index { base: a, .. }, ExprKind::Index { base: b, .. }) => same_shape(a, b),
+        _ => false,
+    }
+}
+
+/// Whether the reference slots `a` and `b` may be the same one: the same
+/// path, with indices that are not two different constants. `refs[i]` and
+/// `refs[j]` are the same slot when `i` equals `j`.
+fn may_be_same_slot(a: &Expr, b: &Expr) -> bool {
+    match (&a.kind, &b.kind) {
+        (ExprKind::Binding(a), ExprKind::Binding(b)) => a == b,
+        (ExprKind::Deref(a), ExprKind::Deref(b)) => may_be_same_slot(a, b),
+        (ExprKind::Field { base: a, index: i }, ExprKind::Field { base: b, index: j }) => {
+            i == j && may_be_same_slot(a, b)
+        }
+        (ExprKind::Index { base: a, index: i }, ExprKind::Index { base: b, index: j }) => {
+            let different = matches!((constant(i), constant(j)), (Some(i), Some(j)) if i != j);
+            !different && may_be_same_slot(a, b)
+        }
         _ => false,
     }
 }
@@ -325,7 +358,8 @@ pub(super) fn constant_count(sequence: &Expr) -> Option<BigInt> {
         ExprKind::Walk {
             step: Some(step), ..
         } => walked(&count, &constant(step)?),
-        _ => count,
+        // An empty walk down `until` its start has a hull one past it.
+        _ => count.max(BigInt::ZERO),
     })
 }
 
@@ -341,7 +375,10 @@ fn walked(count: &BigInt, step: &BigInt) -> BigInt {
 /// The first position and the number of elements of the range `hull`,
 /// when its bounds are constants.
 fn constant_hull(hull: &Expr) -> Option<(BigInt, BigInt)> {
-    let ExprKind::Range { base, start, end } = &hull.kind else {
+    let ExprKind::Range {
+        base, start, end, ..
+    } = &hull.kind
+    else {
         return None;
     };
     let start = constant(start)?;

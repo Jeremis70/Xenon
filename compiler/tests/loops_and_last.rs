@@ -117,7 +117,11 @@ fn last_belongs_to_the_innermost_brackets() {
 fn last_works_in_an_index_list() {
     // Every position of the list has the same base.
     let dump = thir("fn f() { var [4]u8 a = [1, 2, 3, 4]; a[0, last] = 9; }");
-    assert!(dump.contains("3_"), "{dump}");
+    // `last` is index 3, which the second element is written at.
+    assert!(dump.contains("let _@b4: u64 = (3_usize as u64"), "{dump}");
+    assert!(dump.contains("(*_@b1)[_@b4] = _@b6;"), "{dump}");
+    // Of a slice, `last` reads its length again where it is evaluated.
+    assert!(check("fn f([]mut u8 s) { s[0, last] = 9; }").is_ok());
 }
 
 // ── Ranges inside `[]` ──────────────────────────────────────────────────────
@@ -268,6 +272,28 @@ fn a_mut_loop_over_a_temporary_array_would_lose_the_change() {
          fn whole(&mut [3]i32 a) -> &mut [3]i32 { return a; }\n\
          fn f() { var [3]i32 a = [1, 2, 3]; for &mut i32 x in view(@a) { x = 0; } \
          for &mut i32 x in whole(@a) { x = 1; } }",
+    );
+}
+
+#[test]
+fn a_mut_loop_over_a_range_of_a_temporary_would_lose_the_change() {
+    assert_error_at(
+        "fn make() -> [3]i32 { return [1, 2, 3]; }\n\
+         fn f() { for &mut i32 x in make()[0 to last] { x = 0; } }",
+        "a `&mut` loop over a temporary array would lose the change; store it in a `var` first",
+        "in |make()[0 to last]",
+    );
+    // Ranges of results that refer to elements, and of variables, change
+    // them where they are; a shared loop only reads.
+    assert_checks(
+        "fn view([]mut i32 s) -> []mut i32 { return s; }\n\
+         fn whole(&mut [3]i32 a) -> &mut [3]i32 { return a; }\n\
+         fn make() -> [3]i32 { return [1, 2, 3]; }\n\
+         fn f() { var [3]i32 a = [1, 2, 3]; \
+         for &mut i32 x in view(@a)[0 to last] { x = 0; } \
+         for &mut i32 x in whole(@a)[1 to last] { x = 1; } \
+         for &mut i32 x in a[last to 0] { x = 2; } \
+         for &i32 x in make()[0 to last] { } }",
     );
 }
 

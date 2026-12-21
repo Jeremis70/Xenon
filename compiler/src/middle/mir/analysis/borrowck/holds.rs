@@ -447,7 +447,16 @@ impl Cx<'_> {
 
     /// Where `place` is.
     pub fn source(&self, holds: &Holds, place: &Place) -> Source {
-        let elems = LoanPlace::of(place).elems;
+        // The steps between two dereferences, folded: folding never
+        // crosses a dereference, so each level folds on its own, and
+        // positions in the projection stay valid.
+        let fold = |steps: &[ProjectionElem]| {
+            LoanPlace::of(&Place {
+                local: place.local,
+                projection: steps.to_vec(),
+            })
+            .elems
+        };
         let mut chain = LoanSet::new();
         let mut last: Option<LoanSet> = None;
         let mut start = 0;
@@ -464,7 +473,7 @@ impl Cx<'_> {
             }
             // Only the reference followed is read, not the rest of what
             // holds it.
-            let between = &elems[start..index];
+            let between = &fold(&place.projection[start..index])[..];
             let level = match &last {
                 None => self.read(holds, place.local, between),
                 Some(previous) => flat(&self.load(holds, previous, between)),
@@ -477,9 +486,9 @@ impl Cx<'_> {
             Some(last) => Source::Through {
                 chain,
                 last,
-                below: elems[start..].to_vec(),
+                below: fold(&place.projection[start..]),
             },
-            None => Source::Storage(place.local, elems),
+            None => Source::Storage(place.local, fold(&place.projection)),
         }
     }
 
@@ -590,9 +599,10 @@ impl Cx<'_> {
                 }
                 root(value)
             }
-            // Raw pointers carry no loans.
+            // Raw pointers carry no loans, nor does the length of a view.
             Rvalue::AddressOf(IndirectionKind::Pointer, ..)
-            | Rvalue::Cast(_, _, Type::Pointer(..)) => Tree::new(),
+            | Rvalue::Cast(_, _, Type::Pointer(..))
+            | Rvalue::Cast(crate::middle::ops::CastKind::SliceLength, ..) => Tree::new(),
             Rvalue::Aggregate(kind, operands) => {
                 let mut value = Tree::new();
                 for (index, operand) in operands.iter().enumerate() {

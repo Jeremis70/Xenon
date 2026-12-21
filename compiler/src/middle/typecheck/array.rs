@@ -135,11 +135,25 @@ impl FnCtxt<'_, '_> {
         base: &Expr,
         f: impl FnOnce(&mut Self) -> SemanticResult<T>,
     ) -> SemanticResult<T> {
-        self.lasts.push(match &base.ty {
-            Type::Array(_, len) => LastOf::Array(base.ty.clone(), *len),
+        self.lasts.push(match (&base.ty, &base.kind) {
+            (Type::Array(_, len), _) => LastOf::Array(base.ty.clone(), *len),
+            // The elements of a slice: its length is the slice's.
+            (_, ExprKind::Deref(slice)) if self.index_list && slice.ty.is_view() => {
+                LastOf::Length(Expr {
+                    kind: ExprKind::Cast {
+                        kind: CastKind::SliceLength,
+                        operand: slice.clone(),
+                    },
+                    ty: Type::USize,
+                    span: base.span,
+                })
+            }
             _ => LastOf::Elements,
         });
+        // Brackets inside an index are no index list.
+        let index_list = std::mem::replace(&mut self.index_list, false);
         let result = f(self);
+        self.index_list = index_list;
         self.lasts.pop();
         result
     }
@@ -308,6 +322,8 @@ impl FnCtxt<'_, '_> {
             (false, Some(end)) if range.inclusive => (start, RangeEnd::Inclusive(Box::new(end))),
             (false, Some(end)) => (start, RangeEnd::Exclusive(Box::new(end))),
             // `s to e` down: `e to s` up; `s until e` down: past `e` to `s`.
+            // `last to last` down: the last element, or none of none.
+            (true, None) if from_last => (start, RangeEnd::Length),
             (true, None) => return Err(SemanticError::SliceNotAscending { span: range_span }),
             (true, Some(end)) => {
                 let low = if range.inclusive {
@@ -328,6 +344,8 @@ impl FnCtxt<'_, '_> {
             kind: ExprKind::Range {
                 base: Box::new(base),
                 start: Box::new(hull_start),
+                // Down, the written start is the hull's end.
+                end_first: descending && matches!(hull_end, RangeEnd::Inclusive(_)),
                 end: hull_end,
             },
             ty: ty.clone(),
@@ -420,7 +438,10 @@ impl FnCtxt<'_, '_> {
         };
         let mut places = Vec::with_capacity(indices.len());
         for index in indices {
-            let element = self.check_index(base.clone(), index, span)?;
+            self.index_list = true;
+            let element = self.check_index(base.clone(), index, span);
+            self.index_list = false;
+            let element = element?;
             let ExprKind::Index { base, index } = element.kind else {
                 return Err(SemanticError::NotAPlaceExpression { span });
             };
@@ -483,6 +504,11 @@ fn mentions_last(expr: &ast::Expr) -> bool {
         | Ast::UnaryOp { operand: inner, .. }
         | Ast::Cast { operand: inner, .. } => mentions_last(inner),
         Ast::BinOp { lhs, rhs, .. } => mentions_last(lhs) || mentions_last(rhs),
+        Ast::IfElse {
+            condition,
+            then_branch,
+            else_branch,
+        } => mentions_last(condition) || mentions_last(then_branch) || mentions_last(else_branch),
         _ => false,
     }
 }

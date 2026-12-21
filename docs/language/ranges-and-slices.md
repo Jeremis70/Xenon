@@ -118,8 +118,9 @@ let *i32 p = tail.pointer;        // the address of a[3]
 ```
 
 `@` makes a slice when the destination is a slice type, of a whole array,
-a range of one, or a slice. `@a` alone, with no destination type, is still
-a reference to the whole array. A `&[N]T` converts to `[]T`, a `&mut [N]T`
+a range of one, or a slice. Like every `@`, it needs a destination type:
+`let &[4]i32 r = @a;` is a reference to the whole array, and `@a` with
+none is an error. A `&[N]T` converts to `[]T`, a `&mut [N]T`
 to `[]mut T` or `[]T`, and a `[]mut T` to `[]T`; nothing converts the other
 way.
 

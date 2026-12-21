@@ -223,7 +223,9 @@ impl Printer<'_> {
                 }
                 self.out.write_str(")")
             }
-            ExprKind::Range { base, start, end } => {
+            ExprKind::Range {
+                base, start, end, ..
+            } => {
                 self.expr(base)?;
                 self.out.write_str("[")?;
                 self.expr(start)?;

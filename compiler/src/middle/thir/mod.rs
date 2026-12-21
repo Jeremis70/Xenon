@@ -270,6 +270,9 @@ pub enum ExprKind {
         base: Box<Expr>,
         start: Box<Expr>,
         end: RangeEnd,
+        /// The end was written first: `hi to lo by -1` is the ascending
+        /// `lo to hi`, whose bounds are evaluated in the written order.
+        end_first: bool,
     },
     /// The elements of a range in another order than up one by one: down
     /// from its end, or every `step`-th one. `hull` is the ascending
