@@ -437,6 +437,12 @@ impl FnCtxt<'_, '_> {
         span: Span,
     ) -> SemanticResult<Expr> {
         let ty = match expected {
+            Some(ty) if ty.is_view() => {
+                return Err(SemanticError::AddressLiteralAsView {
+                    ty: ty.clone(),
+                    span,
+                });
+            }
             Some(ty) if ty.is_indirect() => ty.clone(),
             _ => return Err(SemanticError::AddressLiteralWithoutPointerType { span }),
         };

@@ -291,11 +291,28 @@ fn may_be_same_slot(a: &Expr, b: &Expr) -> bool {
             i == j && may_be_same_slot(a, b)
         }
         (ExprKind::Index { base: a, index: i }, ExprKind::Index { base: b, index: j }) => {
-            let different = matches!((constant(i), constant(j)), (Some(i), Some(j)) if i != j);
+            let (a, i) = element_of(a, i);
+            let (b, j) = element_of(b, j);
+            let different = matches!((i, j), (Some(i), Some(j)) if i != j);
             !different && may_be_same_slot(a, b)
         }
         _ => false,
     }
+}
+
+/// Element `index` of `base`, as an element of what `base` is a range of,
+/// past every range: `refs[1 until 3][1]` is `refs[2]`. Its index there,
+/// if every offset is a constant.
+fn element_of<'a>(mut base: &'a Expr, index: &Expr) -> (&'a Expr, Option<BigInt>) {
+    let mut position = constant(index);
+    while let ExprKind::Range {
+        base: whole, start, ..
+    } = &base.kind
+    {
+        position = position.zip(constant(start)).map(|(i, start)| i + start);
+        base = whole;
+    }
+    (base, position)
 }
 
 /// Whether `a` and `b` are certainly the same place: the same path, with

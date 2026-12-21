@@ -30,21 +30,30 @@ pub fn write_buffer(i32 fd, []u8 bytes) -> i32 {
     if address == 0 or address == ~zero {
         return -1;
     }
-    // At most `i32`'s largest count at once, so the count returned fits,
-    // ending before a character rather than inside one: a console write
-    // stops at a cut character.
+    // At most `i32`'s largest count at once, so the count returned fits.
     var usize count = bytes.length;
     if count > 2147483647 {
         count = 2147483647;
-        while (bytes[count] & 0xC0) == 0x80 {
-            count -= 1;
-        }
     }
-    let []u8 chunk = @bytes[0 until count];
     var u32 mode = 0;
     if GetConsoleMode(handle, @mode) != 0 {
-        return write_console(handle, chunk);
+        // A console write stops at a cut character, so a cut chunk ends
+        // before the character, not inside it. A character is at most 4
+        // bytes: more than 3 continuation bytes before the cut are not
+        // UTF-8, which the write reports.
+        if count < bytes.length {
+            var usize end = count;
+            while end > count - 3 and (bytes[end] & 0xC0) == 0x80 {
+                end -= 1;
+            }
+            if (bytes[end] & 0xC0) != 0x80 {
+                count = end;
+            }
+        }
+        return write_console(handle, @bytes[0 until count]);
     }
+    // A file or a pipe takes any bytes.
+    let []u8 chunk = @bytes[0 until count];
     var u32 written = 0;
     if WriteFile(handle, chunk.pointer, chunk.length as u32, @written, @0x0) == 0 {
         return -1;

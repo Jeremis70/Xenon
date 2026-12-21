@@ -965,7 +965,8 @@ fn contiguous_range_copies_use_memory_intrinsics() {
          fn reverse([]mut i32 s, []i32 t) { s[0 to last] = t[last to 0]; }\n\
          fn stride([]mut i32 s, []i32 t) { s[0 until 2] = t[0 until 4 by 2]; }\n\
          fn refs([]mut &i32 s, []&i32 t) { s[0 to last] = t; }\n\
-         fn slots([2]&mut [4]i32 r, usize i, usize j) { r[i][0 until 3] = r[j][1 until 4]; }",
+         fn slots([2]&mut [4]i32 r, usize i, usize j) { r[i][0 until 3] = r[j][1 until 4]; }\n\
+         fn within([2]&mut [4]i32 r) { r[1 until 2][0][1 until 4] = r[1][0 until 3]; }",
     );
     // Contiguous, in the same order: one block over another, `memcpy`
     // when they cannot overlap, `memmove` when they may.
@@ -976,6 +977,8 @@ fn contiguous_range_copies_use_memory_intrinsics() {
         ("shift", "@llvm.memmove"),
         // `r[i]` and `r[j]` are one slot when `i` equals `j`.
         ("slots", "@llvm.memmove"),
+        // `r[1 until 2][0]` is `r[1]`.
+        ("within", "@llvm.memmove"),
     ] {
         let body = function_ir(&ir, name);
         assert!(

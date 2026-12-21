@@ -452,9 +452,10 @@ impl Checker<'_> {
                 return;
             }
             ConstValue::Int(value) => self.target.int_bounds(ty).map(|bounds| (value, bounds)),
-            ConstValue::Address(value) => ty
-                .is_indirect()
-                .then(|| (value, self.target.address_bounds())),
+            // A view is an address and a length: an address alone is not one.
+            ConstValue::Address(value) => {
+                (ty.is_indirect() && !ty.is_view()).then(|| (value, self.target.address_bounds()))
+            }
             ConstValue::ZeroSized => {
                 if !(matches!(ty, Type::Struct(_) | Type::Array(..))
                     && ty.is_zero_sized(self.program.structs()))

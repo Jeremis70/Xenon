@@ -174,6 +174,15 @@ pub enum SemanticError {
     #[error("address literal requires a pointer or reference type in context")]
     AddressLiteralWithoutPointerType { span: Span },
     #[error(
+        "an address literal cannot be a `{ty}`: an address alone has no length{}",
+        if *ty == Type::str() {
+            " and is not checked text; write a string literal"
+        } else {
+            "; make the view with `@` from an array"
+        }
+    )]
+    AddressLiteralAsView { ty: Type, span: Span },
+    #[error(
         "cannot tell what `@` makes here: give its destination a type, such as `&T`, `&mut T`, `*T` or `*mut T`"
     )]
     AddressOfWithoutType { span: Span },
@@ -800,6 +809,7 @@ impl SemanticError {
             | SemanticError::CannotDereference { span, .. }
             | SemanticError::DerefOfReference { span, .. }
             | SemanticError::AddressLiteralWithoutPointerType { span }
+            | SemanticError::AddressLiteralAsView { span, .. }
             | SemanticError::AddressOfWithoutType { span }
             | SemanticError::NotWritable { span, .. }
             | SemanticError::LiteralOutOfRange { span, .. }

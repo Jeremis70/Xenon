@@ -75,6 +75,26 @@ impl Elem {
     }
 }
 
+/// `elems` with each index or range taken in a range counted from the
+/// start of what the range is taken from, so that it compares with the
+/// indices and ranges taken there directly: `a[2 until 6][1]` is `a[3]`.
+///
+/// Every path made by putting two paths together is folded, since the
+/// first may end in a range the second indexes: a loan of
+/// `a[1 until 2]` followed by `[0][1]` is `a[1][1]`.
+pub(super) fn fold(elems: impl IntoIterator<Item = Elem>) -> Vec<Elem> {
+    let mut folded: Vec<Elem> = Vec::new();
+    for elem in elems {
+        match folded.last_mut() {
+            Some(range) if range.is_range() && (elem.is_index() || elem.is_range()) => {
+                *range = range.inside(elem);
+            }
+            _ => folded.push(elem),
+        }
+    }
+    folded
+}
+
 /// A place with array indices folded together.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub(super) struct LoanPlace {
@@ -91,26 +111,17 @@ impl LoanPlace {
     /// what the range is taken from, so that it compares with the indices
     /// and ranges taken there directly: `a[2 until 6][1]` is `a[3]`.
     pub fn of(place: &Place) -> Self {
-        let mut elems: Vec<Elem> = Vec::with_capacity(place.projection.len());
-        for elem in &place.projection {
-            let elem = match elem {
-                ProjectionElem::Deref => Elem::Deref,
-                ProjectionElem::Field(index) => Elem::Field(*index),
-                ProjectionElem::Index(_) => Elem::AnyIndex,
-                ProjectionElem::ConstantIndex(index) => Elem::Index(*index),
-                ProjectionElem::Subrange { .. } => Elem::AnyRange,
-                ProjectionElem::ConstantSubrange { start, end } => Elem::Range(*start, *end),
-            };
-            match elems.last_mut() {
-                Some(range) if range.is_range() && (elem.is_index() || elem.is_range()) => {
-                    *range = range.inside(elem);
-                }
-                _ => elems.push(elem),
-            }
-        }
+        let elems = place.projection.iter().map(|elem| match elem {
+            ProjectionElem::Deref => Elem::Deref,
+            ProjectionElem::Field(index) => Elem::Field(*index),
+            ProjectionElem::Index(_) => Elem::AnyIndex,
+            ProjectionElem::ConstantIndex(index) => Elem::Index(*index),
+            ProjectionElem::Subrange { .. } => Elem::AnyRange,
+            ProjectionElem::ConstantSubrange { start, end } => Elem::Range(*start, *end),
+        });
         Self {
             local: place.local,
-            elems,
+            elems: fold(elems),
         }
     }
 
@@ -122,11 +133,14 @@ impl LoanPlace {
         }
     }
 
-    /// This place followed by `path`.
+    /// This place followed by `path`, folded: a place ending in a range
+    /// followed by an index into it is that element of what the range is
+    /// taken from.
     pub fn join(&self, path: &[Elem]) -> Self {
-        let mut place = self.clone();
-        place.elems.extend_from_slice(path);
-        place
+        Self {
+            local: self.local,
+            elems: fold(self.elems.iter().chain(path).copied()),
+        }
     }
 
     /// Whether the place lies in the storage of its local, without
