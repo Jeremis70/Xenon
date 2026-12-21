@@ -117,6 +117,12 @@ impl Printer<'_> {
                 self.out.write_str(" = ")?;
                 self.expr(value)?;
             }
+            StmtKind::CopyElements { dst, src, overlap } => {
+                self.expr(dst)?;
+                self.out.write_str(" = ")?;
+                self.expr(src)?;
+                write!(self.out, " [copy, overlap {overlap:?}]")?;
+            }
             StmtKind::CompoundAssign { op, place, value } => {
                 self.expr(place)?;
                 write!(self.out, " {}= ", op.name())?;
@@ -201,6 +207,21 @@ impl Printer<'_> {
                 self.out.write_str("[")?;
                 self.expr(index)?;
                 self.out.write_str("]")
+            }
+            ExprKind::Walk {
+                hull,
+                step,
+                descending,
+                ..
+            } => {
+                self.out
+                    .write_str(if *descending { "down(" } else { "up(" })?;
+                self.expr(hull)?;
+                if let Some(step) = step {
+                    self.out.write_str(" by ")?;
+                    self.expr(step)?;
+                }
+                self.out.write_str(")")
             }
             ExprKind::Range { base, start, end } => {
                 self.expr(base)?;

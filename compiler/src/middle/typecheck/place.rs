@@ -215,6 +215,10 @@ impl FnCtxt<'_, '_> {
             }
             None => place,
         };
+        // A slice refers to elements that run up one by one.
+        if let ExprKind::Walk { range_span, .. } = place.kind {
+            return Err(SemanticError::SliceNotAscending { span: range_span });
+        }
         if mutability.is_mut() {
             self.check_writable(&place, WriteAccess::Borrow, false)?;
         }
@@ -453,7 +457,8 @@ impl FnCtxt<'_, '_> {
             }
             ExprKind::Field { base, .. }
             | ExprKind::Index { base, .. }
-            | ExprKind::Range { base, .. } => self.blame(base, false),
+            | ExprKind::Range { base, .. }
+            | ExprKind::Walk { hull: base, .. } => self.blame(base, false),
             ExprKind::Deref(pointer) => self.blame_deref(pointer),
             _ => None,
         }
@@ -478,7 +483,8 @@ impl FnCtxt<'_, '_> {
         match &expr.kind {
             ExprKind::Field { base, .. }
             | ExprKind::Index { base, .. }
-            | ExprKind::Range { base, .. } => self.blame_reached(base),
+            | ExprKind::Range { base, .. }
+            | ExprKind::Walk { hull: base, .. } => self.blame_reached(base),
             ExprKind::Deref(pointer) => self.blame_deref(pointer),
             _ => None,
         }
@@ -539,6 +545,7 @@ impl FnCtxt<'_, '_> {
                 };
                 format!("{}[{} {end}]", self.place_text(base), index_text(start))
             }
+            ExprKind::Walk { hull, .. } => self.place_text(hull),
             ExprKind::Deref(pointer) => match pointer.ty {
                 Type::Reference(..) => self.place_text(pointer),
                 _ => format!("*{}", self.place_text(pointer)),

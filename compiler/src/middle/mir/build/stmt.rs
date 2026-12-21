@@ -54,6 +54,9 @@ impl Builder<'_> {
                 self.cfg.push_assign(block, source_info, place, rvalue);
                 Ok(Flow::Continue(block, ()))
             }
+            StmtKind::CopyElements { dst, src, overlap } => {
+                self.copy_elements(block, dst, src, *overlap, stmt.span)
+            }
             StmtKind::CompoundAssign { op, place, value } => {
                 let (block, place) = unpack!(self.assignment_target(block, place, value));
                 let (block, value) = unpack!(self.as_operand(block, value));

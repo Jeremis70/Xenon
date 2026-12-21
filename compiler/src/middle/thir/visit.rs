@@ -54,6 +54,10 @@ pub fn walk_stmt<'thir, V: Visitor<'thir>>(visitor: &mut V, stmt: &'thir Stmt) {
             }
         }
         StmtKind::Expr(expr) | StmtKind::Return(expr) => visitor.visit_expr(expr),
+        StmtKind::CopyElements { dst, src, .. } => {
+            visitor.visit_expr(dst);
+            visitor.visit_expr(src);
+        }
         StmtKind::Assign { place, value } | StmtKind::CompoundAssign { place, value, .. } => {
             visitor.visit_expr(place);
             visitor.visit_expr(value);
@@ -114,6 +118,12 @@ pub fn walk_expr<'thir, V: Visitor<'thir>>(visitor: &mut V, expr: &'thir Expr) {
             visitor.visit_expr(start);
             if let Some(end) = end.expr() {
                 visitor.visit_expr(end);
+            }
+        }
+        ExprKind::Walk { hull, step, .. } => {
+            visitor.visit_expr(hull);
+            if let Some(step) = step {
+                visitor.visit_expr(step);
             }
         }
         ExprKind::Call { args, .. } | ExprKind::Tuple(args) | ExprKind::Array(args) => {

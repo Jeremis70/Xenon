@@ -70,6 +70,9 @@ impl FnCtxt<'_, '_> {
                 return self.check_deferred_list(pattern, span, out);
             }
             AstStmt::Expr(expr) => StmtKind::Expr(self.check_expr(expr, None)?),
+            AstStmt::Assign { target, value } if super::range_place::is_range_place(target) => {
+                self.check_copy(target, value, span)?
+            }
             AstStmt::Assign { target, value } if matches!(&target.kind, Ast::Index { indices, .. } if indices.len() > 1) =>
             {
                 return self.check_multi_index_assign(target, value, span, out);
@@ -80,7 +83,23 @@ impl FnCtxt<'_, '_> {
                 StmtKind::Assign { place, value }
             }
             AstStmt::Assign { target, value } => {
+                if let Some(range) = super::range_place::find_range_place(target)
+                    .or_else(|| super::range_place::find_range_place(value))
+                {
+                    return Err(SemanticError::NotSupportedYet {
+                        what: "a range of elements in a multiple assignment",
+                        span: range.span,
+                    });
+                }
                 return self.check_parallel_assign(target, value, span, out);
+            }
+            AstStmt::CompoundAssign { target, .. } | AstStmt::IncDec { target, .. }
+                if super::range_place::is_range_place(target) =>
+            {
+                return Err(SemanticError::NotSupportedYet {
+                    what: "updating every element of a range",
+                    span: target.span,
+                });
             }
             AstStmt::CompoundAssign { target, op, value } => {
                 let place = self.check_update_target(target)?;

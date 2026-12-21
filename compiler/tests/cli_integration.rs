@@ -487,6 +487,100 @@ fn slices_run() {
     assert_eq!(compile_and_run(source), 0);
 }
 
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn range_places_run() {
+    let source = "from std import print;
+        // stdout: 654321
+        // stdout: 135321
+        // stdout: 345656
+        // stdout: 345345
+        // stdout: 534
+        // stdout: 45045
+        // stdout: palindrome
+        // stdout: not a palindrome
+        // stdout: empty
+        fn show([]i32 s) {
+            var i128 line = 0;
+            for i32 x in s { line = line * 10 + x as i128; }
+            print(line);
+        }
+        fn shift([]mut i32 s, usize k) { s[0 until s.length - k] = s[k until s.length]; }
+        fn unshift([]mut i32 s, usize k) { s[k to last] = s[0 until s.length - k]; }
+        fn palindrome([]i32 s) -> bool { return s == s[last to 0]; }
+        #[entry] fn main() {
+            var [6]i32 a = [1, 2, 3, 4, 5, 6];
+            var [6]i32 b = [0, 0, 0, 0, 0, 0];
+            b[0 to last] = a[last to 0];
+            show(@b);
+            b[0 until 3] = a[0 until 6 by 2];
+            show(@b);
+            shift(@a, 2);
+            show(@a);
+            unshift(@a, 3);
+            show(@a);
+            var [3]i32 d = [0, 0, 0];
+            for i32 x in a[last to 1 by -2] { d[0 to last] = [d[1], d[2], x]; }
+            show(@d);
+            for &mut i32 x in a[0 to last by 3] { x = 0; }
+            show(@a);
+            let [5]i32 p = [1, 2, 3, 2, 1];
+            if palindrome(@p) and p[0 until 2] == p[last to 3] { print(\"palindrome\"); }
+            if not palindrome(@a) { print(\"not a palindrome\"); }
+            let []i32 e = @a[0 until 0];
+            var [0]i32 none = [];
+            none[0 until 0] = e[last to 0];
+            for i32 x in e[last to 0] { print(x as i128); }
+            if palindrome(e) { print(\"empty\"); }
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn range_places_trap_on_runtime_failures() {
+    // `n` is 4 at runtime, out of sight of the compiler. A range that runs
+    // down is checked as the mirror of one that runs up.
+    for operation in [
+        // Lengths differ.
+        "s[0 until n - 1] = t[last to 0];",
+        "s[0 until 2] = t[0 until n by 4];",
+        "if s[0 until 1] == t[n until n] { } let u8 z = s[n];",
+        // `last to i` mirrors `i to last`: `i` at most the length.
+        "for u8 x in t[last to n + 1] { }",
+        // `j to i by -1` mirrors `i to j`: `j` below the length.
+        "for u8 x in t[n to 0 by -1] { }",
+        "for u8 x in t[n - 1 to n + 1 by -1] { }",
+        // `last - 1` of nothing is no index.
+        "let []u8 e = @t[0 until 0]; for u8 x in e[last - 1 to 0] { }",
+    ] {
+        let source = format!(
+            "fn access([]mut u8 s, []u8 t, usize n) {{ {operation} }}
+             #[entry] fn main() -> u8 {{
+                 var [4]u8 a = [1, 2, 3, 4]; let [4]u8 b = a;
+                 access(@a, @b, b.length); return 0;
+             }}"
+        );
+        let status = run_status(&source);
+        assert!(trapped(&status), "{operation} should trap: {status:?}");
+    }
+    // At the edges, nothing traps: down from `last` of nothing, down to
+    // the length, `j until i` down to one past the start.
+    let source = "fn edges([]u8 t, usize n) -> u8 {
+             let []u8 e = @t[0 until 0];
+             var u8 seen = 0;
+             for u8 x in e[last to 0] { seen += 1; }
+             for u8 x in e[last to n] { seen += 1; }
+             for u8 x in t[last to n] { seen += 1; }
+             for u8 x in t[n - 1 until n - 1 by -1] { seen += 1; }
+             for u8 x in t[n - 1 to n by -1] { seen += 1; }
+             for u8 x in t[n - 1 until 0 by -1] { seen += x; }
+             return seen;
+         }
+         #[entry] fn main() -> u8 { let [4]u8 b = [1, 2, 3, 4]; return edges(@b, b.length); }";
+    assert_eq!(compile_and_run(source), 9);
+}
+
 #[test]
 fn arrays_require_initialization_and_report_bounds_in_json() {
     for target in ["a[0]", "a[0, 1]"] {

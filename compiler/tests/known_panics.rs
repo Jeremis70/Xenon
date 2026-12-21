@@ -53,6 +53,30 @@ fn ranges_report_constant_bounds_outside_the_array() {
 }
 
 #[test]
+fn range_places_report_constant_bounds_and_lengths() {
+    // Down, the bounds are checked as the mirror of up.
+    for range in ["4 to 0", "5 until 0", "last to 5", "4 to 0 by -5"] {
+        let src = format!(
+            "fn f()->u8 {{ var [4]u8 a = [1, 2, 3, 4]; for u8 x in a[{range}] {{ }} return 0; }}"
+        );
+        assert_eq!(known_panics(&src), vec![AssertKind::RangeCheck], "{src}");
+    }
+    for range in [
+        "3 to 0",
+        "3 until 0",
+        "last to 4",
+        "3 until 3 by -1",
+        "last to 0 by -3",
+        "3 to 0 by -5",
+    ] {
+        let src = format!(
+            "fn f()->u8 {{ var [4]u8 a = [1, 2, 3, 4]; for u8 x in a[{range}] {{ }} return 0; }}"
+        );
+        assert!(known_panics(&src).is_empty(), "{src}");
+    }
+}
+
+#[test]
 fn cuts_of_a_known_literal_inside_a_character_are_known() {
     // `é` is the bytes 1 and 2 of `héllo`.
     for (range, known) in [
