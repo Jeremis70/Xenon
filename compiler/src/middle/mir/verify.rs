@@ -458,6 +458,14 @@ impl Checker<'_> {
                 }
                 return;
             }
+            ConstValue::Bytes(bytes) => {
+                let fits = ty.is_str() && std::str::from_utf8(bytes).is_ok()
+                    || ty.as_slice() == Some((&Type::UInt(8), crate::types::Mutability::Not));
+                if !fits {
+                    self.report(VerifyErrorKind::ConstantKindMismatch(ty.clone()));
+                }
+                return;
+            }
             ConstValue::ArrayZero => {
                 if !(matches!(ty, Type::Array(..))
                     && Constant::zero(ty, self.program.structs()).is_some())

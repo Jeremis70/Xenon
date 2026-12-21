@@ -1,5 +1,5 @@
 // expect: error
-// error: Expected expression, found Str @ net.xe:2
+// error: type mismatch: expected `u8`, found `str` @ net.xe:2
 // `import net;` reaches `net.xe`, which is then read.
 import net.tcp;
 import net;

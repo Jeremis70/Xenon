@@ -55,6 +55,10 @@ pub enum Type {
     /// Elements are only ever reached through a slice or as a range of an
     /// array, never held in a variable: they are no type of the source.
     Elements(Box<Type>),
+    /// Bytes of valid UTF-8 whose length is known only at runtime: what a
+    /// `str` refers to (`str` is a `&` to it). Like [`Type::Elements`] of
+    /// `u8`, but cut only between characters and never indexed.
+    Text,
 
     /// A user-defined `struct`. Its fields live in the program's
     /// [`StructTable`].
@@ -251,17 +255,52 @@ impl Type {
         }
     }
 
+    /// The text type `str`.
+    pub fn str() -> Self {
+        Type::Reference(Box::new(Type::Text), Mutability::Not)
+    }
+
+    /// Whether this is `str`.
+    pub fn is_str(&self) -> bool {
+        matches!(self, Type::Reference(inner, _) if **inner == Type::Text)
+    }
+
     /// Whether this is a slice, `[]T` or `[]mut T`.
     pub fn is_slice(&self) -> bool {
         self.as_slice().is_some()
     }
 
-    /// The element type of an array `[N]T` or of elements `[_]T`.
+    /// The element type of an array `[N]T` or of elements `[_]T`; `u8`
+    /// for the bytes of a `str`.
     pub fn elem_ty(&self) -> Option<&Type> {
+        static BYTE: Type = Type::UInt(8);
         match self {
             Type::Array(elem, _) | Type::Elements(elem) => Some(elem),
+            Type::Text => Some(&BYTE),
             _ => None,
         }
+    }
+
+    /// Whether this is a reference to a run known at runtime: a slice or
+    /// `str`, held as an address and a length.
+    pub fn is_view(&self) -> bool {
+        matches!(self, Type::Reference(inner, _) if inner.is_unsized())
+    }
+
+    /// The type of a range of this array or run: `[_]T` for `[N]T` and
+    /// `[_]T`, the bytes of a `str` for those bytes.
+    pub fn subrange_ty(&self) -> Option<Type> {
+        match self {
+            Type::Array(elem, _) | Type::Elements(elem) => Some(Type::Elements(elem.clone())),
+            Type::Text => Some(Type::Text),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a run of elements known at runtime: `[_]T` or the
+    /// bytes of a `str`.
+    pub fn is_unsized(&self) -> bool {
+        matches!(self, Type::Elements(_) | Type::Text)
     }
 
     /// Returns `true` for pointer and reference types.
@@ -495,6 +534,7 @@ impl FromStr for Type {
             "usize" => return Ok(Type::USize),
             "isize" => return Ok(Type::ISize),
             "bool" => return Ok(Type::Bool),
+            "str" => return Ok(Type::str()),
             "f16" => return Ok(Type::Float16),
             "bf16" => return Ok(Type::BFloat16),
             "f32" => return Ok(Type::Float32),
@@ -554,10 +594,12 @@ impl std::fmt::Display for Type {
             Type::Pointer(inner, mutability) => write!(f, "*{}{inner}", mutability.prefix_str()),
             Type::Reference(inner, mutability) => match &**inner {
                 Type::Elements(elem) => write!(f, "[]{}{elem}", mutability.prefix_str()),
+                Type::Text => f.write_str("str"),
                 _ => write!(f, "&{}{inner}", mutability.prefix_str()),
             },
             Type::Array(elem, len) => write!(f, "[{len}]{elem}"),
             Type::Elements(elem) => write!(f, "[_]{elem}"),
+            Type::Text => f.write_str("[_]str"),
             Type::Tuple(elems) => {
                 f.write_str("(")?;
                 for (index, elem) in elems.iter().enumerate() {

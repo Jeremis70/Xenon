@@ -230,16 +230,31 @@ fn extern_functions_accept_only_c_compatible_types() {
 }
 
 #[test]
-fn both_std_platform_files_type_check_on_any_host() {
+fn both_std_platform_files_check_on_any_host() {
     // TODO(platform-stopgap): the loader reads only the host's file, so
     // this checks the other one too.
+    // The Windows file imports the UTF-16 encoder: one file holds both.
+    let windows = format!(
+        "{}\n{}",
+        include_str!("../../library/std/io/utf16.xe"),
+        include_str!("../../library/std/io/platform_windows.xe")
+            .replace("from std.io.utf16 import encode_utf16;", "")
+    );
     for platform in [
-        include_str!("../../library/std/io/platform_posix.xe"),
-        include_str!("../../library/std/io/platform_windows.xe"),
+        include_str!("../../library/std/io/platform_posix.xe").to_owned(),
+        windows,
     ] {
         let source =
-            format!("{platform}\nfn use_it() {{ var u8 b = 0; write_buffer(1, @b, 1); }}\n");
-        check(&source).expect("std's platform files should type-check");
+            format!("{platform}\nfn use_it() {{ let [1]u8 b = [0]; write_buffer(1, @b); }}\n");
+        let thir = match check(&source) {
+            Ok(thir) => thir,
+            Err(error) => panic!("std's platform files should type-check: {error}\n{source}"),
+        };
+        // And pass the borrow checker and the other flow checks.
+        let mut mir = xenonc::middle::mir::build_mir(&thir).expect("MIR construction");
+        if let Err(error) = xenonc::middle::mir::analysis::analyze_program(&mut mir, &TARGET) {
+            panic!("std's platform files should pass flow analysis: {error:?}");
+        }
     }
 }
 

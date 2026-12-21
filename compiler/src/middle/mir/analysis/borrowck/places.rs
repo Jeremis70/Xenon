@@ -206,12 +206,8 @@ pub(super) fn path_ty(ty: &Type, path: &[Elem], structs: &StructTable) -> Option
     for elem in path {
         ty = match (elem, &ty) {
             (Elem::Field(index), _) => structs.field_ty(&ty, *index)?.clone(),
-            (elem, Type::Array(inner, _) | Type::Elements(inner)) if elem.is_index() => {
-                (**inner).clone()
-            }
-            (elem, Type::Array(inner, _) | Type::Elements(inner)) if elem.is_range() => {
-                Type::Elements(inner.clone())
-            }
+            (elem, _) if elem.is_index() => ty.elem_ty()?.clone(),
+            (elem, _) if elem.is_range() => ty.subrange_ty()?,
             _ => return None,
         };
     }
@@ -430,9 +426,9 @@ impl<'a> Namer<'a> {
                         Elem::Index(index) => format!("{text}[{index}]"),
                         _ => format!("{text}[_]"),
                     };
-                    match ty {
-                        Type::Array(elem, _) | Type::Elements(elem) => ty = elem,
-                        _ => return Some(text),
+                    match ty.elem_ty() {
+                        Some(elem) => ty = elem,
+                        None => return Some(text),
                     }
                 }
                 // What follows a range counts from its start: name the

@@ -52,6 +52,30 @@ fn ranges_report_constant_bounds_outside_the_array() {
     }
 }
 
+#[test]
+fn cuts_of_a_known_literal_inside_a_character_are_known() {
+    // `é` is the bytes 1 and 2 of `héllo`.
+    for (range, known) in [
+        ("0 until 2", true),
+        ("2 to last", true),
+        ("1 to 1", true),
+        ("0 until 1", false),
+        ("1 to 2", false),
+        ("3 to last", false),
+        ("6 until 6", false),
+    ] {
+        let src = format!(
+            "fn f() -> usize {{ let str s = \"h\\u{{e9}}llo\"; let str t = @s[{range}]; return t.length; }}"
+        );
+        let expected = if known {
+            vec![AssertKind::CharBoundary]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(known_panics(&src), expected, "{range}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Constant evaluation
 // ---------------------------------------------------------------------------

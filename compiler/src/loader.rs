@@ -535,7 +535,12 @@ impl Loader<'_> {
                 let text = std::fs::read_to_string(&file).map_err(|error| ProgramError::Load {
                     error: LoadError::Io {
                         path: file.clone(),
-                        message: error.to_string(),
+                        message: if error.kind() == std::io::ErrorKind::InvalidData {
+                            "it is not valid UTF-8, and Xenon source files are UTF-8 text"
+                                .to_owned()
+                        } else {
+                            error.to_string()
+                        },
                     },
                     span: None,
                 })?;

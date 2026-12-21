@@ -33,12 +33,25 @@ pub fn print(i128 value) {
         }
     }
 
-    var usize offset = start;
-    var usize count = 41 - start;
-    while count > 0 {
-        let i32 written = write_buffer(1, @buffer[offset], count);
-        if written <= 0 { return; }
-        offset += written as usize;
-        count -= written as usize;
+    write_all(1, @buffer[start to last]);
+}
+
+/// Writes `text` and a newline to standard output. Partial writes are
+/// retried; write errors are ignored for now.
+pub fn print(str text) {
+    if write_all(1, text.bytes()) {
+        write_all(1, "\n");
     }
+}
+
+/// Writes all of `bytes` to the file descriptor `fd`, retrying partial
+/// writes. Returns whether every byte was written.
+fn write_all(i32 fd, []u8 bytes) -> bool {
+    var []u8 rest = bytes;
+    while rest.length > 0 {
+        let i32 written = write_buffer(fd, rest);
+        if written <= 0 { return false; }
+        rest = @rest[written as usize to last];
+    }
+    return true;
 }

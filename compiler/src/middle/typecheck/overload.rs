@@ -259,6 +259,7 @@ fn describe_context(arg: &ast::Expr) -> &'static str {
         Ast::Int(_) => "an integer literal",
         Ast::Float(_) => "a float literal",
         Ast::Address(_) => "an address literal",
+        Ast::Str(_) => "a string literal",
         Ast::AddressOf(_) => "an `@` address",
         Ast::Tuple(_) => "a tuple literal",
         Ast::Array(_) => "an array literal",
@@ -281,6 +282,7 @@ fn has_string_literal(arg: &ast::Expr) -> bool {
             ..
         } => has_string_literal(then_branch) || has_string_literal(else_branch),
         Ast::Group(inner) => has_string_literal(inner),
+        Ast::Str(_) => true,
         _ => false,
     }
 }
@@ -307,6 +309,7 @@ fn literals_get_str(arg: &ast::Expr, param: &Type) -> bool {
             ..
         } => literals_get_str(then_branch, param) && literals_get_str(else_branch, param),
         Ast::Group(inner) => literals_get_str(inner, param),
+        Ast::Str(_) => param.is_str(),
         _ => true,
     }
 }

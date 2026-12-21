@@ -1,7 +1,9 @@
 // expect: run
 // stdout: 7
 // stdout: -1
-// symbol: T xe.std.io.print
+// stdout: déjà vu
+// symbol: T xe.std.io.print(i128)
+// symbol: T xe.std.io.print(str)
 // symbol: T xe.std.io.platform.write_buffer
 // symbol: U write
 from std import print;
@@ -10,4 +12,5 @@ from std import print;
 fn main() {
     print(7);
     print(-1);
+    print("déjà vu");
 }

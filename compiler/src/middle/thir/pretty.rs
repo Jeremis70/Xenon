@@ -177,6 +177,14 @@ impl Printer<'_> {
                 Literal::Int(value) => write!(self.out, "{value}_{}", expr.ty),
                 Literal::Float(value) => write!(self.out, "{value:?}_{}", expr.ty),
                 Literal::Address(value) => write!(self.out, "(@{value:#x} as {})", expr.ty),
+                Literal::Bytes(bytes) => {
+                    write!(
+                        self.out,
+                        "({:?} as {})",
+                        String::from_utf8_lossy(bytes),
+                        expr.ty
+                    )
+                }
             },
             ExprKind::Binding(binding) => self.binding(*binding),
             ExprKind::Deref(operand) => {
