@@ -36,10 +36,17 @@ use super::place::{convert, deref_to};
 
 /// An argument as resolution sees it.
 enum Arg {
-    /// Typed once, without an expected type, references kept.
+    /// Typed once, without an expected type, references kept: its kind
+    /// never reads an expected type, so this is how a single candidate
+    /// would type it too.
     Typed(Expr),
     /// Takes its type from the parameter.
     Context,
+    /// Has a type of its own, but its kind hands the expected type to its
+    /// parts ([`shaped`]): tried against each candidate like a context
+    /// argument, so that it is typed as a single candidate would type it.
+    /// Messages show it by its type, as a typed argument.
+    Shaped,
 }
 
 /// The winner of a resolution, with the arguments already typed.
@@ -113,6 +120,9 @@ impl FnCtxt<'_, '_> {
                 Ok(if needs_context(arg) {
                     self.type_parts(arg, kept)?;
                     Arg::Context
+                } else if shaped(arg) {
+                    self.type_parts(arg, kept)?;
+                    Arg::Shaped
                 } else {
                     Arg::Typed(self.check_expr_raw(arg, None)?)
                 })
@@ -146,6 +156,12 @@ impl FnCtxt<'_, '_> {
                             break;
                         }
                     }
+                    Arg::Shaped => {
+                        if self.could_take(arg, param).is_err() {
+                            fits = false;
+                            break;
+                        }
+                    }
                 }
             }
             if fits {
@@ -168,7 +184,7 @@ impl FnCtxt<'_, '_> {
                     .map(|((typed, arg), param)| {
                         Ok(Some(match typed {
                             Arg::Typed(expr) => convert(deref_to(expr, Some(param)), param),
-                            Arg::Context => self.check_expr_has_type(arg, param)?,
+                            Arg::Context | Arg::Shaped => self.check_expr_has_type(arg, param)?,
                         }))
                     })
                     .collect::<SemanticResult<_>>()?;
@@ -193,6 +209,11 @@ impl FnCtxt<'_, '_> {
                     .zip(&typed)
                     .map(|(arg, typed)| match typed {
                         Arg::Typed(expr) => format!("`{}`", expr.ty),
+                        // Its own type, from its parts already typed.
+                        Arg::Shaped => match self.check_expr(arg, None) {
+                            Ok(expr) => format!("`{}`", expr.ty),
+                            Err(_) => describe_context(arg).to_owned(),
+                        },
                         Arg::Context => describe_context(arg).to_owned(),
                     })
                     .collect::<Vec<_>>()
@@ -264,10 +285,9 @@ impl FnCtxt<'_, '_> {
     ) -> SemanticResult<()> {
         use ast::ExprKind as Ast;
         let key = |expr: &ast::Expr, place: bool| (std::ptr::from_ref(expr) as usize, place);
-        if !needs_context(expr) {
+        if !needs_context(expr) && !shaped(expr) {
             let typed = self.check_expr_raw(expr, None)?;
-            self.typed_once.insert(key(expr, false), typed);
-            kept.push(key(expr, false));
+            self.keep(key(expr, false), typed, kept);
             return Ok(());
         }
         match &expr.kind {
@@ -294,12 +314,25 @@ impl FnCtxt<'_, '_> {
             }
             Ast::AddressOf(operand) => {
                 let place = self.check_place(operand)?;
-                self.typed_once.insert(key(operand, true), place);
-                kept.push(key(operand, true));
+                self.keep(key(operand, true), place, kept);
             }
             _ => {}
         }
         Ok(())
+    }
+
+    /// Keeps `typed` under `key` for the resolution that owns `kept`.
+    ///
+    /// Each resolution removes only the keys it added, not a stack of
+    /// caches: an inner call is resolved while the outer one types the part
+    /// holding it, so the inner keys lie inside that part, and the outer
+    /// entries for the parts before it stay. A key already kept belongs to
+    /// the resolution that added it, which alone removes it.
+    fn keep(&mut self, key: (usize, bool), typed: Expr, kept: &mut Vec<(usize, bool)>) {
+        if let std::collections::hash_map::Entry::Vacant(entry) = self.typed_once.entry(key) {
+            entry.insert(typed);
+            kept.push(key);
+        }
     }
 
     /// Whether the context argument `arg` can take the type `param`: the
@@ -350,6 +383,36 @@ impl FnCtxt<'_, '_> {
         } else {
             preferred
         }
+    }
+}
+
+/// Whether the checker hands the expected type of `expr` on to its parts:
+/// a tuple, an array, a conditional, a group, a unary operation, or an
+/// arithmetic, bitwise, shift or power operation. Every other kind that
+/// has a type of its own (a variable, a field, a call, an index, a cast, a
+/// comparison, a logical operation...) is typed the same with or without
+/// one, and is a leaf typed once.
+fn shaped(expr: &ast::Expr) -> bool {
+    use ast::BinOp as Op;
+    use ast::ExprKind as Ast;
+    match &expr.kind {
+        Ast::Tuple(_) | Ast::Array(_) | Ast::IfElse { .. } | Ast::Group(_) => true,
+        Ast::UnaryOp { .. } => true,
+        Ast::BinOp { op, .. } => matches!(
+            op,
+            Op::Add
+                | Op::Sub
+                | Op::Mul
+                | Op::Div
+                | Op::Mod
+                | Op::BitwiseAnd
+                | Op::BitwiseOr
+                | Op::BitwiseXor
+                | Op::LShift
+                | Op::RShift
+                | Op::Pow
+        ),
+        _ => false,
     }
 }
 

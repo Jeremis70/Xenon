@@ -527,3 +527,57 @@ fn overloaded_calls_nested_in_context_arguments_are_checked_once() {
         |inner| format!("k(s((1 << {inner} as u32, 1)))"),
     );
 }
+
+/// The body of `h` in `src`, as checked.
+fn body_of_h(src: &str) -> String {
+    let program = check(src).unwrap_or_else(|error| panic!("{src}\n{error}"));
+    let h = program
+        .functions
+        .iter()
+        .find(|function| function.name == "h")
+        .expect("a function `h`");
+    format!("{:?}", h.body)
+}
+
+#[test]
+fn a_second_candidate_never_changes_how_an_argument_is_typed() {
+    // `g(P)` alone, then with `g(bool)` after `h`, which no argument fits:
+    // the call picks `g(P)` both times, and its argument must come out the
+    // same, down to every dereference and conversion inside it.
+    for (param, params, arg) in [
+        ("(i32, i32)", "&i32 x, &i32 y", "(x, y)"),
+        ("&i32", "&mut i32 a, &i32 b, bool c", "a if c else b"),
+        ("[2]i32", "&i32 x", "[x, 5]"),
+        ("i32", "&i32 x", "-x"),
+        ("i32", "&i32 x, &i32 y", "x + y"),
+        ("&i32", "&mut i32 a", "(a)"),
+        (
+            "((i32, &i32), u8)",
+            "&i32 x, &mut i32 a, &i32 b, bool c",
+            "((x, a if c else b), 1)",
+        ),
+        ("u32", "u32 x, u8 n", "x << n"),
+    ] {
+        let one = format!("fn g({param} t) {{}}\nfn h({params}) {{ g({arg}); }}\n");
+        let two = format!("{one}fn g(bool b) {{}}\n");
+        assert_eq!(body_of_h(&one), body_of_h(&two), "g({arg}) with `{param}`");
+    }
+}
+
+#[test]
+fn an_inner_resolution_keeps_the_outer_ones_parts() {
+    // The outer call types its first element, then its second, which
+    // resolves an inner call. The first must still be kept when the outer
+    // tries its candidates: a deeper first element costs its own checks
+    // once, not once per candidate and once more for the winner.
+    let set = "fn f((i32, i32, u8) x) -> i32 { return 0; }\n\
+               fn f((i32, i32, bool) x) -> i32 { return 0; }\n\
+               fn k(i32 x) -> i32 { return x; }\n";
+    let count = |first: &str| {
+        checks(&format!(
+            "{set}fn g() -> i32 {{ return f(({first}, f((0, 0, 1)), 1)); }}"
+        ))
+    };
+    // Three more calls of `k`, each checked once.
+    assert_eq!(count("k(k(k(k(0))))") - count("k(0)"), 3);
+}
