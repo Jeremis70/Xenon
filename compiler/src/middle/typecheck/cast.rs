@@ -85,6 +85,8 @@ fn invalid_cast_note(from: &Type, to: &Type, structs: &StructTable) -> Option<&'
     let pointer = |ty: &Type| matches!(ty, Type::Pointer(..));
     if matches!(from, Type::Reference(..)) && pointer(to) {
         Some("a `&T` casts only to `*T`, and a `&mut T` only to `*mut T`")
+    } else if to.is_str() {
+        Some("nothing casts to `str`, which is always valid UTF-8: text comes from a literal")
     } else if to.contains_reference(structs) {
         Some("nothing casts to a reference")
     } else if from.contains_reference(structs) {

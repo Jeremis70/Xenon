@@ -913,9 +913,9 @@ impl Analysis for HoldsAnalysis<'_, '_> {
 
     fn apply_statement(&self, state: &mut Holds, statement: &Statement, location: Location) {
         match &statement.kind {
-            StatementKind::Assign(assign) => {
-                let (place, rvalue) = &**assign;
-                let value = self.cx.rvalue_tree(state, rvalue, location);
+            StatementKind::Assign(_) | StatementKind::CopyElements(_) => {
+                let (place, rvalue) = statement.kind.assignment().expect("a store");
+                let value = self.cx.rvalue_tree(state, &rvalue, location);
                 self.cx.write(state, place, value);
             }
             StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {

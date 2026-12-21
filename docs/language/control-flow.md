@@ -16,8 +16,9 @@ There is no C-style `for (init; condition; update)`: a `while` loop covers it.
 
 ## `for`
 
-A `for` loop runs its body once per element of an array or of an integer
-range (see [Ranges and Slices](ranges-and-slices.md)).
+A `for` loop runs its body once per element of an array, a slice, a range
+place such as `a[last to 0]`, or an integer range (see
+[Ranges and Slices](ranges-and-slices.md)).
 
 ```xe
 let [3]u8 bytes = [1, 2, 3];
@@ -35,14 +36,37 @@ written type is checked against the elements.
 
 An array is walked in place, without copying it: each element is copied
 into the loop variable when its iteration starts. The loop borrows the
-array (`&T`) while it may still read an element, so the body cannot write
-it (see the [borrow check](../semantics/memory-model.md#borrow-check)); a
+array while it may still read an element, so the body cannot write it
+(see the [borrow check](../semantics/memory-model.md#borrow-check)); a
 loop over a range of indexes can. Like any borrow, it ends at its last
 use: after an unconditional `break`, or in a loop without a variable,
-which reads no element, the array can be written. An array of `&mut`
-cannot be walked by a loop with a variable: the loop reads it through a
-`&`, and a `&mut` copied out through a `&` is refused. Which array is
-walked, and the bounds of a range, are evaluated once, before the loop.
+which reads no element, the array can be written. Which array is walked,
+and the bounds of a range, are evaluated once, before the loop.
+
+### Reference loop variables
+
+The written type of the loop variable says what it is: the element type
+for a copy of each element, `&T` for a reference to it, and `&mut T` for
+a reference that changes it.
+
+```xe
+var [3]i32 values = [1, 2, 3];
+for &mut i32 v in values { v *= 2; }   // 2, 4, 6
+var i32 total = 0;
+for &i32 v in values { total += v; }
+```
+
+The loop borrows the array `&mut` when its variable gives mutable access
+into it: a `&mut T` variable, or a copy of an element that holds a
+`&mut`, such as `for &mut i32 r in refs` over an array of `&mut i32`
+(which writes through each reference, not into the array). Otherwise it
+borrows it `&`. A `&mut` variable needs an array that can change, and a
+copy variable cannot be assigned:
+
+```xe fails
+let [3]i32 values = [1, 2, 3];
+for &mut i32 v in values { }   // error: `values` is `let`; declare it with `var` to change it through a reference
+```
 
 `break` and `continue` work as in `while`; `continue` moves on to the next
 element. The loop variable cannot be assigned.

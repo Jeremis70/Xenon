@@ -1960,6 +1960,41 @@ fn for_range_types() {
 }
 
 #[test]
+fn a_step_must_agree_with_two_literal_bounds() {
+    // Two literal bounds give the direction; a `by` against it is a
+    // mistaken sign, reported at the step.
+    for (src, message, at) in [
+        (
+            "fn f() { for u8 i in 10 to 0 by 2 { } }",
+            "this range runs down, but its step is positive: write `by -2`",
+            "2 {",
+        ),
+        (
+            "fn f() { for i8 i in 0 until 10 by -3 { } }",
+            "this range runs up, but its step is negative: write `by 3`",
+            "-3",
+        ),
+    ] {
+        let found = error(src);
+        assert_eq!(found.to_string(), message, "{src}");
+        let span = found.span().expect("the error has a span");
+        let start = src.find(at).expect("the step is in the source");
+        let len = at.trim_end_matches(" {").len();
+        assert_eq!((span.start, span.end), (start, start + len), "{src}");
+    }
+    // A step that agrees, equal bounds, or bounds out of sight: `by` decides.
+    for src in [
+        "fn f() { for u8 i in 10 to 0 by -2 { } }",
+        "fn f() { for u8 i in 0 to 10 by 2 { } }",
+        "fn f() { for u8 i in 3 to 3 by -1 { } }",
+        "fn f(u8 n) { for u8 i in n to 0 by 2 { } }",
+        "fn f(u8 n) { for u8 i in 0 to n by -2 { } }",
+    ] {
+        assert!(!error_is_some(src), "{src}");
+    }
+}
+
+#[test]
 fn for_loop_names_are_read_only() {
     for stmt in ["i = 1;", "i += 1;", "i++;", "i, a = 1, 2;"] {
         let src = format!("fn f() {{ let u8 a = 0; for u8 i in 0 to 9 {{ {stmt} }} }}");

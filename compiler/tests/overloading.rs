@@ -112,8 +112,9 @@ fn an_integer_literal_fits_the_types_it_can_take() {
 fn a_literal_fitting_several_overloads_is_ambiguous() {
     assert_error_at(
         &format!("{F_I32_U8}fn g() {{ f(5); }}"),
-        "the call of `f` is ambiguous: `f(i32)` and `f(u8)` all take these arguments; \
-         give an argument a type with a typed variable, as `let u8 x = 5;`",
+        "the call of `f` is ambiguous: `f(i32)` and `f(u8)` both take these arguments; \
+         give that argument a type of its own with a typed variable, as `let i32 x = ...;`, \
+         and pass `x`",
         "f(5)",
     );
 }
@@ -224,8 +225,9 @@ fn an_at_place_takes_mut_only_from_a_writable_place() {
     // A `var` can be both.
     assert_error_at(
         &format!("{set}fn g() {{ var i32 x = 1; f(@x); }}"),
-        "the call of `f` is ambiguous: `f(&mut i32)` and `f(&i32)` all take these arguments; \
-         give an argument a type with a typed variable, as `let u8 x = 5;`",
+        "the call of `f` is ambiguous: `f(&mut i32)` and `f(&i32)` both take these arguments; \
+         give that argument a type of its own with a typed variable, as \
+         `let &mut i32 x = ...;`, and pass `x`",
         "f(@x)",
     );
 }
@@ -429,5 +431,25 @@ fn properties_cannot_be_overloaded() {
         ),
         "struct `Rect` has more than one member named `area`",
         "i32 area { return self.w; }",
+    );
+}
+
+#[test]
+fn the_ambiguity_hint_names_a_type_that_picks_one() {
+    // Three candidates, and a typed argument that cannot tell `&i32` from
+    // `&mut i32`: no typed variable helps.
+    assert_error_at(
+        "fn f(i32 a) {}\nfn f(u8 a) {}\nfn f(i8 a) {}\nfn g() { f(5); }",
+        "the call of `f` is ambiguous: `f(i32)`, `f(u8)` and `f(i8)` all take these \
+         arguments; give that argument a type of its own with a typed variable, as \
+         `let i32 x = ...;`, and pass `x`",
+        "f(5)",
+    );
+    assert_error_at(
+        "fn f(&i32 a) {}\nfn f(&mut i32 a) {}\nfn g(&mut i32 r) { f(r); }",
+        "the call of `f` is ambiguous: `f(&i32)` and `f(&mut i32)` both take these \
+         arguments; no argument tells them apart, since each passes where all of them expect \
+         it",
+        "f(r)",
     );
 }

@@ -936,3 +936,53 @@ fn for_while_is_zero_cost() {
     );
     assert_eq!(function_body(&ir, "a"), function_body(&ir, "b"), "{ir}");
 }
+
+/// The IR of the function `name` in `ir`.
+fn function_ir<'a>(ir: &'a str, name: &str) -> &'a str {
+    let start = ir
+        .find(&format!("@xe.app.{name}("))
+        .unwrap_or_else(|| panic!("no function `{name}` in\n{ir}"));
+    let end = ir[start..]
+        .find("\n}\n")
+        .map_or(ir.len(), |end| start + end);
+    &ir[start..end]
+}
+
+#[test]
+fn contiguous_range_copies_use_memory_intrinsics() {
+    let ir = ir_for(
+        "fn disjoint([]mut i32 s, []i32 t) { s[0 to last] = t; }\n\
+         fn apart() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; a[0 until 4] = a[4 to last]; }\n\
+         fn down() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; let [8]i32 b = a; \
+                     a[last to 4] = b[3 to 0]; }\n\
+         fn shift([]mut i32 s, usize k) { s[0 until s.length - k] = s[k until s.length]; }\n\
+         fn reverse([]mut i32 s, []i32 t) { s[0 to last] = t[last to 0]; }\n\
+         fn stride([]mut i32 s, []i32 t) { s[0 until 2] = t[0 until 4 by 2]; }\n\
+         fn refs([]mut &i32 s, []&i32 t) { s[0 to last] = t; }",
+    );
+    // Contiguous, in the same order: one block over another, `memcpy`
+    // when they cannot overlap, `memmove` when they may.
+    for (name, intrinsic) in [
+        ("disjoint", "@llvm.memcpy"),
+        ("apart", "@llvm.memcpy"),
+        ("down", "@llvm.memcpy"),
+        ("shift", "@llvm.memmove"),
+    ] {
+        let body = function_ir(&ir, name);
+        assert!(
+            body.contains(&format!("call void {intrinsic}")),
+            "{name}:\n{body}"
+        );
+        assert!(body.contains("ptr align 4"), "{name}:\n{body}");
+        assert!(
+            !body.contains("@llvm.memcpy") || intrinsic == "@llvm.memcpy",
+            "{name}:\n{body}"
+        );
+    }
+    // Reversed or strided copies, and references the borrow check follows
+    // one by one, stay element loops.
+    for name in ["reverse", "stride", "refs"] {
+        let body = function_ir(&ir, name);
+        assert!(!body.contains("@llvm.mem"), "{name}:\n{body}");
+    }
+}

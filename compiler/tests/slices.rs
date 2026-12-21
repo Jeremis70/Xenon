@@ -299,3 +299,18 @@ fn diagnostics_write_ranges_as_the_source_does() {
         "self.a[1 until 3]",
     );
 }
+
+#[test]
+fn at_stores_a_view_through_a_reference_to_a_view() {
+    // `@a` cannot be a `&mut []i32`, but a slice of it fits `*r`.
+    for src in [
+        "fn f() { let [4]i32 a = [1, 2, 3, 4]; let [1]i32 z = [0]; var []i32 s = @z; \
+         let &mut []i32 r = @s; r = @a; }",
+        "fn f() { var [4]i32 a = [1, 2, 3, 4]; let [1]i32 z = [0]; var []i32 s = @z; \
+         let &mut []i32 r = @s; r = @a[1 to last]; }",
+        "fn f(str t) { var str s = t; let &mut str r = @s; r = @t[0 until 0]; }",
+    ] {
+        let dump = thir(src);
+        assert!(dump.contains("*r@"), "{src}\n{dump}");
+    }
+}

@@ -2528,6 +2528,72 @@ fn a_returned_slice_borrows_the_whole_parameter() {
     );
 }
 
+#[test]
+fn slice_element_writes_read_the_slice_before_storing() {
+    // The write of `s[0]` is reserved while the value is computed, as for
+    // an element behind a `&mut [N]T`: the value may read the slice.
+    let helpers = "fn id(i32 x) -> i32 { return x; }\n\
+                   fn n(usize x) -> usize { return x; }\n\
+                   fn put([]mut i32 t) -> i32 { t[0] = 9; return 1; }\n";
+    for body in [
+        "s[0] = id(s[1]);",
+        "s[0] = s[n(0)];",
+        "s[n(1)] = s[n(1)] + 0;",
+        "s[0] = id(5) + s[1];",
+        "s[n(1) until n(6)] = s[n(0) until n(5)];",
+        "var [2]i32 b = [0, 1]; let []mut i32 u = @b; u[0] = id(u[1]);",
+    ] {
+        accepts(&format!("{helpers}fn f([]mut i32 s) {{ {body} }}"));
+    }
+    // A value that changes the slice still conflicts with the write.
+    rejects(
+        &format!("{helpers}fn f([]mut i32 s) {{ s[0] = put(s); }}"),
+        "cannot borrow `s` exclusively (`&mut`) while `s[0]` is borrowed",
+        &[
+            "`s[0]` is reserved here for an assignment through it",
+            "so `s` can't be borrowed exclusively here: `put` writes `s[_]`",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_temporary_walked_by_reference_is_named_as_such() {
+    rejects(
+        "fn mk(i32 v) -> [3]i32 { return [v, v, v]; }\n\
+         fn f(bool c) -> i32 { var i32 z = 0; var &i32 keep = @z; \
+         if c { for &i32 x in mk(7) { keep = x; } } return keep; }",
+        "a reference into a temporary value is used after the value ends; store the value in \
+         a variable declared where the reference is used",
+        &[
+            "a temporary value is borrowed here",
+            "the temporary value ends here",
+            "but the reference is used again here",
+        ],
+    );
+}
+
+#[test]
+fn known_false_positive_a_loop_reference_stored_into_the_caller() {
+    // Each iteration borrows `a[_]` with a runtime index, and the
+    // reference stored through `out` stays live in the caller: the next
+    // iteration's borrow conflicts with it, though they are different
+    // elements. With a local, the store is dead by the next iteration.
+    rejects(
+        "fn stash(&mut &mut i32 out, []mut i32 a) { for &mut i32 x in a { out = x; } }",
+        "cannot borrow `a[_]` exclusively (`&mut`) while it is already borrowed exclusively",
+        &[
+            "`a[_]` is borrowed exclusively (`&mut`) here",
+            "so it can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+    accepts(
+        "fn f([]mut i32 a) { var i32 z = 0; var &mut i32 keep = @z; \
+         for &mut i32 x in a { keep = x; } keep = 7; }",
+    );
+}
+
 // ── Range places ────────────────────────────────────────────────────────────
 //
 // A copy, a comparison or a loop over a range reads and writes its elements

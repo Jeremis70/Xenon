@@ -192,7 +192,7 @@ impl FnCtxt<'_, '_> {
             return Ok(member);
         }
         let Type::Struct(struct_ty) = &base.ty else {
-            return Err(no_such_member(name, &base.ty.to_string(), span));
+            return Err(member_of(&base, name, span));
         };
         match self.lookup_member(struct_ty.id, name, span)? {
             Some(Member::Field(index)) => {
@@ -380,7 +380,7 @@ impl FnCtxt<'_, '_> {
             });
         }
         let Type::Struct(struct_ty) = &receiver.ty else {
-            return Err(no_such_member(name, &receiver.ty.to_string(), span));
+            return Err(member_of(&receiver, name, span));
         };
         match self.lookup_member(struct_ty.id, name, span)? {
             Some(Member::Functions(set)) if !self.with_receiver(&set, true).is_empty() => {
@@ -543,6 +543,20 @@ fn needs_receiver(name: &str, ty: &StructTy, span: Span) -> SemanticError {
         name: name.to_owned(),
         ty: ty.name.to_string(),
         span,
+    }
+}
+
+/// The error for `.name` on `base`, which has no members: a range of
+/// elements or of text is pointed at a slice, anything else is named.
+fn member_of(base: &Expr, name: &str, span: Span) -> SemanticError {
+    match &base.ty {
+        Type::Elements(elem) => SemanticError::RangeMember {
+            name: name.to_owned(),
+            slice: Type::slice((**elem).clone(), Mutability::Not).to_string(),
+            span: base.span,
+        },
+        Type::Text => SemanticError::TextRangeAsValue { span: base.span },
+        ty => no_such_member(name, &ty.to_string(), span),
     }
 }
 

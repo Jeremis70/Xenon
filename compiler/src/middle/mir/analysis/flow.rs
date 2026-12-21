@@ -132,6 +132,14 @@ pub enum AnalysisErrorKind {
         name: String,
     },
 
+    /// A temporary value, such as a function result a `for` loop walks,
+    /// ends while a reference into it is still used.
+    #[error(
+        "a reference into a temporary value is used after the value ends; store the value in \
+         a variable declared where the reference is used"
+    )]
+    BorrowedTemporaryEnds,
+
     /// A `&mut` is copied out of memory reached through a `&`: the copy
     /// could write what the `&` only lets be read.
     #[error("cannot copy the `&mut` in {place}: it is reached through {reference}")]

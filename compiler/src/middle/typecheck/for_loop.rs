@@ -825,24 +825,36 @@ pub(super) struct Direction {
 
 /// The direction of `range`, which is always known at compile time.
 ///
-/// A written `by` gives it. Without one the range counts by one: down when
-/// both bounds are literals and the start is past the end, up otherwise.
+/// Two literal bounds give it: down when the start is past the end. A
+/// written `by` must agree with them, and gives it when they cannot. Without
+/// either the range counts up.
 pub(super) fn range_direction(range: &ast::RangeExpr) -> SemanticResult<Direction> {
+    let bounds = match (literal_value(&range.start), literal_value(&range.end)) {
+        (Some(start), Some(end)) if start != end => Some(start > end),
+        _ => None,
+    };
     if let Some(step) = &range.step {
         if step.magnitude == BigInt::ZERO {
             return Err(SemanticError::ZeroRangeStep { span: step.span });
+        }
+        // A step against the bounds would make the range empty: a
+        // mistaken sign.
+        if let Some(descending) = bounds
+            && descending != step.negative
+        {
+            return Err(SemanticError::RangeStepDirection {
+                step: step.magnitude.clone(),
+                descending,
+                span: step.span,
+            });
         }
         return Ok(Direction {
             descending: step.negative,
             magnitude: step.magnitude.clone(),
         });
     }
-    let descending = match (literal_value(&range.start), literal_value(&range.end)) {
-        (Some(start), Some(end)) => start > end,
-        _ => false,
-    };
     Ok(Direction {
-        descending,
+        descending: bounds.unwrap_or(false),
         magnitude: BigInt::from(1),
     })
 }

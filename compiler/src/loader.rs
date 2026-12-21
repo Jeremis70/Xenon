@@ -544,6 +544,17 @@ impl Loader<'_> {
                     },
                     span: None,
                 })?;
+                if text.starts_with('\u{FEFF}') {
+                    return Err(ProgramError::Load {
+                        error: LoadError::Io {
+                            path: file.clone(),
+                            message: "it starts with a byte order mark (BOM); save it as UTF-8 \
+                                      without one"
+                                .to_owned(),
+                        },
+                        span: None,
+                    });
+                }
                 // Shown as `util.xe`, like the entry file, not `./util.xe`.
                 let shown = file
                     .strip_prefix(".")

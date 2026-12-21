@@ -272,11 +272,26 @@ The array's location is evaluated once, then every index is evaluated and
 bounds-checked left to right. The right-hand side is evaluated once, after
 all checks succeed, and copied into each selected element left to right.
 Repeated indices are allowed. Multi-index reads, compound assignments,
-slices, `last`, ranges inside brackets, and growable arrays are not supported.
+ranges in an index list, and growable arrays are not supported.
+
+`last` inside `[]` is the last index (`values[last]`), and a range inside
+`[]` picks elements: `@values[1 to last]` is a slice of them, and
+`values[last to 0]` without `@` the elements one by one, from the last.
+See [Ranges and Slices](ranges-and-slices.md).
+
+## Slices and text
+
+A slice, `[]T` or `[]mut T`, is a view of contiguous elements: a pointer
+and a number of elements, made with `@` (`let []i32 s = @values;`). `str`
+is a view of text, bytes that are always valid UTF-8, and the default type
+of a string literal. See [Ranges and Slices](ranges-and-slices.md#slices)
+and [Text](text.md).
 
 ## Related pages
 
 - [Structs and Enums](structs-and-enums.md)
+- [Ranges and Slices](ranges-and-slices.md)
+- [Text](text.md)
 - [Operators](operators.md)
 - [Syntax Basics](syntax-basics.md)
 - [Memory Model](../semantics/memory-model.md)

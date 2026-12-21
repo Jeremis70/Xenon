@@ -819,18 +819,24 @@ impl Checker<'_, '_> {
             ),
             Some(LaterUse::At(span, _)) if !self.stored_in_caller(loan_id, holds) => {
                 site = loan.location;
+                let temporary = self.body().local_decls()[local].debug_name.is_none();
                 (
-                    AnalysisErrorKind::BorrowedStorageEnds {
-                        name: self.namer.local_name(local),
+                    if temporary {
+                        AnalysisErrorKind::BorrowedTemporaryEnds
+                    } else {
+                        AnalysisErrorKind::BorrowedStorageEnds {
+                            name: self.namer.local_name(local),
+                        }
                     },
                     vec![
                         borrowed,
                         ErrorLabel {
                             span: self.span(location),
-                            message: format!(
-                                "`{}` ends with this block",
-                                self.namer.local_name(local)
-                            ),
+                            message: if temporary {
+                                "the temporary value ends here".to_owned()
+                            } else {
+                                format!("`{}` ends with this block", self.namer.local_name(local))
+                            },
                         },
                         ErrorLabel {
                             span,

@@ -164,6 +164,8 @@ fn ranges_of_one_array_that_share_no_element_are_copied() {
         "a[0 until 2] = a[4 until 8 by 2];",
         // 1, 3, 5 and 7 against 0, 2, 4 and 6.
         "a[0 until 8 by 2] = a[1 until 8 by 2];",
+        // 7, 5, 3 and 1 against 0, 2, 4 and 6.
+        "a[last to 0 by -2] = a[0 until 8 by 2];",
         "a[4 to last] = a[3 to 0];",
         // `to last` and `until 8` are the same end.
         "a[0 until 4] = a[4 to last];",
@@ -222,6 +224,24 @@ fn copies_that_would_need_a_buffer_are_refused() {
             "a[0 until 4] = a[1 until 8 by 2];",
             "a[0 until 4] = a[1 until 8 by 2];",
         ),
+        // A stepped walk down starts at its first bound: `3 to 0 by -2` is
+        // 3 and 1, which `1 to 3 by 2` also visits, in the other order.
+        (
+            "a[3 to 0 by -2] = a[1 to 3 by 2];",
+            "a[3 to 0 by -2] = a[1 to 3 by 2];",
+        ),
+        (
+            "a[5 to 0 by -2] = a[1 to 5 by 2];",
+            "a[5 to 0 by -2] = a[1 to 5 by 2];",
+        ),
+        (
+            "a[1 to 5 by 2] = a[5 to 0 by -2];",
+            "a[1 to 5 by 2] = a[5 to 0 by -2];",
+        ),
+        (
+            "a[4 to 0 by -3] = a[1 to 4 by 3];",
+            "a[4 to 0 by -3] = a[1 to 4 by 3];",
+        ),
         // Bounds out of sight: they may share elements.
         (
             "a[0 until 2] = a[n + 1 to n by -1];",
@@ -239,15 +259,32 @@ fn copies_that_would_need_a_buffer_are_refused() {
         OVERLAP,
         "s[0 to last] = s[last to 0];",
     );
-    // Raw pointers may lead to the same array.
+    // Raw pointers may lead to the same array: where the ranges lie is not
+    // known, so only a `memmove`, which compares addresses, can copy them.
     assert_error_at(
-        "fn f(*mut [4]i32 p, *mut [4]i32 q) { (*p)[0 until 2] = (*q)[2 until 4]; }",
+        "fn f(*mut [4]i32 p, *mut [4]i32 q) { (*p)[0 until 2] = (*q)[3 to 2]; }",
+        OVERLAP,
+        "(*p)[0 until 2] = (*q)[3 to 2];",
+    );
+    assert_error_at(
+        "fn f(*mut [4]&i32 p, *mut [4]&i32 q) { (*p)[0 until 2] = (*q)[2 until 4]; }",
         OVERLAP,
         "(*p)[0 until 2] = (*q)[2 until 4];",
     );
-    assert_checks(
-        "fn f(*mut [4]i32 p) { (*p)[0 until 2] = (*p)[1 until 3]; (*p)[0 until 2] = (*p)[2 until 4]; }",
-    );
+    for copy in [
+        "fn f(*mut [4]i32 p, *mut [4]i32 q) { (*p)[0 until 2] = (*q)[2 until 4]; }",
+        "fn f(*mut [4]i32 p) { (*p)[0 until 2] = (*p)[1 until 3]; }",
+        // A range of a range is not compared with its array either.
+        "fn f() { var [6]i32 a = [0, 1, 2, 3, 4, 5]; a[0 until 2][0 until 2] = a[1 until 3]; }",
+        "fn f() { var [6]i32 a = [0, 1, 2, 3, 4, 5]; a[last to 4] = a[0 until 4][last to 2]; }",
+    ] {
+        let dump = thir(copy);
+        assert!(
+            dump.contains("[copy, overlap SameDirection]"),
+            "{copy}\n{dump}"
+        );
+    }
+    assert_checks("fn f(*mut [4]i32 p) { (*p)[0 until 2] = (*p)[2 until 4]; }");
 }
 
 // ── Comparisons ─────────────────────────────────────────────────────────────
@@ -381,4 +418,19 @@ fn text_is_not_taken_byte_by_byte() {
         "s[last to 0]",
     );
     assert_checks("fn f(str s) -> bool { let []u8 b = s.bytes(); return b == b[last to 0]; }");
+}
+
+#[test]
+fn a_range_has_no_members() {
+    assert_error_at(
+        "fn f([]i32 s) -> usize { return s[0 to last].length; }",
+        "a range of elements has no member `length`; refer to it with `@` as a slice first, as \
+         `let []i32 s = @a[..];`, and use `s.length`",
+        "s[0 to last]",
+    );
+    assert_error_at(
+        "fn f(str s) -> usize { return s[0 to last].length; }",
+        "a range of a `str` is text to refer to: take it with `@`, as in `@s[0 until 2]`",
+        "s[0 to last]",
+    );
 }

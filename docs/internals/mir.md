@@ -25,7 +25,12 @@ A `Body` is one function:
   temporaries. Every local has a type.
 - **Basic blocks** (`bb0`, `bb1`, ...). Execution starts at `bb0`. Each block
   is a list of statements ended by exactly one terminator.
-- **Statements**: `Assign(place, rvalue)`, `StorageLive`, `StorageDead`, `Nop`.
+- **Statements**: `Assign(place, rvalue)`, `CopyElements { dst, src,
+  may_overlap }`, `StorageLive`, `StorageDead`, `Nop`. `CopyElements`
+  copies a range of contiguous elements over another of the same length
+  (`llvm.memcpy`, or `llvm.memmove` when they may overlap). Its elements
+  hold no reference, so analyses see it as `dst = copy src`
+  (`StatementKind::assignment`).
 - **Terminators**: `Goto`, `SwitchInt`, `Call`, `Assert`, `Return`,
   `Unreachable`, and `EndOfBody` (allowed only in the `Built` phase).
 - **Places**: a local plus projections: `Deref`, as in `(*_1)`, and
