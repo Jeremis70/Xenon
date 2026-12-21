@@ -27,6 +27,8 @@ pub enum TypeExprKind {
     Tuple(Vec<TypeExpr>),
     /// `[N]T`
     Array(Box<TypeExpr>, u32),
+    /// `[]T` or `[]mut T`
+    Slice(Box<TypeExpr>, Mutability),
     /// A user-defined type, by name.
     Named(String),
     /// A type named through modules, `geo.Rect`: at least two segments.
@@ -56,6 +58,9 @@ impl PartialEq<Type> for TypeExpr {
             (TypeExprKind::Array(elem, len), Type::Array(other, other_len)) => {
                 len == other_len && **elem == **other
             }
+            (TypeExprKind::Slice(elem, mutability), other) => other
+                .as_slice()
+                .is_some_and(|(other, other_mut)| other_mut == *mutability && **elem == *other),
             _ => false,
         }
     }
@@ -72,6 +77,9 @@ impl std::fmt::Display for TypeExpr {
                 write!(f, "&{}{inner}", mutability.prefix_str())
             }
             TypeExprKind::Array(elem, len) => write!(f, "[{len}]{elem}"),
+            TypeExprKind::Slice(elem, mutability) => {
+                write!(f, "[]{}{elem}", mutability.prefix_str())
+            }
             TypeExprKind::Tuple(elems) => {
                 f.write_str("(")?;
                 for (index, elem) in elems.iter().enumerate() {

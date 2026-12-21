@@ -185,7 +185,7 @@ impl Guards<'_> {
             Rvalue::UnaryOp(UnOp::Neg, operand)
                 if self.policy.overflow == OverflowMode::Checked =>
             {
-                let ty = typing::operand_ty(operand, &*self.body, self.structs)?.clone();
+                let ty = typing::operand_ty(operand, &*self.body, self.structs)?.into_owned();
                 if ty.is_integer() {
                     self.snapshot(operand, &ty);
                     let zero = Operand::constant(Constant::int(0, ty));
@@ -198,7 +198,7 @@ impl Guards<'_> {
                 Ok(())
             }
             Rvalue::Cast(kind, operand, to) => {
-                let from = typing::operand_ty(operand, &*self.body, self.structs)?.clone();
+                let from = typing::operand_ty(operand, &*self.body, self.structs)?.into_owned();
                 if !cast::is_lossless(*kind, &from, to, self.target) {
                     self.snapshot(operand, &from);
                     let loses = self.temp(
@@ -224,8 +224,8 @@ impl Guards<'_> {
         lhs: &mut Operand,
         rhs: &mut Operand,
     ) -> Result<(), RuntimeCheckError> {
-        let lhs_ty = typing::operand_ty(lhs, &*self.body, self.structs)?.clone();
-        let rhs_ty = typing::operand_ty(rhs, &*self.body, self.structs)?.clone();
+        let lhs_ty = typing::operand_ty(lhs, &*self.body, self.structs)?.into_owned();
+        let rhs_ty = typing::operand_ty(rhs, &*self.body, self.structs)?.into_owned();
         if !lhs_ty.is_integer() {
             return Ok(());
         }
@@ -341,8 +341,8 @@ impl Guards<'_> {
         base: Operand,
         exponent: Operand,
     ) -> Result<Operand, RuntimeCheckError> {
-        let ty = typing::operand_ty(&base, &*self.body, self.structs)?.clone();
-        let exponent_ty = typing::operand_ty(&exponent, &*self.body, self.structs)?.clone();
+        let ty = typing::operand_ty(&base, &*self.body, self.structs)?.into_owned();
+        let exponent_ty = typing::operand_ty(&exponent, &*self.body, self.structs)?.into_owned();
 
         // `e >> 1` needs a width of at least 2 bits; widen narrow exponents.
         let width = self

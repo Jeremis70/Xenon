@@ -207,6 +207,85 @@ fn arrays_trap_on_runtime_bounds_failures() {
     }
 }
 
+/// Whether a program ended by LLVM's trap.
+#[cfg(feature = "llvm-backend")]
+fn trapped(status: &std::process::ExitStatus) -> bool {
+    if cfg!(windows) {
+        // Windows reports LLVM's trap as STATUS_ILLEGAL_INSTRUCTION.
+        status.code() == Some(0xC000_001D_u32 as i32)
+    } else {
+        status.code().is_none()
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn slices_trap_on_runtime_bounds_failures() {
+    // `n` is 4 at runtime, out of sight of the compiler.
+    for operation in [
+        "return s[n];",
+        "s[n] = 1; return 0;",
+        "let []u8 t = @s[0 until n + 1]; return 0;",
+        "let []u8 t = @s[1 to n]; return 0;",
+        "let []u8 t = @s[n - 1 until n - 2]; return 0;",
+        "let []u8 t = @s[n + 1 to last]; return 0;",
+        "let []u8 t = @s[(n as i64) - 5 to 2]; return 0;",
+        "let []u8 e = @s[0 until 0]; return e[last];",
+        "let []u8 e = @s[n until n]; return e[0];",
+    ] {
+        let source = format!(
+            "fn access([]mut u8 s, usize n) -> u8 {{ {operation} }}
+             #[entry] fn main() -> u8 {{ var [4]u8 a = [1, 2, 3, 4]; return access(@a, a.length); }}"
+        );
+        let status = run_status(&source);
+        assert!(trapped(&status), "{operation} should trap: {status:?}");
+    }
+    // At the edges, nothing traps: an empty range at the end, `to last` of
+    // an empty slice.
+    let source = "fn edges([]u8 s, usize n) -> u8 {
+             let []u8 end = @s[n until n];
+             let []u8 none = @end[0 to last];
+             let []u8 all = @s[0 to n - 1];
+             return all[last] + (none.length as u8) + (end.length as u8);
+         }
+         #[entry] fn main() -> u8 { let [4]u8 a = [1, 2, 3, 4]; return edges(@a, 4); }";
+    assert_eq!(compile_and_run(source), 4);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn slices_run() {
+    let source = "from std import print;
+        // stdout: 10
+        // stdout: 5
+        // stdout: 9
+        // stdout: 12
+        // stdout: 1
+        // stdout: 0
+        // stdout: 1
+        fn sum([]i32 s) -> i32 { var i32 t = 0; for i32 x in s { t += x; } return t; }
+        fn double([]mut i32 s) { for &mut i32 x in s { x *= 2; } }
+        fn first(&mut [4]i32 a) -> []mut i32 { return @a[0 until 2]; }
+        #[entry] fn main() {
+            var [4]i32 a = [1, 2, 3, 4];
+            print(sum(@a) as i128);
+            print(sum(@a[1 to 2]) as i128);
+            double(@a[2 to last]);
+            let []i32 tail = @a[3 to last];
+            print(sum(@a[2 until 3]) as i128 + tail[last] as i128 - 5);
+            let []i32 whole = @a;
+            print((tail.pointer as usize - whole.pointer as usize) as i128);
+            let []mut i32 head = first(@a);
+            head[last] = 0;
+            let [2]i32 copy = [1, 0];
+            print(1 if head == @copy and head != @copy[0 until 1] else 0);
+            print(a[1] as i128);
+            let []i32 none = @a[0 until 0];
+            print(1 if none == @a[4 until 4] else 0);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
 #[test]
 fn arrays_require_initialization_and_report_bounds_in_json() {
     for target in ["a[0]", "a[0, 1]"] {

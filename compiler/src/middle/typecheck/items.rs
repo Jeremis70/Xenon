@@ -475,6 +475,7 @@ impl<'a> StructItems<'a> {
                 Type::Reference(Box::new(resolve(inner)?), *mutability)
             }
             Kind::Array(elem, len) => Type::Array(Box::new(resolve(elem)?), *len),
+            Kind::Slice(elem, mutability) => Type::slice(resolve(elem)?, *mutability),
             Kind::Tuple(elems) => Type::Tuple(elems.iter().map(resolve).collect::<Result<_, _>>()?),
             Kind::Named(name) => {
                 let decl = resolver.lookup(module, name, ty.span)?;

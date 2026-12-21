@@ -54,13 +54,20 @@ fn assert_error_at(src: &str, message: &str, at: &str) {
 
 #[test]
 fn last_is_the_last_index_of_an_array() {
+    // A `usize`, a constant for an array.
     let dump = thir("fn f([4]u8 a) -> u8 { return a[last]; }");
-    assert!(dump.contains("a@b0[(3_isize"), "{dump}");
-    // It takes its type from context, as a literal does.
+    assert!(dump.contains("a@b0[(3_usize"), "{dump}");
     let dump = thir("fn f([4]u8 a) -> u8 { return a[last - 1]; }");
-    assert!(dump.contains("3_isize"), "{dump}");
-    // As a value, wherever an index is expected.
-    assert!(check("fn f([4]u8 a) -> u64 { return a[last] as u64; }").is_ok());
+    assert!(
+        dump.contains("3_usize") && dump.contains("1_usize"),
+        "{dump}"
+    );
+    // It is no literal: other index types do not mix with it.
+    assert_error_at(
+        "fn f([4]u8 a, u8 k) -> u8 { return a[last - k]; }",
+        "invalid operands for `Sub`: mixed integer types `usize` and `u8`",
+        "last - k",
+    );
 }
 
 #[test]
@@ -91,11 +98,11 @@ fn last_is_only_valid_inside_brackets() {
 fn last_belongs_to_the_innermost_brackets() {
     // `a[b[last]]`: `last` is `b`'s, 1, not `a`'s, 3.
     let dump = thir("fn f([4]u8 a, [2]u8 b) -> u8 { return a[b[last]]; }");
-    assert!(dump.contains("b@b1[(1_isize"), "{dump}");
+    assert!(dump.contains("b@b1[(1_usize"), "{dump}");
     // Chained brackets: each `last` is its own array's.
     let dump = thir("fn f([2][3]u8 g) -> u8 { return g[last][last]; }");
     assert!(
-        dump.contains("g@b0[(1_isize") && dump.contains("[(2_isize"),
+        dump.contains("g@b0[(1_usize") && dump.contains("[(2_usize"),
         "{dump}"
     );
     // The innermost empty array is the one reported.
@@ -116,19 +123,17 @@ fn last_works_in_an_index_list() {
 // ── Ranges inside `[]` ──────────────────────────────────────────────────────
 
 #[test]
-fn ranges_parse_inside_brackets_but_are_not_values_yet() {
+fn a_range_is_not_copied_yet() {
+    // A range of elements is a place: `@` makes a slice of it, but it is
+    // not read as a value before range places.
     for (src, at) in [
-        ("fn f([4]u8 a) -> u8 { return a[0 to 2]; }", "0 to 2"),
+        ("fn f([4]u8 a) -> u8 { return a[0 to 2]; }", "a[0 to 2]"),
         (
             "fn f([4]u8 a) -> u8 { return a[1 until last]; }",
-            "1 until last",
-        ),
-        (
-            "fn f([4]u8 a) -> u8 { return a[last to 0 by -1]; }",
-            "last to 0 by -1",
+            "a[1 until last]",
         ),
     ] {
-        assert_error_at(src, "a range inside `[]` is not supported yet", at);
+        assert_error_at(src, "copying a range of elements is not supported yet", at);
     }
 }
 

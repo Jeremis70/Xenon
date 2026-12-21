@@ -262,7 +262,7 @@ impl Checker<'_> {
     /// Types an operand, reporting failures not already reported elsewhere.
     fn operand_ty(&mut self, operand: &Operand) -> Option<Type> {
         match typing::operand_ty(operand, self.body, self.program.structs()) {
-            Ok(ty) => Some(ty.clone()),
+            Ok(ty) => Some(ty.into_owned()),
             Err(error) => {
                 self.report_typing(error);
                 None
@@ -272,7 +272,7 @@ impl Checker<'_> {
 
     fn place_ty(&mut self, place: &Place) -> Option<Type> {
         match typing::place_ty(place, self.body, self.program.structs()) {
-            Ok(ty) => Some(ty.clone()),
+            Ok(ty) => Some(ty.into_owned()),
             Err(error) => {
                 self.report_typing(error);
                 None
@@ -522,7 +522,7 @@ impl Visitor for Checker<'_> {
             && *place_ty != rvalue_ty
         {
             self.report(VerifyErrorKind::AssignTypeMismatch {
-                place: place_ty.clone(),
+                place: place_ty.into_owned(),
                 rvalue: rvalue_ty,
             });
         }

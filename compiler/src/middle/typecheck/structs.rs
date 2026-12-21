@@ -8,7 +8,7 @@
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast;
 use crate::frontend::modules::Reach;
-use crate::middle::ops::IndirectionKind;
+use crate::middle::ops::{CastKind, IndirectionKind};
 use crate::middle::thir::{Expr, ExprKind};
 use crate::source::Span;
 use crate::types::{Mutability, StructId, StructTy, Type};
@@ -188,6 +188,9 @@ impl FnCtxt<'_, '_> {
             });
         }
         let base = self.check_base(base, access)?;
+        if let Some(member) = self.view_member(base.clone(), name, access, span)? {
+            return Ok(member);
+        }
         let Type::Struct(struct_ty) = &base.ty else {
             return Err(no_such_member(name, &base.ty.to_string(), span));
         };
@@ -226,6 +229,50 @@ impl FnCtxt<'_, '_> {
             Some(Member::Functions(_)) => Err(not_called(name, struct_ty, span)),
             None => Err(no_such_member(name, &struct_ty.name, span)),
         }
+    }
+
+    /// The built-in members of arrays and slices: `length`, and a slice's
+    /// `pointer`. Neither can be assigned.
+    fn view_member(
+        &self,
+        base: Expr,
+        name: &str,
+        access: Access,
+        span: Span,
+    ) -> SemanticResult<Option<Expr>> {
+        let (kind, ty) = match (&base.ty, name) {
+            (Type::Array(_, len), "length") => {
+                if access == Access::Place {
+                    return Err(SemanticError::PropertyNotAssignable {
+                        name: name.to_owned(),
+                        ty: base.ty.to_string(),
+                        span,
+                    });
+                }
+                return Ok(Some(self.int_literal((*len).into(), Type::USize, span)?));
+            }
+            (ty, "length") if ty.is_slice() => (CastKind::SliceLength, Type::USize),
+            (ty, "pointer") if let Some((elem, mutability)) = ty.as_slice() => (
+                CastKind::SlicePointer,
+                Type::Pointer(Box::new(elem.clone()), mutability),
+            ),
+            _ => return Ok(None),
+        };
+        if access == Access::Place {
+            return Err(SemanticError::PropertyNotAssignable {
+                name: name.to_owned(),
+                ty: base.ty.to_string(),
+                span,
+            });
+        }
+        Ok(Some(Expr {
+            kind: ExprKind::Cast {
+                kind,
+                operand: Box::new(base),
+            },
+            ty,
+            span,
+        }))
     }
 
     /// Checks `receiver.name(args)`: a method called on a value, or an

@@ -9,7 +9,8 @@
 use crate::middle::ids::DefId;
 use crate::middle::mir::body::{Local, Location, RETURN_PLACE};
 use crate::middle::mir::syntax::{
-    IndirectionKind, Operand, Place, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
+    CastKind, IndirectionKind, Operand, Place, ProjectionElem, Rvalue, StatementKind,
+    TerminatorKind,
 };
 use crate::types::Type;
 
@@ -231,6 +232,15 @@ fn rvalue_accesses(
     out: &mut Vec<Access>,
 ) {
     match rvalue {
+        // A slice's length is in the slice itself, not in its elements.
+        Rvalue::Cast(CastKind::SliceLength, Operand::Copy(place), _) => {
+            index_reads(place, out);
+            out.push(Access {
+                depth: Depth::Shallow,
+                operand: Some(0),
+                ..Access::new(LoanPlace::of(place), AccessKind::Read)
+            });
+        }
         Rvalue::AddressOf(kind, mutability, place) => {
             index_reads(place, out);
             let two_phase = destination
@@ -346,9 +356,11 @@ fn mark_operand(accesses: &mut [Access], index: u32) {
 
 /// The reads of the index locals of `place`.
 fn index_reads(place: &Place, out: &mut Vec<Access>) {
-    for elem in &place.projection {
-        if let ProjectionElem::Index(index) = elem {
-            out.push(Access::new(LoanPlace::local(*index), AccessKind::Read));
-        }
+    for index in place
+        .projection
+        .iter()
+        .flat_map(ProjectionElem::index_locals)
+    {
+        out.push(Access::new(LoanPlace::local(index), AccessKind::Read));
     }
 }

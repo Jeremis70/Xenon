@@ -15,7 +15,7 @@ use super::overload::Resolved;
 use super::place::{convert, deref_all, deref_to};
 use super::resolve::Decl;
 use super::tuple::tuple_expr;
-use super::{Expectation, FnCtxt, SELF_NAME};
+use super::{Expectation, FnCtxt, LastOf, SELF_NAME};
 
 /// What the context needs of an element or member access `base.x`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -110,25 +110,37 @@ impl FnCtxt<'_, '_> {
                     return Err(SemanticError::MultiIndexAsValue { span });
                 }
                 let base = self.check_base(base, Access::Value)?;
-                self.check_index(base, &indices[0], span)
+                let element = self.check_index(base, &indices[0], span)?;
+                if let Type::Elements(_) = element.ty {
+                    return Err(SemanticError::NotSupportedYet {
+                        what: "copying a range of elements",
+                        span,
+                    });
+                }
+                Ok(element)
             }
             Ast::Wildcard => Err(SemanticError::WildcardAsValue { span }),
-            // The last index of the innermost `[]`: a literal, which takes
-            // its type from context as `3` would.
+            // The last index of the innermost `[]`, a `usize`: a constant
+            // for an array.
             Ast::Last => match self.lasts.last() {
                 None => Err(SemanticError::LastOutsideBrackets { span }),
-                Some((ty, 0)) => Err(SemanticError::LastOfEmpty {
+                Some(LastOf::Array(ty, 0)) => Err(SemanticError::LastOfEmpty {
                     ty: ty.clone(),
                     span,
                 }),
-                Some(&(_, len)) => self.int_literal(
-                    BigInt::from(len - 1),
-                    LiteralClass::Int.ty_for(expected),
+                Some(&LastOf::Array(_, len)) => {
+                    self.int_literal(BigInt::from(len - 1), Type::USize, span)
+                }
+                Some(LastOf::Elements) => Ok(Expr {
+                    kind: ExprKind::LastIndex,
+                    ty: Type::USize,
                     span,
-                ),
+                }),
             },
+            // The parser makes ranges only as indices, which
+            // `check_index` takes.
             Ast::Range(_) => Err(SemanticError::NotSupportedYet {
-                what: "a range inside `[]`",
+                what: "a range here",
                 span,
             }),
             // `(x)` is `x`, but `(net)` is a module used as a value.
@@ -261,15 +273,27 @@ impl FnCtxt<'_, '_> {
         rhs: &ast::Expr,
         expected: Option<&Type>,
     ) -> SemanticResult<(Expr, Expr)> {
+        self.check_pair_with(lhs, rhs, expected, Type::clone)
+    }
+
+    /// [`check_pair`](Self::check_pair), where the type one operand gives
+    /// the other is `context` of its own type.
+    pub(super) fn check_pair_with(
+        &mut self,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        expected: Option<&Type>,
+        context: impl Fn(&Type) -> Type,
+    ) -> SemanticResult<(Expr, Expr)> {
         match (needs_context(lhs), needs_context(rhs)) {
             (false, true) => {
                 let lhs = self.check_expr(lhs, expected)?;
-                let rhs = self.check_expr(rhs, Some(&lhs.ty))?;
+                let rhs = self.check_expr(rhs, Some(&context(&lhs.ty)))?;
                 Ok((lhs, rhs))
             }
             (true, false) => {
                 let rhs = self.check_expr(rhs, expected)?;
-                let lhs = self.check_expr(lhs, Some(&rhs.ty))?;
+                let lhs = self.check_expr(lhs, Some(&context(&rhs.ty)))?;
                 Ok((lhs, rhs))
             }
             _ => Ok((
@@ -312,6 +336,15 @@ impl FnCtxt<'_, '_> {
                 let raw = self.check_expr_raw(operand, None)?;
                 let refers = matches!(raw.ty, Type::Reference(..));
                 let pointer = deref_all(raw);
+                if pointer.ty.is_slice() {
+                    return Err(SemanticError::DerefOfReference {
+                        what: match &operand.kind {
+                            Ast::Ident(name) => format!("`{name}`"),
+                            _ => "this".to_owned(),
+                        },
+                        span,
+                    });
+                }
                 let Some(pointee) = pointer.ty.pointee().cloned() else {
                     if refers {
                         let what = match &operand.kind {
@@ -562,7 +595,7 @@ impl FnCtxt<'_, '_> {
 /// context, or a conditional expression whose branches both do.
 pub(super) fn needs_context(expr: &ast::Expr) -> bool {
     match &expr.kind {
-        Ast::Address(_) | Ast::AddressOf(_) | Ast::Last => true,
+        Ast::Address(_) | Ast::AddressOf(_) => true,
         Ast::Tuple(elems) => elems.iter().any(needs_context),
         Ast::Array(elems) => elems.iter().all(needs_context),
         Ast::IfElse {

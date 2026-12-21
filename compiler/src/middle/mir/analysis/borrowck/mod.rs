@@ -951,7 +951,9 @@ impl Checker<'_, '_> {
                 }
                 (Elem::Deref, Type::Reference(inner, _)) => *inner,
                 (Elem::Field(field), ty) => structs.field_tys(&ty)?.get(*field as usize)?.clone(),
-                (Elem::AnyIndex | Elem::Index(_), Type::Array(inner, _)) => *inner,
+                (elem, ty) if elem.is_index() || elem.is_range() => {
+                    places::path_ty(&ty, &[*elem], structs)?
+                }
                 _ => return None,
             };
         }

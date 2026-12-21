@@ -56,6 +56,19 @@ fn built(src: &str) -> MirProgram {
 /// named by its file name. Any other difference between the two modes
 /// fails a test.
 const NEWLY_ACCEPTED: &[(&str, &str)] = &[
+    // Slices: a range with constant bounds borrows those elements only.
+    (
+        "element_beside_a_mut_slice",
+        "`a[2]` and `a[3]` are outside `@a[0 until 2]`",
+    ),
+    (
+        "index_inside_a_range",
+        "`@a[1 until 3][1]` is `a[2]`, not `a[1]`",
+    ),
+    (
+        "slice_of_a_slice_beside_an_element",
+        "`t` reborrows `s[0 until 2]`; `s[3]` is outside it",
+    ),
     // Per-field loans: a loan carried by a part of a view that is not
     // read again is not live, and assigning a part drops what it carried.
     (
@@ -689,20 +702,24 @@ fn indexing_through_a_reference_borrows_only_the_array() {
         &format!(
             "{s}fn f(&mut S s, u32 i) -> i32 {{ let &i32 r = @s.right[i]; s.right[0] = 1; return r; }}"
         ),
-        "cannot borrow `s.right[0]` exclusively (`&mut`) while `s.right[_]` is borrowed",
+        "cannot write `s.right[0]` while `s.right[_]` is borrowed",
         &[
             "`s.right[_]` is borrowed here",
-            "so `s.right[0]` can't be borrowed exclusively here",
+            "so `s.right[0]` can't be written here",
             USED_AGAIN,
         ],
     );
-    // A borrow through the reference still reborrows the whole array.
-    rejects(
+    // Through the reference, constant indices are disjoint too.
+    accepts(
         "fn f(&mut [3]i32 a) -> i32 { let &mut i32 m = @a[1]; let i32 v = a[0]; m = 2; return v; }",
-        "cannot borrow `a[0]` while `a` is borrowed exclusively (`&mut`)",
+    );
+    rejects(
+        "fn f(&mut [3]i32 a, u32 i) -> i32 { let &mut i32 m = @a[1]; let i32 v = a[i]; m = 2; \
+         return v; }",
+        "cannot read `a[_]` while `a[1]` is borrowed exclusively (`&mut`)",
         &[
-            "`a` is borrowed exclusively (`&mut`) here",
-            "so `a[0]` can't be borrowed here",
+            "`a[1]` is borrowed exclusively (`&mut`) here",
+            "so `a[_]` can't be read here",
             USED_AGAIN,
         ],
     );
@@ -2390,4 +2407,123 @@ fn copies_of_mut_elements_reborrow_through_the_loop() {
         &["`t.0` is borrowed here", "and returned here"],
     );
     accepts("fn f(([1]&mut i32,) t) -> &mut i32 { return t.0[0]; }");
+}
+
+// ── Slices ──────────────────────────────────────────────────────────────────
+//
+// A slice is a reference to elements: `@a[2 until 4]` borrows `a[2]` and
+// `a[3]`, and only those when the bounds are constants.
+
+#[test]
+fn constant_ranges_are_disjoint() {
+    accepts(&main_with(
+        "let []mut i32 p = @a[0 until 2]; let []mut i32 q = @a[2 to last]; \
+             p[0] = q[0]; q[1] = p[1];",
+    ));
+    accepts(&main_with(
+        "let []mut i32 p = @a[0 until 2]; a[3] = 1; p[0] = a[2];",
+    ));
+    // An index in a range counts from its start: `a[1 until 3][1]` is `a[2]`.
+    accepts(&main_with(
+        "let &mut i32 m = @a[1 until 3][1]; a[1] = 5; m = 2;",
+    ));
+    rejects(
+        &main_with("let []mut i32 p = @a[0 until 3]; let []mut i32 q = @a[2 to last]; p[0] = 1;"),
+        "cannot borrow `a[2 until 4]` exclusively (`&mut`) while `a[0 until 3]` is already \
+         borrowed exclusively",
+        &[
+            "`a[0 until 3]` is borrowed exclusively (`&mut`) here",
+            "so `a[2 until 4]` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+    rejects(
+        &main_with("let &mut i32 m = @a[1 until 3][1]; a[2] = 5; m = 2;"),
+        "cannot write `a[2]` while it is borrowed exclusively (`&mut`)",
+        &[
+            "`a[2]` is borrowed exclusively (`&mut`) here",
+            "so it can't be written here",
+            USED_AGAIN,
+        ],
+    );
+    // A runtime bound may be anywhere.
+    rejects(
+        &main_with("let []mut i32 p = @a[0 until i]; let []mut i32 q = @a[2 to last]; p[0] = 1;"),
+        "cannot borrow `a[2 until 4]` exclusively (`&mut`) while `a[_ until _]` is already \
+         borrowed exclusively",
+        &[
+            "`a[_ until _]` is borrowed exclusively (`&mut`) here",
+            "so `a[2 until 4]` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_slice_of_a_slice_reborrows_it() {
+    accepts("fn f([]mut i32 s) { let []mut i32 t = @s[0 until 2]; s[3] = 1; t[0] = 2; }");
+    rejects(
+        "fn f([]mut i32 s) { let []mut i32 t = @s[0 until 2]; s[1] = 1; t[0] = 2; }",
+        "cannot write `s[1]` while `s[0 until 2]` is borrowed exclusively (`&mut`)",
+        &[
+            "`s[0 until 2]` is borrowed exclusively (`&mut`) here",
+            "so `s[1]` can't be written here",
+            USED_AGAIN,
+        ],
+    );
+    // The length is in the slice, not in its elements: reading it while
+    // they are reborrowed is fine, and so is a bounds check.
+    accepts("fn f([]mut i32 s) { let []mut i32 t = s; let usize n = s.length; t[0] = 2; }");
+    rejects(
+        "fn f([]mut i32 s) { let []mut i32 t = s; let i32 v = s[0]; t[0] = 2; }",
+        "cannot read `s[0]` while `s` is borrowed exclusively (`&mut`)",
+        &[
+            "`s` is borrowed exclusively (`&mut`) here",
+            "so `s[0]` can't be read here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_slice_cannot_outlive_its_elements() {
+    rejects(
+        "fn f() -> []i32 { var [2]i32 a = [1, 2]; return @a; }",
+        "cannot return a reference to `a`: it is a local variable and ends with the function; \
+         return its value instead",
+        &["`a` is borrowed here", "and returned here"],
+    );
+    accepts("fn f(&[4]i32 a) -> []i32 { return @a[1 until 3]; }");
+    accepts("fn f([]i32 s) -> []i32 { return @s[1 to last]; }");
+}
+
+#[test]
+fn a_mut_slice_is_not_copied_through_a_shared_reference() {
+    rejects(
+        "struct Buf { []mut u8 bytes; }\n\
+         fn f(&Buf b) -> []mut u8 { return b.bytes; }",
+        "cannot copy the `&mut` in `b.bytes`: it is reached through `b`, which is read-only (`&`)",
+        &["copied here"],
+    );
+    accepts(
+        "struct Buf { []mut u8 bytes; }\n\
+         fn f(&Buf b) -> []u8 { return b.bytes; }\n\
+         fn g(&Buf b) -> usize { return b.bytes.length; }",
+    );
+}
+
+#[test]
+fn a_returned_slice_borrows_the_whole_parameter() {
+    // Known false positive: a summary keeps the range as `[_]`, so the
+    // caller sees all of `a` borrowed, though only `a[0 until 2]` is.
+    rejects(
+        "fn head(&mut [4]i32 a) -> []mut i32 { return @a[0 until 2]; }\n\
+         fn f() { var [4]i32 a = [1, 2, 3, 4]; let []mut i32 h = head(@a); a[3] = 0; h[0] = 1; }",
+        "cannot write `a[3]` while `a[_ until _]` is borrowed exclusively (`&mut`)",
+        &[
+            "`a[_ until _]` is borrowed exclusively (`&mut`) here",
+            "so `a[3]` can't be written here",
+            USED_AGAIN,
+        ],
+    );
 }

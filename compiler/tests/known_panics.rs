@@ -35,6 +35,23 @@ fn arrays_report_propagated_and_computed_out_of_bounds_indices() {
     ).is_empty());
 }
 
+#[test]
+fn ranges_report_constant_bounds_outside_the_array() {
+    for range in ["2 until 5", "4 to 4", "1 to 4", "3 until 2"] {
+        let src = format!(
+            "fn f()->u8 {{ let [4]u8 a = [1, 2, 3, 4]; let usize i = 0; \
+             let []u8 s = @a[{range} as usize + i]; return 0; }}"
+        );
+        assert_eq!(known_panics(&src), vec![AssertKind::RangeCheck], "{src}");
+    }
+    for range in ["0 until 4", "4 until 4", "1 to 3", "2 to last"] {
+        let src = format!(
+            "fn f()->u8 {{ let [4]u8 a = [1, 2, 3, 4]; let []u8 s = @a[{range}]; return 0; }}"
+        );
+        assert!(known_panics(&src).is_empty(), "{src}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Constant evaluation
 // ---------------------------------------------------------------------------

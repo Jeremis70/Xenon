@@ -136,6 +136,10 @@ pub enum CastKind {
     PtrToInt,
     /// `usize` to pointer; the bits are unchanged.
     IntToPtr,
+    /// A slice to its length, a `usize`.
+    SliceLength,
+    /// A slice to the address of its first element, a `*T` or `*mut T`.
+    SlicePointer,
 }
 
 /// Whether an address is a raw pointer (`*T`) or a reference (`&T`).

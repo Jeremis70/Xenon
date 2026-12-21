@@ -79,6 +79,10 @@ pub fn is_lossless(kind: CastKind, from: &Type, to: &Type, target: &TargetSpec) 
             }
             _ => false,
         },
-        CastKind::PtrToPtr | CastKind::PtrToInt | CastKind::IntToPtr => true,
+        CastKind::PtrToPtr
+        | CastKind::PtrToInt
+        | CastKind::IntToPtr
+        | CastKind::SliceLength
+        | CastKind::SlicePointer => true,
     }
 }

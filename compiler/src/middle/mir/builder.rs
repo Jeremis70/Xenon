@@ -115,6 +115,11 @@ impl BodyBuilder {
     }
 
     /// Declares an unnamed temporary in the outermost scope.
+    /// The type of `local`.
+    pub fn local_ty(&self, local: Local) -> &Type {
+        &self.local_decls[local].ty
+    }
+
     pub fn new_temp(&mut self, ty: Type, span: Span) -> Local {
         self.local_decls.push(LocalDecl::temp(ty, span))
     }

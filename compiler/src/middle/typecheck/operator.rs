@@ -5,10 +5,11 @@ use crate::frontend::ast::{self, BinOp as AstOp};
 use crate::middle::ops::{BinOp, CastKind};
 use crate::middle::thir::{Expr, ExprKind, LogicalOp};
 use crate::source::Span;
-use crate::types::{MAX_INT_WIDTH, Type};
+use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 
 use super::FnCtxt;
 use super::literal::literal_class;
+use super::place::convert;
 
 /// What an operator does to its operands, for typing purposes.
 enum OpClass {
@@ -80,7 +81,13 @@ impl FnCtxt<'_, '_> {
                 Ok(binary(BinOp::Pow, lhs.ty.clone(), lhs, rhs, span))
             }
             OpClass::Comparison(bin_op) => {
-                let (lhs, rhs) = self.check_pair(lhs, rhs, None)?;
+                // Comparing reads: `s == @a` borrows `a` shared even when
+                // `s` is a `[]mut T`.
+                let shared = |ty: &Type| match ty.as_slice() {
+                    Some((elem, _)) => Type::slice(elem.clone(), Mutability::Not),
+                    None => ty.clone(),
+                };
+                let (lhs, rhs) = self.check_pair_with(lhs, rhs, None, shared)?;
                 self.comparison(op, bin_op, lhs, rhs, span)
             }
             OpClass::Logical(logical_op) => {
@@ -203,6 +210,28 @@ impl FnCtxt<'_, '_> {
                     "{kinds} containing references cannot be compared: `{l}`"
                 )));
             }
+            return Ok(binary(bin_op, Type::Bool, lhs, rhs, span));
+        }
+
+        // Slices compare their lengths, then their elements, with `==` and
+        // `!=` only: a `[]mut T` as a `[]T`.
+        if let (Some((l_elem, _)), Some((r_elem, _))) = (l.as_slice(), r.as_slice()) {
+            if l_elem != r_elem {
+                return Err(invalid(format!("incompatible types `{l}` and `{r}`")));
+            }
+            if !matches!(bin_op, BinOp::Eq | BinOp::Ne) {
+                return Err(invalid(format!(
+                    "slices only support `==` and `!=`, not `{op:?}`"
+                )));
+            }
+            if l_elem.contains_reference(&self.globals.structs.table) {
+                return Err(invalid(format!(
+                    "slices of references cannot be compared: `{l}`"
+                )));
+            }
+            let shared = Type::slice(l_elem.clone(), Mutability::Not);
+            let lhs = convert(lhs, &shared);
+            let rhs = convert(rhs, &shared);
             return Ok(binary(bin_op, Type::Bool, lhs, rhs, span));
         }
 

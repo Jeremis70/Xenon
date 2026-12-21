@@ -53,7 +53,7 @@ pub fn known_operand(
         Operand::Copy(place) => place.as_local().and_then(&local_value).or_else(|| {
             let ty = typing::place_ty(place, decls, structs).ok()?;
             ty.is_zero_sized(structs)
-                .then(|| Constant::zero(ty, structs))
+                .then(|| Constant::zero(&ty, structs))
                 .flatten()
         }),
     }
@@ -84,7 +84,7 @@ pub fn eval_rvalue(
                 *op,
                 lhs.as_ref().map(|c| &c.value),
                 rhs.as_ref().map(|c| &c.value),
-                operand_ty,
+                &operand_ty,
                 target,
             )
         }

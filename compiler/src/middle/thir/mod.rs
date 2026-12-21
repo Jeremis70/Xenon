@@ -206,7 +206,7 @@ impl Expr {
         match &self.kind {
             ExprKind::Binding(_) | ExprKind::Deref(_) => true,
             ExprKind::Field { base, .. } => base.is_place(),
-            ExprKind::Index { base, .. } => base.is_place(),
+            ExprKind::Index { base, .. } | ExprKind::Range { base, .. } => base.is_place(),
             _ => false,
         }
     }
@@ -240,6 +240,18 @@ pub enum ExprKind {
     Array(Vec<Expr>),
     /// An array element, with an integer index. A place when `base` is one.
     Index { base: Box<Expr>, index: Box<Expr> },
+    /// The elements of the array or elements `base` from `start`, as far
+    /// as `end` says: a place of elements. Both bounds have one integer
+    /// type, wide enough to hold any `usize`.
+    Range {
+        base: Box<Expr>,
+        start: Box<Expr>,
+        end: RangeEnd,
+    },
+    /// The last index of the elements in the innermost brackets around
+    /// it, a `usize`: `last` in `s[last]` when `s` is a slice. MIR
+    /// construction checks that there are elements.
+    LastIndex,
     /// Builds a struct, the expression's type, from all of its fields.
     ///
     /// Each value is paired with the index of its field. The values are in
@@ -288,6 +300,27 @@ pub enum ExprKind {
 }
 
 /// The value of an [`ExprKind::Literal`].
+/// Where a [`ExprKind::Range`] ends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RangeEnd {
+    /// Before this index: `until end`.
+    Exclusive(Box<Expr>),
+    /// At this index: `to end`.
+    Inclusive(Box<Expr>),
+    /// At the end of the elements: `to last`.
+    Length,
+}
+
+impl RangeEnd {
+    /// The index expression, if any.
+    pub fn expr(&self) -> Option<&Expr> {
+        match self {
+            RangeEnd::Exclusive(expr) | RangeEnd::Inclusive(expr) => Some(expr),
+            RangeEnd::Length => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
     /// A boolean.
