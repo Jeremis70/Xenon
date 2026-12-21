@@ -213,6 +213,37 @@ impl FnCtxt<'_, '_> {
             return Ok(binary(bin_op, Type::Bool, lhs, rhs, span));
         }
 
+        // Texts compare as their bytes: UTF-8 has one encoding per text.
+        let bytes = Type::slice(Type::UInt(8), Mutability::Not);
+        if l.is_str() && r.is_str() {
+            if !matches!(bin_op, BinOp::Eq | BinOp::Ne) {
+                return Err(invalid(format!(
+                    "`str` only supports `==` and `!=`, not `{op:?}`"
+                )));
+            }
+            let as_bytes = |expr: Expr| Expr {
+                span: expr.span,
+                kind: ExprKind::Cast {
+                    kind: CastKind::PtrToPtr,
+                    operand: Box::new(expr),
+                },
+                ty: bytes.clone(),
+            };
+            return Ok(binary(
+                bin_op,
+                Type::Bool,
+                as_bytes(lhs),
+                as_bytes(rhs),
+                span,
+            ));
+        }
+        if (l.is_str() && r.is_slice()) || (l.is_slice() && r.is_str()) {
+            return Err(invalid(format!(
+                "`{l}` and `{r}` are different types; compare the bytes of the `str` with \
+                 `.bytes()`"
+            )));
+        }
+
         // Slices compare their lengths, then their elements, with `==` and
         // `!=` only: a `[]mut T` as a `[]T`.
         if let (Some((l_elem, _)), Some((r_elem, _))) = (l.as_slice(), r.as_slice()) {
@@ -348,6 +379,11 @@ fn require_same_type(
     let numeric = |ty: &Type| ty.is_integer() || (allow_float && ty.is_float());
     let detail = if lhs == rhs && numeric(lhs) {
         return Ok(());
+    } else if lhs.is_str() || rhs.is_str() {
+        // A `str` refers to text it does not own: there is nowhere to put
+        // a joined one.
+        "a `str` refers to text it does not own, so `str`s cannot be joined or computed on"
+            .to_owned()
     } else if lhs.is_indirect() || rhs.is_indirect() {
         format!("operator not supported for `{lhs}` and `{rhs}`")
     } else if numeric(lhs) && numeric(rhs) && lhs.is_float() == rhs.is_float() {

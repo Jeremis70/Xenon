@@ -331,6 +331,9 @@ pub enum Literal {
     Float(f64),
     /// A machine address that fits the target pointer width.
     Address(BigInt),
+    /// The bytes of a string literal, held as a `str` or a `[]u8`: static
+    /// data.
+    Bytes(Arc<[u8]>),
 }
 
 /// Logical operators. Today they are eager: both operands are evaluated.

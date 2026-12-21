@@ -183,6 +183,8 @@ struct MirCodegen<'ctx, 'a> {
     struct_types: HashMap<StructId, StructType<'ctx>>,
     /// The stack slots of the body being compiled.
     local_slots: HashMap<Local, PointerValue<'ctx>>,
+    /// The global holding each distinct byte string of the program.
+    byte_strings: std::cell::RefCell<HashMap<Arc<[u8]>, PointerValue<'ctx>>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -291,6 +293,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             structs: program.structs().clone(),
             struct_types: HashMap::new(),
             local_slots: HashMap::new(),
+            byte_strings: std::cell::RefCell::default(),
         };
         this.declare_structs()?;
         this.declare_functions(program)?;
@@ -1197,6 +1200,14 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     .into()
             }
             ConstValue::ZeroSized | ConstValue::ArrayZero => ty.const_zero(),
+            ConstValue::Bytes(bytes) => {
+                let length = self
+                    .int_type(self.target.pointer_width())?
+                    .const_int(bytes.len() as u64, false);
+                self.slice_type()
+                    .const_named_struct(&[self.byte_string(bytes).into(), length.into()])
+                    .into()
+            }
             ConstValue::Tuple(_) => {
                 let elems = constant
                     .elems(&self.structs)
@@ -1207,6 +1218,25 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 return self.tuple(&constant.ty, elems);
             }
         })
+    }
+
+    /// The address of a private, read-only global holding `bytes`, one per
+    /// distinct byte string.
+    fn byte_string(&self, bytes: &Arc<[u8]>) -> PointerValue<'ctx> {
+        let mut strings = self.byte_strings.borrow_mut();
+        if let Some(&pointer) = strings.get(bytes) {
+            return pointer;
+        }
+        let value = self.context.const_string(bytes, false);
+        let global = self.module.add_global(value.get_type(), None, "str");
+        global.set_initializer(&value);
+        global.set_constant(true);
+        global.set_linkage(inkwell::module::Linkage::Private);
+        global.set_unnamed_addr(true);
+        global.set_alignment(1);
+        let pointer = global.as_pointer_value();
+        strings.insert(bytes.clone(), pointer);
+        pointer
     }
 
     /// The address of `place`, loading every pointer it dereferences.
@@ -1230,7 +1260,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         let usize_type = self.int_type(self.target.pointer_width())?;
         for elem in &place.projection {
             let next = match elem {
-                ProjectionElem::Deref if ty.is_slice() => {
+                ProjectionElem::Deref if ty.is_view() => {
                     let slice = self
                         .builder
                         .build_load(self.slice_type(), pointer, "slice")
@@ -1286,9 +1316,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                             .build_int_cast_sign_flag(count, usize_type, false, "range.length")
                             .map_err(llvm_error("range length width"))?,
                     );
-                    ty.elem_ty()
-                        .cloned()
-                        .map(|elem| Type::Elements(Box::new(elem)))
+                    ty.subrange_ty()
                 }
             };
             ty = std::borrow::Cow::Owned(
@@ -1357,8 +1385,8 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     &[self.context.i32_type().const_zero(), index],
                     "element",
                 ),
-                Type::Elements(elem) => self.builder.build_in_bounds_gep(
-                    self.llvm_type(elem)?,
+                Type::Elements(_) | Type::Text => self.builder.build_in_bounds_gep(
+                    self.llvm_type(ty.elem_ty().expect("runs have elements"))?,
                     pointer,
                     &[index],
                     "element",
@@ -1408,14 +1436,12 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             Type::Float64 => self.context.f64_type().into(),
             Type::Float128 => self.context.f128_type().into(),
             // A slice: the address of its first element and its length.
-            Type::Reference(inner, _) if matches!(**inner, Type::Elements(_)) => {
-                self.slice_type().into()
-            }
+            Type::Reference(inner, _) if inner.is_unsized() => self.slice_type().into(),
             Type::Pointer(..) | Type::Reference(..) => {
                 self.context.ptr_type(AddressSpace::default()).into()
             }
             Type::Array(elem, len) => self.llvm_type(elem)?.array_type(*len).into(),
-            Type::Elements(_) => {
+            Type::Elements(_) | Type::Text => {
                 return Err(invalid_mir(format!("`{ty}` has no size to hold")));
             }
             Type::Tuple(elems) => {

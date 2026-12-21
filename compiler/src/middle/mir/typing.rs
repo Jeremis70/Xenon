@@ -147,11 +147,13 @@ fn projection_ty<'a>(
                     index: *index,
                 });
             }
-            Type::Elements(elem) => Cow::Borrowed(elem),
+            Type::Elements(_) | Type::Text => {
+                Cow::Borrowed(ty.elem_ty().expect("runs have elements"))
+            }
             _ => return Err(TypingError::IndexOfNonArray(ty.clone())),
         },
         ProjectionElem::Subrange { .. } => match ty {
-            Type::Elements(_) => Cow::Borrowed(ty),
+            Type::Elements(_) | Type::Text => Cow::Borrowed(ty),
             Type::Array(elem, _) => Cow::Owned(Type::Elements(elem.clone())),
             _ => return Err(TypingError::IndexOfNonArray(ty.clone())),
         },
@@ -162,7 +164,7 @@ fn projection_ty<'a>(
                     index: *end,
                 });
             }
-            Type::Elements(_) => Cow::Borrowed(ty),
+            Type::Elements(_) | Type::Text => Cow::Borrowed(ty),
             Type::Array(elem, _) => Cow::Owned(Type::Elements(elem.clone())),
             _ => return Err(TypingError::IndexOfNonArray(ty.clone())),
         },
@@ -377,13 +379,18 @@ pub fn check_cast(kind: CastKind, from: &Type, to: &Type) -> Result<(), TypingEr
         CastKind::FloatToFloat => from.is_float() && to.is_float(),
         CastKind::IntToFloat => from.is_integer() && to.is_float(),
         CastKind::FloatToInt => from.is_float() && to.is_integer(),
-        CastKind::PtrToPtr => from.is_indirect() && to.is_indirect(),
+        // A view stays a view: `[]mut T` to `[]T`, `str` to `[]u8`.
+        CastKind::PtrToPtr => {
+            from.is_indirect() && to.is_indirect() && from.is_view() == to.is_view()
+        }
         CastKind::PtrToInt => from.is_indirect() && *to == Type::USize,
         CastKind::IntToPtr => *from == Type::USize && to.is_indirect(),
-        CastKind::SliceLength => from.is_slice() && *to == Type::USize,
-        CastKind::SlicePointer => match (from.as_slice(), to) {
-            (Some((elem, from_mut)), Type::Pointer(pointee, to_mut)) => {
-                **pointee == *elem && (from_mut.is_mut() || !to_mut.is_mut())
+        CastKind::SliceLength => from.is_view() && *to == Type::USize,
+        CastKind::SlicePointer => match (from, to) {
+            (Type::Reference(run, from_mut), Type::Pointer(pointee, to_mut)) => {
+                run.is_unsized()
+                    && run.elem_ty() == Some(pointee)
+                    && (from_mut.is_mut() || !to_mut.is_mut())
             }
             _ => false,
         },

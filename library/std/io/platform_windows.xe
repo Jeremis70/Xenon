@@ -1,9 +1,82 @@
 // TODO(platform-stopgap): the Windows half of `std.io.platform`, picked by
 // the module loader. Delete it once `#[cfg]` or comptime exists (step 7).
 
-// The C runtime's `_write` takes and returns 32-bit counts.
-extern fn write(i32 fd, *u8 buffer, u32 count) -> i32;
+from std.io.utf16 import encode_utf16;
 
-pub fn write_buffer(i32 fd, *u8 buffer, usize count) -> i32 {
-    return write(fd, buffer, count as u32);
+// kernel32: a HANDLE is a `*u8`, a DWORD a `u32`, a BOOL an `i32`.
+extern fn GetStdHandle(u32 which) -> *u8;
+extern fn GetConsoleMode(*u8 console, *mut u32 mode) -> i32;
+extern fn WriteFile(*u8 file, *u8 buffer, u32 count, *mut u32 written, *u8 overlapped) -> i32;
+extern fn WriteConsoleW(*u8 console, *u16 buffer, u32 count, *mut u32 written, *u8 reserved) -> i32;
+
+/// Writes some of `bytes` to the file descriptor `fd`: 1 for standard
+/// output, 2 for standard error. Returns how many were written, or -1 on
+/// failure.
+///
+/// A console takes text as UTF-16 (`WriteConsoleW`), so the bytes, UTF-8,
+/// are converted. Anything else, a file or a pipe, gets the bytes as they
+/// are (`WriteFile`).
+pub fn write_buffer(i32 fd, []u8 bytes) -> i32 {
+    // STD_OUTPUT_HANDLE is the DWORD -11, STD_ERROR_HANDLE -12.
+    var u32 which = 4294967285;
+    if fd == 2 {
+        which = 4294967284;
+    }
+    let *u8 handle = GetStdHandle(which);
+    // No handle (null), as in a program without a console, or a failure
+    // (INVALID_HANDLE_VALUE, every bit set).
+    let usize address = handle as usize;
+    let usize zero = 0;
+    if address == 0 or address == ~zero {
+        return -1;
+    }
+    // At most `i32`'s largest count at once, so the count returned fits.
+    var usize count = bytes.length;
+    if count > 2147483647 {
+        count = 2147483647;
+    }
+    let []u8 chunk = @bytes[0 until count];
+    var u32 mode = 0;
+    if GetConsoleMode(handle, @mode) != 0 {
+        return write_console(handle, chunk);
+    }
+    var u32 written = 0;
+    if WriteFile(handle, chunk.pointer, chunk.length as u32, @written, @0x0) == 0 {
+        return -1;
+    }
+    return written as i32;
+}
+
+/// Writes `bytes`, UTF-8, to `console` as UTF-16, a chunk at a time.
+/// Returns how many bytes were written: all of them, or -1 if a write
+/// fails or the bytes are not valid UTF-8, once the valid ones before them
+/// are written, as Rust's standard library does.
+fn write_console(*u8 console, []u8 bytes) -> i32 {
+    var [64]u16 units = [
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+    ];
+    var []u8 rest = bytes;
+    while rest.length > 0 {
+        let (usize, usize) step = encode_utf16(rest, @units);
+        // Nothing encoded, though `units` holds any character: the next
+        // bytes are not valid UTF-8.
+        if step.1 == 0 {
+            return -1;
+        }
+        var usize done = 0;
+        while done < step.1 {
+            let []u16 pending = @units[done until step.1];
+            var u32 written = 0;
+            let i32 ok = WriteConsoleW(console, pending.pointer, pending.length as u32, @written, @0x0);
+            if ok == 0 or written == 0 {
+                return -1;
+            }
+            done += written as usize;
+        }
+        rest = @rest[step.0 to last];
+    }
+    return bytes.length as i32;
 }

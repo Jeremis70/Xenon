@@ -8,6 +8,7 @@
 //! module is reserved for genuinely new runtime capabilities.
 
 use std::fmt;
+use std::sync::Arc;
 
 use num_bigint::BigInt;
 
@@ -229,6 +230,8 @@ pub enum AssertKind {
     RangeCheck,
     /// `last` of something with no elements.
     LastOfEmpty,
+    /// A range of a `str` cuts through a character.
+    CharBoundary,
 }
 
 impl AssertKind {
@@ -238,6 +241,7 @@ impl AssertKind {
             AssertKind::BoundsCheck => "array index out of bounds",
             AssertKind::RangeCheck => "range out of bounds",
             AssertKind::LastOfEmpty => "`last` of an empty slice",
+            AssertKind::CharBoundary => "range of a `str` cuts through a character",
             AssertKind::Overflow(BinOp::Add) => "attempt to add with overflow",
             AssertKind::Overflow(BinOp::Sub) => "attempt to subtract with overflow",
             AssertKind::Overflow(BinOp::Mul) => "attempt to multiply with overflow",
@@ -519,6 +523,9 @@ pub enum ConstValue {
     ZeroSized,
     /// An all-zero array, without expanding its elements.
     ArrayZero,
+    /// The bytes a `str` or `[]u8` constant refers to: static data, which
+    /// lives as long as the program.
+    Bytes(Arc<[u8]>),
 }
 
 // ---------------------------------------------------------------------------
@@ -620,6 +627,7 @@ fn write_const_value(f: &mut fmt::Formatter<'_>, value: &ConstValue, ty: &Type) 
         ConstValue::Address(value) => write!(f, "@{value:#x}: {ty}"),
         ConstValue::ZeroSized => write!(f, "{ty}()"),
         ConstValue::ArrayZero => write!(f, "zero::<{ty}>"),
+        ConstValue::Bytes(bytes) => write!(f, "{}: {ty}", BytesText(bytes)),
         ConstValue::Tuple(values) => {
             if let Type::Array(elem, _) = ty {
                 f.write_str("[")?;
@@ -662,6 +670,7 @@ fn write_untyped_value(f: &mut fmt::Formatter<'_>, value: &ConstValue) -> fmt::R
         ConstValue::Address(value) => write!(f, "@{value:#x}"),
         ConstValue::ZeroSized => f.write_str("()"),
         ConstValue::ArrayZero => f.write_str("zero_array"),
+        ConstValue::Bytes(bytes) => write!(f, "{}", BytesText(bytes)),
         ConstValue::Tuple(values) => {
             f.write_str("(")?;
             for (index, value) in values.iter().enumerate() {
@@ -800,5 +809,24 @@ pub(super) fn write_call(
     match target {
         Some(target) => write!(out, ") -> {target}"),
         None => out.write_str(") -> !"),
+    }
+}
+
+/// Bytes written as a string literal: printable ASCII as is, the rest
+/// escaped.
+struct BytesText<'a>(&'a [u8]);
+
+impl fmt::Display for BytesText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("\"")?;
+        for &byte in self.0 {
+            match byte {
+                b'"' | b'\\' | b'{' => write!(f, "\\{}", byte as char)?,
+                b'\n' => f.write_str("\\n")?,
+                0x20..=0x7e => write!(f, "{}", byte as char)?,
+                _ => write!(f, "\\x{byte:02X}")?,
+            }
+        }
+        f.write_str("\"")
     }
 }

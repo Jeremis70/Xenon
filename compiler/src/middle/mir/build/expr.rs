@@ -342,8 +342,10 @@ impl Builder<'_> {
         self.brackets.push((base_place.clone(), base.ty.clone()));
         let bounds = self.range_bounds(block, start, end);
         self.brackets.pop();
+        let end_kind = end;
         let (block, (start, end)) = unpack!(bounds);
         let (block, len) = unpack!(self.elements_len_as(block, &base_place, &base.ty, &ty, span));
+        let text_len = (base.ty == Type::Text).then(|| len.clone());
         let start_operand = Operand::Copy(start.into());
         let mut conditions = Vec::new();
         if ty.is_signed_integer() {
@@ -384,12 +386,69 @@ impl Builder<'_> {
             }
         };
         conditions.push((BinOp::Le, start_operand, Operand::Copy(end.into())));
-        let next = self.assert_all(block, conditions, AssertKind::RangeCheck, span);
+        let mut next = self.assert_all(block, conditions, AssertKind::RangeCheck, span);
+        // A `str` is cut only between characters. The end of the text is
+        // between characters, so `to last` needs no check.
+        if let Some(len) = text_len {
+            next = self.assert_char_boundary(next, &base_place, start, &len, span);
+            if !matches!(end_kind, RangeEnd::Length) {
+                next = self.assert_char_boundary(next, &base_place, end, &len, span);
+            }
+        }
         let mut place = base_place;
         place
             .projection
             .push(ProjectionElem::Subrange { start, end });
         Ok(Flow::Continue(next, place))
+    }
+
+    /// Asserts that `cut`, at most `len`, is between two characters of the
+    /// text at `text`: at its end, or at a byte that starts a character
+    /// (not `0b10xxxxxx`). Returns the block after the check.
+    fn assert_char_boundary(
+        &mut self,
+        block: BasicBlock,
+        text: &Place,
+        cut: Local,
+        len: &Operand,
+        span: Span,
+    ) -> BasicBlock {
+        let source_info = self.source_info(span);
+        let at_end = self.cfg.new_temp(Type::Bool, span);
+        self.cfg.push_assign(
+            block,
+            source_info,
+            at_end.into(),
+            Rvalue::binary(BinOp::Eq, Operand::Copy(cut.into()), len.clone()),
+        );
+        let check = self.cfg.new_block();
+        let next = self.cfg.new_block();
+        self.switch_bool(block, Operand::Copy(at_end.into()), next, check, span);
+        let byte = Operand::Copy(text.clone().index(cut));
+        let high = self.cfg.new_temp(Type::UInt(8), span);
+        self.cfg.push_assign(
+            check,
+            source_info,
+            high.into(),
+            Rvalue::binary(
+                BinOp::BitAnd,
+                byte,
+                Operand::constant(Constant::int(0xC0, Type::UInt(8))),
+            ),
+        );
+        let after = self.assert_all(
+            check,
+            vec![(
+                BinOp::Ne,
+                Operand::Copy(high.into()),
+                Operand::constant(Constant::int(0x80, Type::UInt(8))),
+            )],
+            AssertKind::CharBoundary,
+            span,
+        );
+        self.cfg
+            .terminate(after, source_info, TerminatorKind::Goto { target: next });
+        next
     }
 
     /// The place of the array or elements an index or range is taken of.
@@ -891,5 +950,9 @@ fn constant(literal: &Literal, expr: &Expr) -> Constant {
         Literal::Int(value) => Constant::int(value.clone(), expr.ty.clone()),
         Literal::Float(value) => Constant::float(*value, expr.ty.clone()),
         Literal::Address(value) => Constant::address(value.clone(), expr.ty.clone()),
+        Literal::Bytes(bytes) => Constant {
+            ty: expr.ty.clone(),
+            value: crate::middle::mir::syntax::ConstValue::Bytes(bytes.clone()),
+        },
     }
 }

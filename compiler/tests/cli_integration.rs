@@ -207,6 +207,207 @@ fn arrays_trap_on_runtime_bounds_failures() {
     }
 }
 
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn strings_run() {
+    let source = r#"from std import print;
+        // stdout: héllo, wörld 😀
+        // stdout: héllo,
+        // stdout: wörld 😀
+        // stdout: 1
+        // stdout: 1
+        // stdout: RIFF
+        // stdout: 0IFF
+        // stdout: 3
+        // stdout: tab	"quoted" {braces} \
+        fn first_word(str s) -> str {
+            for u8 b in s.bytes() with i {
+                if b == 32 { return @s[0 until i]; }
+            }
+            return s;
+        }
+        // A literal is static data: it outlives the function.
+        fn greeting() -> str { return "héllo, wörld 😀"; }
+        fn show([4]u8 tag) -> str {
+            return "RIFF" if tag[0] == 82 else "0IFF";
+        }
+        #[entry]
+        fn main() {
+            let str text = greeting();
+            print(text);
+            print(first_word(text));
+            print(@text[first_word(text).length + 1 to last]);
+            print(1 if first_word(text) == "héllo," and text != "héllo" else 0);
+            // Each `[4]u8` gets its own copy of the bytes.
+            var [4]u8 tag = "RIFF";
+            tag[0] = 48;
+            let [4]u8 again = "RIFF";
+            let []u8 seen = @again;
+            print(1 if seen == "RIFF" else 0);
+            print(show(again));
+            print(show(tag));
+            print((tag.length - 1) as i128);
+            print("tab\t\"quoted\" \{braces} \\");
+        }"#;
+    assert_eq!(compile_and_run(source), 0);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn str_cuts_trap_inside_a_character() {
+    // `é` is two bytes: 1 and 2 cut it, 0, 3 and the end do not.
+    for (start, end, trap) in [
+        ("0", "1", false),
+        ("1", "3", false),
+        ("0", "2", true),
+        ("2", "6", true),
+        ("3", "6", false),
+    ] {
+        let source = format!(
+            "fn cut(str s, usize i, usize j) -> u8 {{ let str t = @s[i until j]; return t.length as u8; }}
+             #[entry] fn main() -> u8 {{ return cut(\"h\u{e9}llo\", {start}, {end}); }}"
+        );
+        let status = run_status(&source);
+        assert_eq!(trapped(&status), trap, "{start} until {end}: {status:?}");
+    }
+}
+
+/// The Windows console's UTF-16 encoder from std, run on any host.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn std_utf16_encoder_never_splits_a_character() {
+    let main = r#"
+        // stdout: 2 2 97 98
+        // stdout: 2 1 233
+        // stdout: 4 2 55357 56832
+        // stdout: 1 1 97
+        // stdout: 0 0
+        // stdout: 1 1 97
+        // stdout: 0 0
+        // stdout: 0 0
+        // stdout: 0 0
+        // stdout: 0 0
+        // stdout: 6 4 104 55357 56832 33
+        fn show([]u8 text, usize room) {
+            var [4]u16 units = [0, 0, 0, 0];
+            let (usize, usize) step = encode_utf16(text, @units[0 until room]);
+            print(step.0 as i128);
+            print(step.1 as i128);
+            let []u16 encoded = @units[0 until step.1];
+            for u16 unit in encoded { print(unit as i128); }
+        }
+        #[entry]
+        fn main() {
+            show("ab", 4);
+            show("é", 4);
+            show("\u{1F600}", 4);
+            show("a\u{1F600}", 2);
+            show("\u{1F600}", 1);
+            show("a\xFFb", 4);
+            show("\xE2\x82", 4);
+            show("\xC0\x80", 4);
+            show("\xED\xA0\x80", 4);
+            show("\xF4\x90\x80\x80", 4);
+            show("h\u{1F600}!", 4);
+        }
+    "#;
+    let source = format!(
+        "from std import print;\n{}\n{main}",
+        include_str!("../../library/std/io/utf16.xe")
+    );
+    let output = run_output_with(&source, &[]);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    // One number per line: compare them as the lines above group them.
+    let numbers = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let expected = expected_stdout(main).expect("the test has stdout lines");
+    assert_eq!(numbers(&stdout), numbers(&expected), "{stdout}");
+}
+
+/// std's Windows `write_buffer`, run on any host with stand-ins for
+/// kernel32: a missing standard handle fails, a file gets the bytes, a
+/// console gets the valid UTF-8 and fails at the rest.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn std_windows_write_buffer_with_stand_ins() {
+    let windows = include_str!("../../library/std/io/platform_windows.xe")
+        .replace("from std.io.utf16 import encode_utf16;", "");
+    // The externs, by their first words, and the stand-ins for them. The
+    // handle tells the stand-ins what to be: 0x1 a file, 0x2 a console.
+    let stand_ins = [
+        (
+            "extern fn GetStdHandle(",
+            "fn GetStdHandle(u32 which) -> *u8 { return handle(which); }",
+        ),
+        (
+            "extern fn GetConsoleMode(",
+            "fn GetConsoleMode(*u8 console, *mut u32 mode) -> i32 { \
+             return 1 if console as usize == 2 else 0; }",
+        ),
+        (
+            "extern fn WriteFile(",
+            "fn WriteFile(*u8 file, *u8 buffer, u32 count, *mut u32 written, *u8 overlapped) \
+             -> i32 { *written = count; return 1; }",
+        ),
+        (
+            "extern fn WriteConsoleW(",
+            "fn WriteConsoleW(*u8 console, *u16 buffer, u32 count, *mut u32 written, \
+             *u8 reserved) -> i32 { *written = 1 if count > 1 else count; return 1; }",
+        ),
+    ];
+    let mut windows: Vec<String> = windows.lines().map(str::to_owned).collect();
+    for (start, stand_in) in stand_ins {
+        let line = windows
+            .iter_mut()
+            .find(|line| line.starts_with(start))
+            .unwrap_or_else(|| panic!("no `{start}` in the Windows file"));
+        *line = stand_in.to_owned();
+    }
+    let main = r#"
+        // The handle `which` asks for: -11 is standard output.
+        fn handle(u32 which) -> *u8 {
+            if which == 4294967285 { return @0x0; }
+            if which == 4294967284 { return @0xFFFFFFFFFFFFFFFF; }
+            if which == 1 { return @0x1; }
+            return @0x2;
+        }
+        #[entry]
+        fn main() {
+            print(write_buffer(1, "abc") as i128);
+            print(write_buffer(2, "abc") as i128);
+        }
+    "#;
+    // Standard output and error both fail: null, then every bit set.
+    let source = format!(
+        "from std import print;\n{}\n{}\n{main}",
+        include_str!("../../library/std/io/utf16.xe"),
+        windows.join("\n")
+    );
+    let output = run_output_with(&source, &[]);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert_eq!(
+        stdout.split_whitespace().collect::<Vec<_>>(),
+        ["-1", "-1"],
+        "{stdout}"
+    );
+    // A file, then a console: written a unit at a time, then refused at
+    // the byte that is not UTF-8.
+    let source = source
+        .replace("return @0x0; }", "return @0x1; }")
+        .replace("return @0xFFFFFFFFFFFFFFFF; }", "return @0x2; }")
+        .replace(
+            "print(write_buffer(2, \"abc\") as i128);",
+            "print(write_buffer(2, \"h\u{e9}llo\") as i128); \
+             print(write_buffer(2, \"a\\xFFb\") as i128);",
+        );
+    let output = run_output_with(&source, &[]);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert_eq!(
+        stdout.split_whitespace().collect::<Vec<_>>(),
+        ["3", "6", "-1"],
+        "{stdout}"
+    );
+}
+
 /// Whether a program ended by LLVM's trap.
 #[cfg(feature = "llvm-backend")]
 fn trapped(status: &std::process::ExitStatus) -> bool {
@@ -609,8 +810,8 @@ fn compile_and_run(src: &str) -> i32 {
 #[cfg(feature = "llvm-backend")]
 fn compile_and_run_with(src: &str, args: &[&str]) -> i32 {
     let output = run_output_with(src, args);
+    // Byte for byte, on Windows too: std writes the bytes it is given.
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
-    let stdout = normalize_stdout(&stdout);
     if let Some(expected) = expected_stdout(src) {
         assert_eq!(
             stdout, expected,
@@ -618,11 +819,6 @@ fn compile_and_run_with(src: &str, args: &[&str]) -> i32 {
         );
     }
     output.status.code().expect("process exited with a code")
-}
-
-#[cfg(feature = "llvm-backend")]
-fn normalize_stdout(stdout: &str) -> String {
-    stdout.replace("\r\n", "\n")
 }
 
 #[cfg(feature = "llvm-backend")]
@@ -640,13 +836,6 @@ fn expected_stdout(src: &str) -> Option<String> {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
-fn stdout_expectations_accept_windows_line_endings() {
-    let expected = expected_stdout("// stdout: first\n// stdout: second\n").unwrap();
-    assert_eq!(normalize_stdout("first\r\nsecond\r\n"), expected);
-}
-
-#[cfg(feature = "llvm-backend")]
-#[test]
 fn stdout_expectations_preserve_leading_whitespace() {
     assert_eq!(
         expected_stdout("// stdout:  leading space\n// stdout:\ttab\n"),
@@ -654,13 +843,11 @@ fn stdout_expectations_preserve_leading_whitespace() {
     );
 }
 
-#[cfg(feature = "llvm-backend")]
+/// std's `write` extern, on hosts where std declares one: Windows std
+/// writes with kernel32 instead.
+#[cfg(all(feature = "llvm-backend", not(windows)))]
 fn std_write_declaration() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "extern fn write(i32 fd, *u8 buffer, u32 count) -> i32;\n"
-    } else {
-        "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;\n"
-    }
+    "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;\n"
 }
 
 /// Compiles `src` and runs the resulting binary, returning how it ended.
@@ -783,7 +970,7 @@ fn nm_symbol_checks_accept_macos_leading_underscores() {
     assert!(nm_has_symbol(symbols, "T", "main"));
 }
 
-#[cfg(feature = "llvm-backend")]
+#[cfg(all(feature = "llvm-backend", not(windows)))]
 #[test]
 fn matching_user_write_extern_is_shared_with_print() {
     let source = format!(
@@ -795,6 +982,7 @@ fn matching_user_write_extern_is_shared_with_print() {
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn conflicting_user_write_extern_reports_both_signatures() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -805,11 +993,7 @@ fn conflicting_user_write_extern_reports_both_signatures() {
          #[entry] fn main() { print(1); }\n",
     )
     .expect("write source");
-    let std_signature = if cfg!(target_os = "windows") {
-        "fn(i32, *u8, u32) -> i32"
-    } else {
-        "fn(i32, *u8, usize) -> isize"
-    };
+    let std_signature = "fn(i32, *u8, usize) -> isize";
     xenonc()
         .args(["check", source.to_str().expect("utf8 path")])
         .assert()
@@ -820,6 +1004,20 @@ fn conflicting_user_write_extern_reports_both_signatures() {
             "{}:2:8",
             source.display()
         )));
+}
+
+#[test]
+fn a_source_file_must_be_utf8() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("latin1.xe");
+    std::fs::write(&source, b"#[entry] fn main() {} // caf\xe9\n").expect("write source");
+    xenonc()
+        .args(["check", source.to_str().expect("utf8 path")])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "it is not valid UTF-8, and Xenon source files are UTF-8 text",
+        ));
 }
 
 #[test]
@@ -964,7 +1162,8 @@ fn dotted_symbols_survive_object_emission_and_linking() {
         "xe.app.Rect.area",
         "xe.app.Rect.square",
         "xe.app.Rect.doubled.get",
-        "xe.std.io.print",
+        "xe.std.io.print(i128)",
+        "xe.std.io.print(str)",
         // Overloads carry their parameter types.
         "xe.app.over(i32,&mut_u8)",
         "xe.app.over((bool,u8),*xe.app.Rect)",
@@ -974,9 +1173,11 @@ fn dotted_symbols_survive_object_emission_and_linking() {
             "{symbol} not found in:\n{symbols}"
         );
     }
+    // std writes with `write`, or on Windows with kernel32's `WriteFile`.
+    let write = if cfg!(windows) { "WriteFile" } else { "write" };
     assert!(
-        nm_has_symbol(&symbols, "U", "write"),
-        "unmangled extern symbol `write` not found in:\n{symbols}"
+        nm_has_symbol(&symbols, "U", write),
+        "unmangled extern symbol `{write}` not found in:\n{symbols}"
     );
     assert!(
         nm_has_symbol(&symbols, "T", "main"),

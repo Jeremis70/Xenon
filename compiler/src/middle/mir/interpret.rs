@@ -24,7 +24,9 @@ use crate::middle::target::TargetSpec;
 use crate::types::{StructTable, Type};
 
 use super::body::Local;
-use super::syntax::{AssertKind, BinOp, CastKind, ConstValue, Constant, Operand, Rvalue, UnOp};
+use super::syntax::{
+    AssertKind, BinOp, CastKind, ConstValue, Constant, Operand, Place, ProjectionElem, Rvalue, UnOp,
+};
 use super::typing::{self, HasLocalDecls, TypingError};
 
 /// The outcome of evaluating an rvalue at compile time.
@@ -51,11 +53,34 @@ pub fn known_operand(
     match operand {
         Operand::Constant(constant) => Some((**constant).clone()),
         Operand::Copy(place) => place.as_local().and_then(&local_value).or_else(|| {
+            if let Some(byte) = literal_byte(place, &local_value) {
+                return Some(byte);
+            }
             let ty = typing::place_ty(place, decls, structs).ok()?;
             ty.is_zero_sized(structs)
                 .then(|| Constant::zero(&ty, structs))
                 .flatten()
         }),
+    }
+}
+
+/// A byte of a string literal, read through a local known to hold it:
+/// `(*s)[i]` with `i` known.
+fn literal_byte(
+    place: &Place,
+    local_value: impl Fn(Local) -> Option<Constant>,
+) -> Option<Constant> {
+    let index = match place.projection.as_slice() {
+        [ProjectionElem::Deref, ProjectionElem::Index(index)] => match local_value(*index)?.value {
+            ConstValue::Int(index) => usize::try_from(index).ok()?,
+            _ => return None,
+        },
+        [ProjectionElem::Deref, ProjectionElem::ConstantIndex(index)] => *index as usize,
+        _ => return None,
+    };
+    match local_value(place.local)?.value {
+        ConstValue::Bytes(bytes) => Some(Constant::int(*bytes.get(index)?, Type::UInt(8))),
+        _ => None,
     }
 }
 
@@ -193,6 +218,10 @@ fn eval_cast(kind: CastKind, constant: &Constant, to: &Type, target: &TargetSpec
             } else {
                 Cast::Lossy
             }
+        }
+        // The length of a literal is known: so are its cuts' bounds.
+        (CastKind::SliceLength, ConstValue::Bytes(bytes)) => {
+            Cast::Exact(Some(ConstValue::Int(bytes.len().into())))
         }
         _ => Cast::Unknown,
     }

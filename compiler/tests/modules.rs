@@ -242,7 +242,7 @@ fn run(entry: &Path, case: &Path, expected: &Expectation) -> Vec<String> {
         .find(|path| path.is_file())
         .expect("the executable was written");
     let ran = Command::new(&exe).output().expect("run the program");
-    let stdout = String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n");
+    let stdout = String::from_utf8_lossy(&ran.stdout);
     let wanted: String = expected
         .stdout
         .iter()

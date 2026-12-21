@@ -1,10 +1,20 @@
 use crate::source::Span;
 use crate::types::Type;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("lexing error at {span:?}")]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
 pub struct LexError {
+    pub message: String,
     pub span: Span,
+}
+
+impl LexError {
+    pub fn new(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            span,
+        }
+    }
 }
 
 pub type LexResult<T> = Result<T, LexError>;
@@ -517,6 +527,28 @@ pub enum SemanticError {
     LastOfEmpty { ty: Type, span: Span },
     #[error("a slice is contiguous and ascending; loop over the range or copy it")]
     SliceNotAscending { span: Span },
+    #[error("this literal has {found} bytes, but `[{expected}]u8` holds {expected}")]
+    StringLengthMismatch {
+        expected: u32,
+        found: usize,
+        span: Span,
+    },
+    #[error("a string literal is read-only static data; copy it into a `var [N]u8` to change it")]
+    StringLiteralNotMutable { span: Span },
+    #[error(
+        "a `str` must be valid UTF-8, and this literal is not (byte `\\x{byte:02X}`); \
+         give it the type `[]u8` to hold bytes"
+    )]
+    StringNotUtf8 { byte: u8, span: Span },
+    #[error(
+        "a `str` cannot be indexed: a byte may be part of a character; read its bytes with \
+         `.bytes()[i]`"
+    )]
+    StrIndex { span: Span },
+    #[error("a `str` is not a sequence of bytes; loop over its `.bytes()`")]
+    StrNotIterable { span: Span },
+    #[error("a range of a `str` is text to refer to: take it with `@`, as in `@s[0 until 2]`")]
+    TextRangeAsValue { span: Span },
     #[error("{what} is not supported yet")]
     NotSupportedYet { what: &'static str, span: Span },
 }
@@ -652,6 +684,12 @@ impl SemanticError {
             | SemanticError::LastOfEmpty { span, .. }
             | SemanticError::NotSupportedYet { span, .. }
             | SemanticError::SliceNotAscending { span }
+            | SemanticError::StringLengthMismatch { span, .. }
+            | SemanticError::StringLiteralNotMutable { span }
+            | SemanticError::StringNotUtf8 { span, .. }
+            | SemanticError::StrIndex { span }
+            | SemanticError::StrNotIterable { span }
+            | SemanticError::TextRangeAsValue { span }
             | SemanticError::TypeMismatch { span, .. }
             | SemanticError::ConditionNotBool { span, .. }
             | SemanticError::ReturnTypeMismatch { span, .. }

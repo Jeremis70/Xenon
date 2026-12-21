@@ -144,7 +144,7 @@ fn validate_extern_type(ty: &Type, is_result: bool, span: Span) -> SemanticResul
     let hint = match ty {
         Type::Int(width) => format!("no C equivalent; use i{} and `as`", c_integer_width(*width)),
         Type::UInt(width) => format!("no C equivalent; use u{} and `as`", c_integer_width(*width)),
-        Type::Reference(..) if ty.is_slice() => {
+        Type::Reference(..) if ty.is_view() => {
             "pass `s.pointer` and `s.length` as separate arguments".to_owned()
         }
         Type::Reference(..) => "use `*T` and pass `@x`".to_owned(),
@@ -260,6 +260,7 @@ fn mangled_type(ty: &Type, structs: &StructItems<'_>, resolver: &Resolver<'_>) -
         }
         Type::Reference(referent, mutability) => match &**referent {
             Type::Elements(elem) => format!("[]{}{}", mutability_prefix(*mutability), inner(elem)),
+            Type::Text => "str".to_owned(),
             _ => format!("&{}{}", mutability_prefix(*mutability), inner(referent)),
         },
         Type::Array(elem, len) => format!("[{len}]{}", inner(elem)),

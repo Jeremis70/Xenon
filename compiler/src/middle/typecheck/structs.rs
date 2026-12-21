@@ -231,8 +231,8 @@ impl FnCtxt<'_, '_> {
         }
     }
 
-    /// The built-in members of arrays and slices: `length`, and a slice's
-    /// `pointer`. Neither can be assigned.
+    /// The built-in members of arrays, slices and `str`: `length`, and the
+    /// `pointer` of a slice or `str`. Neither can be assigned.
     fn view_member(
         &self,
         base: Expr,
@@ -251,10 +251,14 @@ impl FnCtxt<'_, '_> {
                 }
                 return Ok(Some(self.int_literal((*len).into(), Type::USize, span)?));
             }
-            (ty, "length") if ty.is_slice() => (CastKind::SliceLength, Type::USize),
+            (ty, "length") if ty.is_view() => (CastKind::SliceLength, Type::USize),
             (ty, "pointer") if let Some((elem, mutability)) = ty.as_slice() => (
                 CastKind::SlicePointer,
                 Type::Pointer(Box::new(elem.clone()), mutability),
+            ),
+            (ty, "pointer") if ty.is_str() => (
+                CastKind::SlicePointer,
+                Type::Pointer(Box::new(Type::UInt(8)), Mutability::Not),
             ),
             _ => return Ok(None),
         };
@@ -356,6 +360,25 @@ impl FnCtxt<'_, '_> {
             };
         }
         let receiver = self.check_base(receiver, Access::Value)?;
+        // `s.bytes()`: the bytes of a `str`, as a `[]u8` to the same data.
+        if receiver.ty.is_str() && name == "bytes" {
+            if !args.is_empty() {
+                return Err(SemanticError::ArgumentCountMismatch {
+                    name: name.to_owned(),
+                    expected: 0,
+                    got: args.len(),
+                    span,
+                });
+            }
+            return Ok(Expr {
+                kind: ExprKind::Cast {
+                    kind: CastKind::PtrToPtr,
+                    operand: Box::new(receiver),
+                },
+                ty: Type::slice(Type::UInt(8), Mutability::Not),
+                span,
+            });
+        }
         let Type::Struct(struct_ty) = &receiver.ty else {
             return Err(no_such_member(name, &receiver.ty.to_string(), span));
         };

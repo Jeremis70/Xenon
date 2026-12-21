@@ -2527,3 +2527,27 @@ fn a_returned_slice_borrows_the_whole_parameter() {
         ],
     );
 }
+
+// ── Strings ─────────────────────────────────────────────────────────────────
+//
+// A string literal is static data: no loan, so it outlives everything. A
+// cut of a `str` reborrows the text the `str` refers to.
+
+#[test]
+fn literals_are_static_and_cuts_borrow_their_text() {
+    accepts("fn f() -> str { return \"static\"; }");
+    accepts("fn f() -> []u8 { let []u8 b = \"bytes\"; return b; }");
+    accepts("fn f(str s) -> str { return @s[1 to last]; }");
+    accepts(
+        "fn first(str s) -> str { return @s[0 until 1]; }\n\
+         fn f() -> str { return first(\"text\"); }",
+    );
+    // A `[N]u8` from a literal is a local copy: returning a view of it
+    // returns a view of the local.
+    rejects(
+        "fn f() -> []u8 { let [4]u8 tag = \"RIFF\"; return @tag; }",
+        "cannot return a reference to `tag`: it is a local variable and ends with the \
+         function; return its value instead",
+        &["`tag` is borrowed here", "and returned here"],
+    );
+}

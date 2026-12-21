@@ -78,6 +78,8 @@ impl FnCtxt<'_, '_> {
         let (ty, len) = match &base.ty {
             Type::Array(elem, len) => ((**elem).clone(), Some(*len)),
             Type::Elements(elem) => ((**elem).clone(), None),
+            Type::Text if matches!(index.kind, Ast::Range(_)) => (Type::Text, None),
+            Type::Text => return Err(SemanticError::StrIndex { span }),
             _ => return Err(SemanticError::IndexOfNonArray { ty: base.ty, span }),
         };
         if let Ast::Range(range) = &index.kind {
@@ -179,7 +181,7 @@ impl FnCtxt<'_, '_> {
         range_span: Span,
         span: Span,
     ) -> SemanticResult<Expr> {
-        let elem = base.ty.elem_ty().cloned().expect("checked by the caller");
+        let ty = base.ty.subrange_ty().expect("checked by the caller");
         let descending =
             range.step.is_some() || (mentions_last(&range.start) && !mentions_last(&range.end));
         if descending {
@@ -223,7 +225,7 @@ impl FnCtxt<'_, '_> {
                 start: Box::new(start),
                 end,
             },
-            ty: Type::Elements(Box::new(elem)),
+            ty,
             span,
         })
     }

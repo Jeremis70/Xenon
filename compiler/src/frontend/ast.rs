@@ -365,6 +365,9 @@ pub enum ExprKind {
     Int(BigInt),
     /// Boolean literal (`true` / `false`).
     Bool(bool),
+    /// String literal, escapes decoded: typed by its destination, `str`
+    /// when it has none.
+    Str(Vec<u8>),
     /// Floating-point literal; lowered to the context type (e.g. `f32`, `f64`).
     Float(f64),
     /// Address literal (`@0x1234`). Builds a pointer from a constant machine

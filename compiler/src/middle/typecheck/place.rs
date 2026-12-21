@@ -26,11 +26,11 @@ use super::{FnCtxt, SELF_NAME};
 
 /// The types reached from `ty` by following references one at a time: `ty`
 /// itself, then what it refers to, down to a type that is not a reference
-/// or to a slice, whose elements are no value.
+/// or to a slice or `str`, whose elements are no value.
 pub(super) fn levels(ty: &Type) -> Vec<Type> {
     let mut levels = vec![ty.clone()];
     while let Type::Reference(inner, _) = levels.last().expect("never empty")
-        && !matches!(**inner, Type::Elements(_))
+        && !inner.is_unsized()
     {
         let inner = (**inner).clone();
         levels.push(inner);
@@ -61,7 +61,7 @@ pub(super) fn deref_n(mut expr: Expr, count: usize) -> Expr {
 /// Follows every reference from `expr`, down to a value that is not a
 /// reference, or to a slice. Pointers are never followed implicitly.
 pub(super) fn deref_all(mut expr: Expr) -> Expr {
-    while matches!(expr.ty, Type::Reference(..)) && !expr.ty.is_slice() {
+    while matches!(expr.ty, Type::Reference(..)) && !expr.ty.is_view() {
         expr = deref_once(expr);
     }
     expr
@@ -71,7 +71,7 @@ pub(super) fn deref_all(mut expr: Expr) -> Expr {
 /// or a range.
 pub(super) fn deref_to_elements(expr: Expr) -> Expr {
     let expr = deref_all(expr);
-    if expr.ty.is_slice() {
+    if expr.ty.is_view() {
         deref_once(expr)
     } else {
         expr
@@ -190,15 +190,28 @@ impl FnCtxt<'_, '_> {
             Some(Type::Pointer(_, mutability)) => (IndirectionKind::Pointer, *mutability),
             _ => return Err(SemanticError::AddressOfWithoutType { span }),
         };
-        // A slice refers to elements: those of an array, or a range.
+        // A slice refers to elements: those of an array, or a range. A
+        // `str` refers to text: that of another `str`, or a range of it.
         let place = match expected.and_then(Type::as_slice) {
             Some((elem, _)) => {
                 let elements = deref_to_elements(place.clone());
                 match &elements.ty {
                     Type::Array(inner, _) if **inner == *elem => whole_range(elements),
                     Type::Elements(_) => elements,
+                    // Text is no slice: its bytes are `.bytes()`.
+                    Type::Text => {
+                        return Err(SemanticError::TypeMismatch {
+                            expected: expected.map(Type::to_string).unwrap_or_default(),
+                            found: Type::str().to_string(),
+                            span,
+                        });
+                    }
                     _ => place,
                 }
+            }
+            None if expected.is_some_and(Type::is_str) => {
+                let text = deref_to_elements(place.clone());
+                if text.ty == Type::Text { text } else { place }
             }
             None => place,
         };

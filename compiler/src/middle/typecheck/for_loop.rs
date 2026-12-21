@@ -131,6 +131,9 @@ impl FnCtxt<'_, '_> {
         let (elem, len) = match (&array.ty, array.ty.as_slice()) {
             (Type::Array(elem, len), _) => ((**elem).clone(), Some(*len)),
             (_, Some((elem, _))) => (elem.clone(), None),
+            _ if array.ty.is_str() => {
+                return Err(SemanticError::StrNotIterable { span: value.span });
+            }
             _ => {
                 return Err(SemanticError::NotIterable {
                     ty: array.ty,

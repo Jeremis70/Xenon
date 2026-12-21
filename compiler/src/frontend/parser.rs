@@ -1772,6 +1772,10 @@ impl<'a> Parser<'a> {
                 kind: ExprKind::Float(token.float_value()?),
                 span: token.span,
             }),
+            TokenKind::Str => Ok(Expr {
+                kind: ExprKind::Str(token.str_value()?.to_vec()),
+                span: token.span,
+            }),
             TokenKind::True => Ok(Expr {
                 kind: ExprKind::Bool(true),
                 span: token.span,

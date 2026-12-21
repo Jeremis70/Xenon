@@ -83,6 +83,7 @@ impl FnCtxt<'_, '_> {
                 span,
             }),
             Ast::Address(value) => self.address_literal(value, expected, span),
+            Ast::Str(bytes) => string_literal(bytes, expected, span),
             Ast::Ident(_) | Ast::Deref(_) => self.check_place(expr),
             Ast::Field { base, index } => self.check_field(base, *index, Access::Value, span),
             Ast::Member { base, name, .. } => self.check_member(base, name, Access::Value, span),
@@ -111,6 +112,9 @@ impl FnCtxt<'_, '_> {
                 }
                 let base = self.check_base(base, Access::Value)?;
                 let element = self.check_index(base, &indices[0], span)?;
+                if element.ty == Type::Text {
+                    return Err(SemanticError::TextRangeAsValue { span });
+                }
                 if let Type::Elements(_) = element.ty {
                     return Err(SemanticError::NotSupportedYet {
                         what: "copying a range of elements",
@@ -336,7 +340,7 @@ impl FnCtxt<'_, '_> {
                 let raw = self.check_expr_raw(operand, None)?;
                 let refers = matches!(raw.ty, Type::Reference(..));
                 let pointer = deref_all(raw);
-                if pointer.ty.is_slice() {
+                if pointer.ty.is_view() {
                     return Err(SemanticError::DerefOfReference {
                         what: match &operand.kind {
                             Ast::Ident(name) => format!("`{name}`"),
@@ -595,7 +599,7 @@ impl FnCtxt<'_, '_> {
 /// context, or a conditional expression whose branches both do.
 pub(super) fn needs_context(expr: &ast::Expr) -> bool {
     match &expr.kind {
-        Ast::Address(_) | Ast::AddressOf(_) => true,
+        Ast::Address(_) | Ast::AddressOf(_) | Ast::Str(_) => true,
         Ast::Tuple(elems) => elems.iter().any(needs_context),
         Ast::Array(elems) => elems.iter().all(needs_context),
         Ast::IfElse {
@@ -631,6 +635,54 @@ pub(super) fn if_else(
         },
         span,
     })
+}
+
+/// A string literal, typed by its destination: `[]u8` holds any bytes, a
+/// `[N]u8` copies exactly `N`, and anything else gets the default type,
+/// `str`, which must be valid UTF-8.
+fn string_literal(bytes: &[u8], expected: Option<&Type>, span: Span) -> SemanticResult<Expr> {
+    let byte = Type::UInt(8);
+    let literal = |ty: Type| Expr {
+        kind: ExprKind::Literal(Literal::Bytes(bytes.into())),
+        ty,
+        span,
+    };
+    match expected {
+        Some(Type::Array(elem, len)) if **elem == byte => {
+            if bytes.len() != *len as usize {
+                return Err(SemanticError::StringLengthMismatch {
+                    expected: *len,
+                    found: bytes.len(),
+                    span,
+                });
+            }
+            // A copy of the bytes, which the array owns.
+            let elems = bytes
+                .iter()
+                .map(|&value| Expr {
+                    kind: ExprKind::Literal(Literal::Int(value.into())),
+                    ty: byte.clone(),
+                    span,
+                })
+                .collect();
+            Ok(Expr {
+                kind: ExprKind::Array(elems),
+                ty: Type::Array(Box::new(byte), *len),
+                span,
+            })
+        }
+        Some(ty) if ty.as_slice() == Some((&byte, Mutability::Not)) => Ok(literal(ty.clone())),
+        Some(ty) if ty.as_slice() == Some((&byte, Mutability::Mut)) => {
+            Err(SemanticError::StringLiteralNotMutable { span })
+        }
+        _ => match std::str::from_utf8(bytes) {
+            Ok(_) => Ok(literal(Type::str())),
+            Err(error) => Err(SemanticError::StringNotUtf8 {
+                byte: bytes[error.valid_up_to()],
+                span,
+            }),
+        },
+    }
 }
 
 fn float_literal(value: f64, expected: Option<&Type>, span: Span) -> Expr {
