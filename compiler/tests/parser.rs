@@ -1527,11 +1527,7 @@ fn tuple_index_then_member() {
 
 #[test]
 fn member_needs_a_name_or_an_index() {
-    for src in [
-        "fn f(){ return r.; }",
-        "fn f(){ return r.(x); }",
-        "fn f(){ return r.if; }",
-    ] {
+    for src in ["fn f(){ return r.; }", "fn f(){ return r.(x); }"] {
         let (message, _) = parse_error(src);
         assert_eq!(
             message, "expected a member name or a tuple index after `.`",
@@ -1709,7 +1705,6 @@ fn self_as_binding_name_rejected() {
         "fn f(i32 self) {}",
         "impl Rect { fn f(Rect self) {} }",
         "fn f() -> i32 self { return; }",
-        "struct A { i32 self; }",
     ] {
         assert_eq!(parse_error(src).0, message, "{src}");
     }
@@ -1767,7 +1762,6 @@ fn malformed_properties_are_rejected() {
         "impl Rect { f64 area() { return 1.0; } }",
         "impl Rect { f64 { return 1.0; } }",
         "impl Rect { area { return 1.0; } }",
-        "impl Rect { f64 self { return 1.0; } }",
         "impl Rect { f64 area = 1.0; }",
         "f64 area { return 1.0; }",
     ] {
@@ -2085,11 +2079,43 @@ fn reserved_words_are_not_names() {
         "fn f() { let i32 with = 1; }",
         "fn f() { let i32 where = 1; }",
         "fn repeat() { }",
-        "struct S { i32 in; }",
+        "fn last() { }",
+        "struct last { }",
+        "fn f(i32 last) { }",
+        "fn f() { for i32 last in a { } }",
     ] {
         assert!(parse_fails(src), "{src} should not parse");
     }
     assert!(!parse_fails("fn f() { let i32 step = 1; }"));
+    assert_eq!(
+        parse_error("fn f() { let i32 last = 1; }").0,
+        "`last` is a keyword: inside `[]` it means the last index; choose another name"
+    );
+    assert_eq!(
+        parse_error("fn f() { let i32 to = 1; }").0,
+        "`to` is a keyword and cannot name a variable"
+    );
+}
+
+#[test]
+fn keywords_name_fields_and_methods() {
+    // In a struct or an `impl` declaring them, and after `.`.
+    for src in [
+        "struct S { i32 in; i32 last; i32 self; bool to; }",
+        "impl S { fn last(&self) -> i32 { return self.last; } }",
+        "impl S { fn if() {} }",
+        "impl S { i32 to { return 1; } }",
+        "fn f(S s) -> i32 { return s.last + s.in + s.last() + S.if(); }",
+        "fn f() { s.to = 1; s.last = 2; }",
+        "fn f() -> S { return S(in = 1, last = 2, self = 3, to = true); }",
+    ] {
+        assert!(!parse_fails(src), "{src} should parse");
+    }
+    let expr = returned("fn f(){ return r.if; }");
+    assert!(
+        matches!(&expr, ExprKind::Member { name, .. } if name == "if"),
+        "{expr:?}"
+    );
 }
 
 #[test]

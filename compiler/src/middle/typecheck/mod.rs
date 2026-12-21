@@ -531,6 +531,11 @@ struct FnCtxt<'g, 'a> {
     bindings: IndexVec<BindingId, thir::Binding>,
     scopes: Scopes,
     loops: Vec<LoopFrame>,
+    /// The types of the bases of the `[]` being checked, innermost last,
+    /// with their lengths: what `last` is the last index of.
+    lasts: Vec<(Type, u32)>,
+    /// The loop variables that hold a copy of an array's element.
+    element_copies: std::collections::BTreeSet<BindingId>,
 }
 
 impl<'g, 'a> FnCtxt<'g, 'a> {
@@ -544,6 +549,8 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             bindings: IndexVec::new(),
             scopes: Scopes::default(),
             loops: Vec::new(),
+            lasts: Vec::new(),
+            element_copies: std::collections::BTreeSet::new(),
         }
     }
 

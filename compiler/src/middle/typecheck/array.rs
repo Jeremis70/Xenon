@@ -77,7 +77,17 @@ impl FnCtxt<'_, '_> {
             return Err(SemanticError::IndexOfNonArray { ty: base.ty, span });
         };
         let ty = (**elem).clone();
-        let index = self.check_expr(index, Some(&Type::ISize))?;
+        if let Ast::Range(_) = index.kind {
+            return Err(SemanticError::NotSupportedYet {
+                what: "a range inside `[]`",
+                span: index.span,
+            });
+        }
+        // `last` in the index is the last index of this array.
+        self.lasts.push((base.ty.clone(), *len));
+        let index = self.check_expr(index, Some(&Type::ISize));
+        self.lasts.pop();
+        let index = index?;
         if !index.ty.is_integer() {
             return Err(SemanticError::InvalidArrayIndex {
                 ty: index.ty,
@@ -149,6 +159,15 @@ impl FnCtxt<'_, '_> {
         let Ast::Index { base, indices } = &target.kind else {
             return Err(SemanticError::NotAPlaceExpression { span });
         };
+        if let Some(range) = indices
+            .iter()
+            .find(|index| matches!(index.kind, Ast::Range(_)))
+        {
+            return Err(SemanticError::NotSupportedYet {
+                what: "a range in an index list",
+                span: range.span,
+            });
+        }
         let base = deref_all(self.check_place(base)?);
         let first = indices
             .first()

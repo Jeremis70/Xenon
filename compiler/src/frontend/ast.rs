@@ -284,7 +284,7 @@ pub enum ForIterable {
     Value(Box<Expr>),
 }
 
-/// An integer range in a `for` header.
+/// An integer range in a `for` header, or inside `[]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RangeExpr {
     pub start: Box<Expr>,
@@ -399,6 +399,12 @@ pub enum ExprKind {
     MethodCall(Box<MethodCall>),
     /// `_`. Only valid as an assignment target, where it discards a value.
     Wildcard,
+    /// `last`: the index of the last element of the innermost `[]` around
+    /// it.
+    Last,
+    /// A range inside `[]`, `a[i until j]` or `a[i to last]`: never
+    /// anywhere else.
+    Range(Box<RangeExpr>),
     /// A path in parentheses, `(net)` or `(geo.Rect)`: a value, never the
     /// start of a longer path. Other parentheses leave no trace.
     Group(Box<Expr>),

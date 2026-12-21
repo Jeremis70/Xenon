@@ -26,6 +26,53 @@ impl TokenKind {
     }
 }
 
+impl TokenKind {
+    /// The spelling of a keyword, `None` for any other token. A keyword
+    /// can still name a field or a method: after `.`, and where a struct
+    /// or an `impl` declares one.
+    pub fn keyword(self) -> Option<&'static str> {
+        Some(match self {
+            TokenKind::Fn => "fn",
+            TokenKind::Extern => "extern",
+            TokenKind::Import => "import",
+            TokenKind::Export => "export",
+            TokenKind::Pub => "pub",
+            TokenKind::Return => "return",
+            TokenKind::If => "if",
+            TokenKind::Unless => "unless",
+            TokenKind::Else => "else",
+            TokenKind::While => "while",
+            TokenKind::Until => "until",
+            TokenKind::Loop => "loop",
+            TokenKind::For => "for",
+            TokenKind::In => "in",
+            TokenKind::To => "to",
+            TokenKind::By => "by",
+            TokenKind::With => "with",
+            TokenKind::Where => "where",
+            TokenKind::Repeat => "repeat",
+            TokenKind::Break => "break",
+            TokenKind::Continue => "continue",
+            TokenKind::Do => "do",
+            TokenKind::Let => "let",
+            TokenKind::Var => "var",
+            TokenKind::Mut => "mut",
+            TokenKind::And => "and",
+            TokenKind::Or => "or",
+            TokenKind::Xor => "xor",
+            TokenKind::Not => "not",
+            TokenKind::As => "as",
+            TokenKind::Struct => "struct",
+            TokenKind::Impl => "impl",
+            TokenKind::SelfValue => "self",
+            TokenKind::True => "true",
+            TokenKind::False => "false",
+            TokenKind::Last => "last",
+            _ => return None,
+        })
+    }
+}
+
 impl From<std::ops::Range<usize>> for Span {
     fn from(r: std::ops::Range<usize>) -> Self {
         Self {
@@ -74,6 +121,7 @@ pub enum TokenKind {
     SelfValue,
     True,
     False,
+    Last,
     // Delimiters
     LParen,
     RParen,
@@ -270,6 +318,8 @@ enum RawKind {
     Impl,
     #[token("self")]
     SelfValue,
+    #[token("last")]
+    Last,
 
     // ---------- Float literals (before plain integer regex) ----------
     // A float needs digits before its `.`: `.5` is not a float, so that
@@ -468,6 +518,7 @@ fn into_token_parts(raw: RawKind) -> (TokenKind, Option<TokenValue>) {
         RawKind::Struct => (TokenKind::Struct, None),
         RawKind::Impl => (TokenKind::Impl, None),
         RawKind::SelfValue => (TokenKind::SelfValue, None),
+        RawKind::Last => (TokenKind::Last, None),
         RawKind::True => (TokenKind::True, None),
         RawKind::False => (TokenKind::False, None),
         RawKind::FloatLit((value, text)) => {

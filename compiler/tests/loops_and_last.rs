@@ -1,0 +1,239 @@
+//! `last` inside `[]`, ranges inside `[]` as far as they go before slices,
+//! and reference loop variables over arrays.
+
+use xenonc::error::SemanticError;
+use xenonc::frontend::lexer::lex;
+use xenonc::frontend::parser::Parser;
+use xenonc::middle::target::TargetSpec;
+use xenonc::middle::thir::ThirProgram;
+use xenonc::middle::thir::pretty::thir_program_to_string;
+use xenonc::middle::typecheck::check_program;
+
+const TARGET: TargetSpec = TargetSpec::new(64);
+
+fn check(src: &str) -> Result<ThirProgram, SemanticError> {
+    let tokens = lex(src).expect("lexing should succeed");
+    let program = Parser::new(&tokens)
+        .parse_program()
+        .expect("parsing should succeed");
+    check_program(&program, &TARGET)
+}
+
+#[track_caller]
+fn thir(src: &str) -> String {
+    match check(src) {
+        Ok(program) => thir_program_to_string(&program),
+        Err(error) => panic!("{src}\n{error}"),
+    }
+}
+
+/// Asserts that `src` fails with `message` at `at`: the first occurrence
+/// of `at`, or, for `before|text`, `text` right after the first `before`.
+#[track_caller]
+fn assert_error_at(src: &str, message: &str, at: &str) {
+    let error = match check(src) {
+        Ok(_) => panic!("{src}\nexpected an error"),
+        Err(error) => error,
+    };
+    assert_eq!(error.to_string(), message, "{src}");
+    let (before, at) = at.split_once('|').unwrap_or(("", at));
+    let start = src
+        .find(&format!("{before}{at}"))
+        .unwrap_or_else(|| panic!("`{before}{at}` is not in {src}"))
+        + before.len();
+    let span = error.span().expect("the error has a span");
+    assert_eq!(
+        (span.start, span.end),
+        (start, start + at.len()),
+        "{src}\nthe error is at `{}`",
+        &src[span.start..span.end]
+    );
+}
+
+// ── `last` ──────────────────────────────────────────────────────────────────
+
+#[test]
+fn last_is_the_last_index_of_an_array() {
+    let dump = thir("fn f([4]u8 a) -> u8 { return a[last]; }");
+    assert!(dump.contains("a@b0[(3_isize"), "{dump}");
+    // It takes its type from context, as a literal does.
+    let dump = thir("fn f([4]u8 a) -> u8 { return a[last - 1]; }");
+    assert!(dump.contains("3_isize"), "{dump}");
+    // As a value, wherever an index is expected.
+    assert!(check("fn f([4]u8 a) -> u64 { return a[last] as u64; }").is_ok());
+}
+
+#[test]
+fn last_on_an_empty_array_is_an_error() {
+    assert_error_at(
+        "fn f([0]u8 a) -> u8 { return a[last]; }",
+        "`last` has no value here: `[0]u8` is empty",
+        "a[|last",
+    );
+}
+
+#[test]
+fn last_is_only_valid_inside_brackets() {
+    assert_error_at(
+        "fn f() -> u64 { return last; }",
+        "`last` is only valid inside `[]` of something with a length",
+        "last",
+    );
+    // An array literal's brackets have no length to speak of.
+    assert_error_at(
+        "fn f() -> [1]u64 { return [last]; }",
+        "`last` is only valid inside `[]` of something with a length",
+        "last",
+    );
+}
+
+#[test]
+fn last_belongs_to_the_innermost_brackets() {
+    // `a[b[last]]`: `last` is `b`'s, 1, not `a`'s, 3.
+    let dump = thir("fn f([4]u8 a, [2]u8 b) -> u8 { return a[b[last]]; }");
+    assert!(dump.contains("b@b1[(1_isize"), "{dump}");
+    // Chained brackets: each `last` is its own array's.
+    let dump = thir("fn f([2][3]u8 g) -> u8 { return g[last][last]; }");
+    assert!(
+        dump.contains("g@b0[(1_isize") && dump.contains("[(2_isize"),
+        "{dump}"
+    );
+    // The innermost empty array is the one reported.
+    assert_error_at(
+        "fn f([4]u8 a, [0]u8 b) -> u8 { return a[b[last]]; }",
+        "`last` has no value here: `[0]u8` is empty",
+        "b[|last",
+    );
+}
+
+#[test]
+fn last_works_in_an_index_list() {
+    // Every position of the list has the same base.
+    let dump = thir("fn f() { var [4]u8 a = [1, 2, 3, 4]; a[0, last] = 9; }");
+    assert!(dump.contains("3_"), "{dump}");
+}
+
+// ── Ranges inside `[]` ──────────────────────────────────────────────────────
+
+#[test]
+fn ranges_parse_inside_brackets_but_are_not_values_yet() {
+    for (src, at) in [
+        ("fn f([4]u8 a) -> u8 { return a[0 to 2]; }", "0 to 2"),
+        (
+            "fn f([4]u8 a) -> u8 { return a[1 until last]; }",
+            "1 until last",
+        ),
+        (
+            "fn f([4]u8 a) -> u8 { return a[last to 0 by -1]; }",
+            "last to 0 by -1",
+        ),
+    ] {
+        assert_error_at(src, "a range inside `[]` is not supported yet", at);
+    }
+}
+
+#[test]
+fn a_range_in_an_index_list_is_not_supported_yet() {
+    assert_error_at(
+        "fn f() { var [8]u8 a = [0, 0, 0, 0, 0, 0, 0, 0]; a[0, 2 to 4] = 1; }",
+        "a range in an index list is not supported yet",
+        "2 to 4",
+    );
+}
+
+// ── Reference loop variables ────────────────────────────────────────────────
+
+#[test]
+fn the_written_type_picks_copy_or_reference() {
+    // A copy of each element, as before.
+    let dump = thir("fn f([2]u8 a) { for u8 x in a { } }");
+    assert!(dump.contains("&[2]u8"), "{dump}");
+    // A shared reference to each element.
+    let dump = thir("fn f([2]u8 a) { for &u8 x in a { } }");
+    assert!(dump.contains("let x@b3: &u8 = &"), "{dump}");
+    // A mutable one: the loop borrows the array `&mut`.
+    let dump = thir("fn f() { var [2]u8 a = [1, 2]; for &mut u8 x in a { x = 0; } }");
+    assert!(dump.contains("&mut [2]u8 = &mut a@b0"), "{dump}");
+    assert!(dump.contains("let x@b3: &mut u8 = &mut"), "{dump}");
+}
+
+#[test]
+fn any_other_written_type_is_an_error() {
+    assert_error_at(
+        "fn f([2]u8 a) { for &u16 x in a { } }",
+        "loop variable is `&u16` but the elements are `u8`",
+        "&u16",
+    );
+    assert_error_at(
+        "fn f([2]u8 a) { for *u8 x in a { } }",
+        "loop variable is `*u8` but the elements are `u8`",
+        "*u8",
+    );
+}
+
+#[test]
+fn a_mut_loop_needs_a_writable_array() {
+    assert_error_at(
+        "fn f() { let [2]u8 a = [1, 2]; for &mut u8 x in a { x = 0; } }",
+        "`a` is `let`; declare it with `var` to change it through a reference",
+        "in |a",
+    );
+    assert_error_at(
+        "fn f([2]u8 a) { for &mut u8 x in a { } }",
+        "`a` is a parameter; copy it into a `var` to change it through a reference",
+        "in |a",
+    );
+    assert_error_at(
+        "fn f(&[2]u8 a) { for &mut u8 x in a { } }",
+        "cannot take a mutable address through `&[2]u8`: `a` is read-only; make it `&mut [2]u8`",
+        "in |a",
+    );
+    // Through a `&mut`, or a temporary array: fine.
+    assert!(check("fn f(&mut [2]u8 a) { for &mut u8 x in a { x = 0; } }").is_ok());
+    assert!(check("fn f() { for &mut u8 x in [1, 2] { x = 0; } }").is_ok());
+}
+
+#[test]
+fn writing_a_copy_teaches_the_reference_loop() {
+    assert_error_at(
+        "fn f() { var [2]i32 a = [1, 2]; for i32 x in a { x = 10; } }",
+        "`x` is a copy of the element; to change the elements, loop with `&mut i32 x`",
+        "{ |x",
+    );
+    // A `&mut` loop variable writes through, but cannot be reseated.
+    assert!(check("fn f() { var [2]i32 a = [1, 2]; for &mut i32 x in a { x = 10; } }").is_ok());
+    assert_error_at(
+        "fn f(&mut i32 o) { var [2]i32 a = [1, 2]; for &mut i32 x in a { x = o; } }",
+        "cannot assign to loop variable `x`",
+        "{ |x",
+    );
+}
+
+#[test]
+fn arrays_of_references_iterated_by_value_keep_their_type() {
+    // The written type is the element type: a copy, as before.
+    let dump = thir(
+        "fn f(&mut i32 p, &mut i32 q) { var [2]&mut i32 refs = [p, q]; \
+         for &mut i32 v in refs { v = 1; } }",
+    );
+    assert!(dump.contains("let v@b5: &mut i32 = (*_@b3)["), "{dump}");
+    // The copy of a `&mut` needs the array borrowed `&mut`.
+    assert!(dump.contains("&mut [2]&mut i32 = &mut refs"), "{dump}");
+    // A reference to each slot.
+    let dump = thir(
+        "fn f(&mut [1]&mut i32 refs, &mut i32 o) { \
+         for &mut &mut i32 s in refs { s = o; break; } }",
+    );
+    assert!(dump.contains("let s@b"), "{dump}");
+}
+
+#[test]
+fn clauses_work_with_reference_loop_variables() {
+    assert!(
+        check(
+            "fn f() { var [4]i32 a = [1, 2, 3, 4]; \
+             for &mut i32 x in a with i where x > 1 while i < 3 { x = i as i32; } }"
+        )
+        .is_ok()
+    );
+}

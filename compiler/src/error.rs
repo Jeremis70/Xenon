@@ -511,6 +511,12 @@ pub enum SemanticError {
     DuplicatePatternBinding { name: String, span: Span },
     #[error("`_` can only be assigned to, not read")]
     WildcardAsValue { span: Span },
+    #[error("`last` is only valid inside `[]` of something with a length")]
+    LastOutsideBrackets { span: Span },
+    #[error("`last` has no value here: `{ty}` is empty")]
+    LastOfEmpty { ty: Type, span: Span },
+    #[error("{what} is not supported yet")]
+    NotSupportedYet { what: &'static str, span: Span },
 }
 
 pub type SemanticResult<T> = Result<T, SemanticError>;
@@ -525,6 +531,9 @@ pub enum WriteRoot {
     Param { name: String },
     /// The variable of a `for` loop or one of its `with` counters.
     LoopVariable { name: String },
+    /// The variable of a `for` loop over an array, which holds a copy of
+    /// each element, of type `elem`.
+    ElementCopy { name: String, elem: Type },
     /// The place is reached through the read-only reference or pointer
     /// `what`, of type `ty`.
     ReadOnly { what: String, ty: Type },
@@ -563,6 +572,10 @@ impl WriteAccess {
             (WriteAccess::Assign, WriteRoot::LoopVariable { name }) => {
                 format!("cannot assign to loop variable `{name}`")
             }
+            (_, WriteRoot::ElementCopy { name, elem }) => format!(
+                "`{name}` is a copy of the element; to change the elements, \
+                 loop with `&mut {elem} {name}`"
+            ),
             (WriteAccess::Assign, WriteRoot::ReadOnly { what, ty }) => format!(
                 "cannot write through `{ty}`: {what} is read-only; make it `{}`",
                 made_mut(ty)
@@ -632,6 +645,9 @@ impl SemanticError {
             | SemanticError::DuplicateAssignTarget { span, .. }
             | SemanticError::DuplicatePatternBinding { span, .. }
             | SemanticError::WildcardAsValue { span }
+            | SemanticError::LastOutsideBrackets { span }
+            | SemanticError::LastOfEmpty { span, .. }
+            | SemanticError::NotSupportedYet { span, .. }
             | SemanticError::TypeMismatch { span, .. }
             | SemanticError::ConditionNotBool { span, .. }
             | SemanticError::ReturnTypeMismatch { span, .. }
