@@ -208,6 +208,10 @@ impl Holds {
             if !paths_overlap(key, path) {
                 continue;
             }
+            // Not a join: the part of `key` below `path`, both folded. When
+            // `path` ends in a range that `key` indexes, the index is
+            // dropped, so the entry stands for every element of the range:
+            // wider, never narrower.
             let rest = key.get(path.len()..).unwrap_or_default().to_vec();
             add_at(&mut part, rest, set.iter().copied());
         }
@@ -240,6 +244,11 @@ impl Holds {
     }
 
     /// Removes the entries of `local` at `path` or inside it.
+    ///
+    /// A prefix test: `path` is exact (fields and constant indices, see
+    /// `write`) and the keys are folded, so a key that starts with it is
+    /// inside it. A key overlapping it only through a range stays, and
+    /// keeps its loans, which is safe.
     fn remove_under(&mut self, local: Local, path: &[Elem]) {
         if let Some(tree) = self.locals.get_mut(&local) {
             if !tree.iter().any(|(key, _)| key.starts_with(path)) {
@@ -688,6 +697,8 @@ impl Cx<'_> {
             let Some(set) = tree.remove(around) else {
                 continue;
             };
+            // A field after a folded path leaves it folded: only an index
+            // or a range after a range folds.
             for field in 0..count {
                 let inside = [around, &[Elem::Field(field)]].concat();
                 // A field that cannot hold a reference carries no loan.
@@ -704,6 +715,10 @@ impl Cx<'_> {
     /// `local`, now assigned: the place they borrow cannot be reached
     /// through it any more. The loans of what those references pointed
     /// into are carried along with them, and stay.
+    ///
+    /// A prefix test, as in [`Holds::remove_under`]: a loan whose folded
+    /// place starts with the exact `path` goes through it. One reaching it
+    /// only through a range is kept, which is safe.
     fn kill_through(&self, holds: &mut Holds, local: Local, path: &[Elem]) {
         let through = |id: &LoanId| {
             let loan = &self.loans.loans[*id];

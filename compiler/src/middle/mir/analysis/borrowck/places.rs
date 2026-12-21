@@ -81,7 +81,16 @@ impl Elem {
 ///
 /// Every path made by putting two paths together is folded, since the
 /// first may end in a range the second indexes: a loan of
-/// `a[1 until 2]` followed by `[0][1]` is `a[1][1]`.
+/// `a[1 until 2]` followed by `[0][1]` is `a[1][1]`. Any contiguous piece
+/// of a folded path (a prefix, a tail), or one with a field added, is
+/// folded already: only an index or range right after a range folds.
+///
+/// Folding names each element one way, and two folded paths of constant
+/// steps overlap ([`paths_overlap`]) exactly when they share an element:
+/// the test below checks both over every short chain in a `[4][3]T`. The
+/// places that compare paths by prefix (`starts_with`) rely on the first;
+/// where a prefix test misses an overlap through a range, more stays
+/// live or borrowed, never less.
 pub(super) fn fold(elems: impl IntoIterator<Item = Elem>) -> Vec<Elem> {
     let mut folded: Vec<Elem> = Vec::new();
     for elem in elems {
@@ -202,8 +211,15 @@ pub(super) fn disjoint(a: Elem, b: Elem) -> bool {
 
 /// Whether two paths from the same place may reach the same storage: one
 /// is inside the other, as far as [`disjoint`] can tell.
+///
+/// A path through an empty range names no storage, even where the other
+/// path stops above it: `a[0]` and `a[0][1 until 1]` share nothing.
 pub(super) fn paths_overlap(a: &[Elem], b: &[Elem]) -> bool {
-    !a.iter().zip(b).any(|(a, b)| disjoint(*a, *b))
+    let empty = |path: &[Elem]| {
+        path.iter()
+            .any(|elem| matches!(elem, Elem::Range(start, end) if start == end))
+    };
+    !empty(a) && !empty(b) && !a.iter().zip(b).any(|(a, b)| disjoint(*a, *b))
 }
 
 /// Whether an access of `access` at `depth` touches memory that `loan`
@@ -488,5 +504,167 @@ impl fmt::Display for LoanPlace {
             };
         }
         f.write_str(&text)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    use super::{Elem, disjoint, fold, paths_overlap};
+
+    /// The lengths of the outer and inner arrays of a `[4][3]T`.
+    const LENGTHS: [u32; 2] = [4, 3];
+    /// The most steps taken at one level: two ranges, then an index.
+    const STEPS: u32 = 3;
+
+    /// An element of the array of arrays: its outer and inner index.
+    type Cell = (u32, u32);
+
+    /// What a chain names: its elements, its level, and whether it is an
+    /// element rather than a range.
+    type Kind<'a> = (&'a BTreeSet<Cell>, usize, bool);
+
+    /// A chain of constant indices and ranges, such as
+    /// `a[0 until 4][1 until 3][1]`, with what it names concretely.
+    #[derive(Debug)]
+    struct Chain {
+        /// The steps as written, each counted from the start of the
+        /// range before it.
+        written: Vec<Elem>,
+        /// The elements it names.
+        cells: BTreeSet<Cell>,
+        /// How many indices it takes: 0 names rows of the outer array, 1
+        /// elements of one row, 2 one element.
+        level: usize,
+        /// Whether its last step is an index: an element, not a range.
+        element: bool,
+    }
+
+    /// Where a chain being built is: the indices taken so far, absolute,
+    /// and the part of the current level its last range leaves.
+    #[derive(Clone)]
+    struct State {
+        written: Vec<Elem>,
+        taken: Vec<u32>,
+        start: u32,
+        length: u32,
+        steps: u32,
+    }
+
+    impl State {
+        fn chain(&self) -> Chain {
+            let level = self.taken.len();
+            let view = self.start..self.start + self.length;
+            let cells = match self.taken[..] {
+                [] => view
+                    .flat_map(|row| (0..LENGTHS[1]).map(move |col| (row, col)))
+                    .collect(),
+                [row] => view.map(|col| (row, col)).collect(),
+                [row, col] => BTreeSet::from([(row, col)]),
+                _ => unreachable!(),
+            };
+            Chain {
+                written: self.written.clone(),
+                cells,
+                level,
+                element: matches!(self.written.last(), Some(Elem::Index(_))),
+            }
+        }
+    }
+
+    /// Every chain in bounds of at most [`STEPS`] steps a level, empty
+    /// ranges included.
+    fn chains() -> Vec<Chain> {
+        fn grow(state: State, out: &mut Vec<Chain>) {
+            if !state.written.is_empty() {
+                out.push(state.chain());
+            }
+            let level = state.taken.len();
+            if level == LENGTHS.len() || state.steps == STEPS {
+                return;
+            }
+            for index in 0..state.length {
+                let mut next = state.clone();
+                next.written.push(Elem::Index(index));
+                next.taken.push(state.start + index);
+                next.start = 0;
+                next.length = LENGTHS.get(level + 1).copied().unwrap_or(1);
+                next.steps = 0;
+                grow(next, out);
+            }
+            for start in 0..=state.length {
+                for end in start..=state.length {
+                    let mut next = state.clone();
+                    next.written.push(Elem::Range(start, end));
+                    next.start = state.start + start;
+                    next.length = end - start;
+                    next.steps += 1;
+                    grow(next, out);
+                }
+            }
+        }
+        let mut out = Vec::new();
+        let whole = State {
+            written: Vec::new(),
+            taken: Vec::new(),
+            start: 0,
+            length: LENGTHS[0],
+            steps: 0,
+        };
+        grow(whole, &mut out);
+        out
+    }
+
+    #[test]
+    fn folded_paths_name_their_elements_and_overlap_exactly_when_they_share_one() {
+        let chains = chains();
+        assert!(chains.len() > 10_000, "{} chains", chains.len());
+        // One folded path names one set of elements.
+        let mut named: BTreeMap<Vec<Elem>, (&Chain, BTreeSet<Cell>)> = BTreeMap::new();
+        // Chains naming the same elements, of one kind, fold to one path.
+        let mut paths: BTreeMap<Kind, (&Chain, Vec<Elem>)> = BTreeMap::new();
+        for chain in &chains {
+            let folded = fold(chain.written.iter().copied());
+            let (first, cells) = named
+                .entry(folded.clone())
+                .or_insert_with(|| (chain, chain.cells.clone()));
+            assert_eq!(
+                *cells, chain.cells,
+                "{folded:?} folds from {:?} and {:?}",
+                first.written, chain.written
+            );
+            // Empty ranges name nothing wherever they are.
+            if chain.cells.is_empty() {
+                continue;
+            }
+            let (first, path) = paths
+                .entry((&chain.cells, chain.level, chain.element))
+                .or_insert_with(|| (chain, folded.clone()));
+            assert_eq!(
+                *path, folded,
+                "{:?} and {:?} name the same elements",
+                first.written, chain.written
+            );
+        }
+        // Two paths overlap exactly when they share an element: `disjoint`
+        // is exact on constant steps.
+        let named: Vec<_> = named.into_iter().collect();
+        for (a, (_, a_cells)) in &named {
+            for (b, (_, b_cells)) in &named {
+                let share = !a_cells.is_disjoint(b_cells);
+                assert_eq!(
+                    paths_overlap(a, b),
+                    share,
+                    "{a:?} and {b:?}: they share an element: {share}"
+                );
+                // At the first step, `disjoint` alone.
+                if let (Some(&x), Some(&y)) = (a.first(), b.first())
+                    && share
+                {
+                    assert!(!disjoint(x, y), "{x:?} and {y:?}");
+                }
+            }
+        }
     }
 }

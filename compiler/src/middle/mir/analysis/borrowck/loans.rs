@@ -481,6 +481,11 @@ impl Loans {
 
     /// The loan `base` narrowed to `path` below its place, if it was made;
     /// `base` itself for the empty path.
+    ///
+    /// Looked up by path: every path given here and to `narrow` is folded
+    /// (a summary's target, a path made by `HoldsAnalysis::key`, or a
+    /// prefix of one), and folding names one element one way, so the same
+    /// part always finds the same loan.
     pub fn narrowed(&self, base: LoanId, path: &[Elem]) -> Option<LoanId> {
         if path.is_empty() {
             return Some(base);

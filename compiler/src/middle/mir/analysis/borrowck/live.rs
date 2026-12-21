@@ -66,6 +66,9 @@ impl LivePaths {
             return;
         }
         let live = self.parts.entry(local).or_default();
+        // A prefix test on folded paths: one that starts with another is
+        // inside it. One that overlaps another only through a range is
+        // kept beside it: more is live, which is safe.
         if live.iter().any(|around| path.starts_with(around)) {
             return;
         }
@@ -98,7 +101,7 @@ impl PlaceUses {
 
     fn key(&self, path: Path) -> Path {
         match self.mode {
-            BorrowMode::Places => path,
+            BorrowMode::Places => super::places::fold(path),
             BorrowMode::Whole => Path::new(),
         }
     }
@@ -200,10 +203,14 @@ impl PlaceLiveness<'_> {
                 break;
             };
             live.remove(around);
+            // A field after a folded path leaves it folded: only an index
+            // or a range after a range folds.
             for field in 0..count {
                 live.insert([around, &[Elem::Field(field)]].concat());
             }
         }
+        // Only what is inside the written part stops being live; a part
+        // overlapping it through a range stays live, which is safe.
         live.retain(|live| !live.starts_with(path));
         if live.contains(&Path::new()) {
             state.whole.insert(local);
