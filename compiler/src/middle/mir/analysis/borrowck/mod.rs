@@ -914,6 +914,7 @@ impl Checker<'_, '_> {
             if !reported.insert(loan.location) {
                 continue;
             }
+            // A prefix of a folded place, folded too; only named.
             let prefix = |len: usize| LoanPlace {
                 local: loan.place.local,
                 elems: loan.place.elems[..len].to_vec(),

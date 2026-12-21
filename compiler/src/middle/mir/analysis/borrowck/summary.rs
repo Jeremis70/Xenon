@@ -276,7 +276,9 @@ fn infer(
                     let (path, used) = match place.elems.split_first() {
                         Some((Elem::Deref, rest)) => {
                             let below = rest.iter().take_while(|elem| **elem != Elem::Deref);
-                            let path = base.iter().chain(below).copied().collect();
+                            // An alias may be a range: `v[0]` of
+                            // `@(*p)[1 until 3]` is `p[1]`.
+                            let path = super::places::fold(base.iter().chain(below).copied());
                             (path, if write { Use::Write } else { Use::Read })
                         }
                         // Copying a `&T` parameter or an alias out lets the
@@ -312,10 +314,11 @@ fn infer(
                         Some((Elem::Deref, rest))
                             if ref_param(loan.place.local).is_some() || alias.is_some() =>
                         {
-                            base.iter()
-                                .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
-                                .copied()
-                                .collect()
+                            super::places::fold(
+                                base.iter()
+                                    .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
+                                    .copied(),
+                            )
                         }
                         _ => Path::new(),
                     };
