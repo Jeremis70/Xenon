@@ -329,7 +329,8 @@ impl Cx<'_> {
     /// [`BorrowMode::Whole`], where a value is one part.
     pub fn key(&self, path: &[Elem]) -> Path {
         match self.mode {
-            BorrowMode::Places => path.to_vec(),
+            // Folded, as paths are often put together from two.
+            BorrowMode::Places => super::places::fold(path.iter().copied()),
             BorrowMode::Whole => Path::new(),
         }
     }

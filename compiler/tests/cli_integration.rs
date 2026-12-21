@@ -406,19 +406,27 @@ fn std_windows_write_buffer_with_stand_ins() {
         ["3", "6", "-1"],
         "{stdout}"
     );
-    // A chunk ends before a character, never inside one: with a cap of 4
-    // bytes, "abc\u{e9}" is written 3 bytes, then 2, rather than failing
-    // at the cut `\u{e9}`.
-    let source = source.replace("2147483647", "4").replace(
-        "print(write_buffer(2, \"h\u{e9}llo\") as i128);",
-        "print(write_buffer(2, \"abc\u{e9}\") as i128); \
-         print(write_buffer(2, \"\u{e9}\") as i128);",
-    );
+    // A console chunk ends before a character, never inside one: with a
+    // cap of 4 bytes, "abc\u{e9}" is written 3 bytes, then 2, rather than
+    // failing at the cut `\u{e9}`. Bytes that cannot start a character are
+    // not UTF-8, and refused. A file takes any bytes, 4 at a time.
+    let source = source
+        .replace("2147483647", "4")
+        .replace(
+            "print(write_buffer(1, \"abc\") as i128);",
+            "print(write_buffer(1, \"\\x80\\x80\\x80\\x80\\x80\\x80\") as i128);",
+        )
+        .replace(
+            "print(write_buffer(2, \"h\u{e9}llo\") as i128);",
+            "print(write_buffer(2, \"abc\u{e9}\") as i128); \
+             print(write_buffer(2, \"\u{e9}\") as i128); \
+             print(write_buffer(2, \"\\x80\\x80\\x80\\x80\\x80\\x80\") as i128);",
+        );
     let output = run_output_with(&source, &[]);
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
     assert_eq!(
         stdout.split_whitespace().collect::<Vec<_>>(),
-        ["3", "3", "2", "-1"],
+        ["4", "3", "2", "-1", "-1"],
         "{stdout}"
     );
 }
@@ -767,6 +775,7 @@ fn walks_evaluate_and_count_as_written() {
         // stdout: 7
         // stdout: 0
         // stdout: 4321
+        // stdout: 4321
         fn hi(&mut i32 t) -> usize { t = t * 10 + 1; return 2; }
         fn lo(&mut i32 t) -> usize { t = t * 10 + 2; return 0; }
         fn sum([]i32 s) -> i32 {
@@ -786,6 +795,14 @@ fn walks_evaluate_and_count_as_written() {
             for &i32 x in a[(last if flag else 0) to 0] { t = t * 10 + x; }
             return t;
         }
+        fn id(usize x) -> usize { return x; }
+        // `last` in a call's argument is still this range's: it runs down.
+        fn called() -> i32 {
+            let [4]i32 a = [1, 2, 3, 4];
+            var i32 t = 0;
+            for &i32 x in a[id(last) to 0] { t = t * 10 + x; }
+            return t;
+        }
         #[entry] fn main() {
             var [4]i32 a = [5, 6, 7, 8];
             var i32 trace = 0;
@@ -802,6 +819,7 @@ fn walks_evaluate_and_count_as_written() {
             print(tail(@a[0 until 3]) as i128);
             print(tail(@a[0 until 0]) as i128);
             print(back(true) as i128);
+            print(called() as i128);
         }";
     assert_eq!(compile_and_run(source), 0);
 }

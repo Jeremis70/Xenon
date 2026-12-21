@@ -387,7 +387,10 @@ pub(super) fn aliases(
                 return Some((index, path.to_vec()));
             }
             let (index, base) = found.get(&local)?.as_ref()?;
-            Some((*index, [base.as_slice(), path].concat()))
+            Some((
+                *index,
+                super::places::fold(base.iter().chain(path).copied()),
+            ))
         };
         let mut next: BTreeMap<Local, Option<Into>> = BTreeMap::new();
         // A local assigned anything else, or two different references, is

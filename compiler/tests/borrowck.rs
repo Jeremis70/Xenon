@@ -56,6 +56,11 @@ fn built(src: &str) -> MirProgram {
 /// named by its file name. Any other difference between the two modes
 /// fails a test.
 const NEWLY_ACCEPTED: &[(&str, &str)] = &[
+    (
+        "index_into_a_view_of_a_range",
+        "`s[0][0]` of `@a[1 until 2]` is `a[1][0]`, which holds a constant address, not \
+         `@local`",
+    ),
     // Slices: a range with constant bounds borrows those elements only.
     (
         "element_beside_a_mut_slice",
@@ -2711,6 +2716,26 @@ fn a_copy_conflicts_with_a_view_of_its_destination_ending_there() {
     accepts(
         "fn f() { var [5]i32 a = [1, 2, 3, 4, 5]; let [5]i32 b = a; let []i32 p = @b; \
          a[1 until 4] = p[0 until 3]; }",
+    );
+}
+
+/// An index into a view of a range counts from the range's start, also
+/// when the loan of the view and the index are put together: `s[0][1]` of
+/// `@a[1 until 2]` is `a[1][1]`, not `a[0][1]`.
+#[test]
+fn an_index_into_a_view_of_a_range_counts_from_its_start() {
+    let array = "let i32 local = 5; \
+                 let [2][2]&i32 a = [[@0x10, @0x10], [@0x10, @local]]; \
+                 let [][2]&i32 s = @a[1 until 2];";
+    rejects(
+        &format!("fn f() -> &i32 {{ {array} return s[0][1]; }}"),
+        "cannot return a reference to `local`: it is a local variable and ends with the \
+         function; return its value instead",
+        &["`local` is borrowed here", "and returned here"],
+    );
+    accepts_newly(
+        "index_into_a_view_of_a_range",
+        &format!("fn f() -> &i32 {{ {array} return s[0][0]; }}"),
     );
 }
 

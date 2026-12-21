@@ -451,6 +451,22 @@ fn reference_slots_at_runtime_indices_may_be_one() {
         "fn f([2]&mut [4]i32 refs, usize i, usize j) { refs[i][0 until 3] = refs[j][1 until 4]; }",
     );
     assert_checks("fn g([2]&mut [4]i32 refs) { refs[0][0 until 3] = refs[1][3 to 1]; }");
+    // An index in a range counts from its start: `refs[1 until 2][0]` is
+    // `refs[1]`, and `refs[0 until 2][1]` too.
+    for slot in [
+        "refs[1 until 2][0]",
+        "refs[0 until 2][1]",
+        "refs[1 to 1][0]",
+    ] {
+        let assignment = format!("{slot}[0 until 3] = refs[1][3 to 1];");
+        assert_error_at(
+            &format!("fn f([2]&mut [4]i32 refs) {{ {assignment} }}"),
+            "these ranges may share elements, and copying them would need a buffer; ranges of \
+             one array are copied over each other only both up or both down one by one",
+            &assignment,
+        );
+    }
+    assert_checks("fn g([2]&mut [4]i32 refs) { refs[1 until 2][0][0 until 3] = refs[0][3 to 1]; }");
 }
 
 #[test]

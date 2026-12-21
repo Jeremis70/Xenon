@@ -496,20 +496,44 @@ impl FnCtxt<'_, '_> {
 }
 
 /// Whether `expr` mentions `last` of the brackets it is in, not of
-/// brackets inside it.
+/// brackets inside it: anywhere but in the indices of a nested `[]`.
+///
+/// Every kind is listed, with no catch-all, so that a new one that holds
+/// expressions does not compile until it is searched too.
 fn mentions_last(expr: &ast::Expr) -> bool {
+    let any = |exprs: &[ast::Expr]| exprs.iter().any(mentions_last);
     match &expr.kind {
         Ast::Last => true,
         Ast::Group(inner)
+        | Ast::AddressOf(inner)
+        | Ast::Deref(inner)
         | Ast::UnaryOp { operand: inner, .. }
-        | Ast::Cast { operand: inner, .. } => mentions_last(inner),
+        | Ast::Cast { operand: inner, .. }
+        | Ast::Field { base: inner, .. }
+        | Ast::Member { base: inner, .. } => mentions_last(inner),
+        // The base is outside the nested brackets; the indices are theirs.
+        Ast::Index { base, .. } => mentions_last(base),
+        Ast::Range(range) => mentions_last(&range.start) || mentions_last(&range.end),
         Ast::BinOp { lhs, rhs, .. } => mentions_last(lhs) || mentions_last(rhs),
         Ast::IfElse {
             condition,
             then_branch,
             else_branch,
         } => mentions_last(condition) || mentions_last(then_branch) || mentions_last(else_branch),
-        _ => false,
+        Ast::Tuple(elems) | Ast::Array(elems) | Ast::Call { args: elems, .. } => any(elems),
+        Ast::NamedCall { args, .. } => args.iter().any(|arg| mentions_last(&arg.value)),
+        Ast::MethodCall(call) => {
+            mentions_last(&call.receiver)
+                || any(&call.args)
+                || call.named.iter().any(|arg| mentions_last(&arg.value))
+        }
+        Ast::Int(_)
+        | Ast::Bool(_)
+        | Ast::Str(_)
+        | Ast::Float(_)
+        | Ast::Address(_)
+        | Ast::Ident(_)
+        | Ast::Wildcard => false,
     }
 }
 

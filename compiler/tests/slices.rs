@@ -323,3 +323,21 @@ fn a_conditional_at_stores_a_view_through_a_reference_to_a_view() {
          r = @a if c else @b; }",
     );
 }
+
+/// An address alone has no length, and is not checked text: an address
+/// literal is never a view.
+#[test]
+fn an_address_literal_is_never_a_view() {
+    assert_error_at(
+        "fn f() -> str { return @0x0; }",
+        "an address literal cannot be a `str`: an address alone has no length and is not \
+         checked text; write a string literal",
+        "@0x0",
+    );
+    assert_error_at(
+        "fn f() { let []mut u8 s = @0x10; }",
+        "an address literal cannot be a `[]mut u8`: an address alone has no length; make the \
+         view with `@` from an array",
+        "@0x10",
+    );
+}
