@@ -475,3 +475,55 @@ fn overloads_differing_only_in_mut_are_refused() {
     assert!(check("fn get(&i32 a, u8 b) {}\nfn get(&mut i32 a, i8 b) {}\n").is_ok());
     assert!(check("fn get(&&i32 a) {}\nfn get(&&mut i32 a) {}\n").is_ok());
 }
+
+/// How many expressions checking `src` types.
+fn checks(src: &str) -> u64 {
+    check(src).unwrap_or_else(|error| panic!("{src}\n{error}"));
+    xenonc::middle::typecheck::expression_checks()
+}
+
+/// `wrap` applied `depth` times to `0`, in a function of a program with
+/// `set`: the number of expressions typed at depths 6, 12 and 24 must grow
+/// by the same amount per level, however many candidates each call tries.
+#[track_caller]
+fn assert_linear(set: &str, wrap: impl Fn(&str) -> String) {
+    let count = |depth: usize| {
+        let mut expr = "0".to_owned();
+        for _ in 0..depth {
+            expr = wrap(&expr);
+        }
+        checks(&format!("{set}fn g(bool c) -> i32 {{ return {expr}; }}"))
+    };
+    let (six, twelve, twenty_four) = (count(6), count(12), count(24));
+    assert_eq!(
+        twenty_four - twelve,
+        2 * (twelve - six),
+        "checks at depths 6, 12, 24: {six}, {twelve}, {twenty_four}"
+    );
+}
+
+#[test]
+fn overloaded_calls_nested_in_context_arguments_are_checked_once() {
+    let tuples =
+        "fn f((i32, u8) x) -> i32 { return 0; }\nfn f((i32, bool) x) -> i32 { return 0; }\n";
+    // The reported pattern: the literal makes the tuple take its type from
+    // context, and the nested call is part of it.
+    assert_linear(tuples, |inner| format!("f(({inner}, 1))"));
+    // In an array of such tuples, a conditional's branch, its condition,
+    // and a literal expression's shift.
+    let arrays = "fn h([2](i32, u8) x) -> i32 { return 0; }\n\
+                  fn h([2](i32, bool) x) -> i32 { return 0; }\n";
+    assert_linear(arrays, |inner| format!("h([({inner}, 1), (0, 2)])"));
+    assert_linear(tuples, |inner| {
+        format!("f((({inner}, 1) if c else (0, 2)))")
+    });
+    assert_linear(tuples, |inner| {
+        format!("f(((0, 1) if {inner} == 0 else (0, 2)))")
+    });
+    let shifts =
+        "fn s((u32, u8) x) -> u32 { return 0; }\nfn s((u32, bool) x) -> u32 { return 0; }\n";
+    assert_linear(
+        &format!("{shifts}fn k(u32 x) -> i32 {{ return 0; }}\n"),
+        |inner| format!("k(s((1 << {inner} as u32, 1)))"),
+    );
+}

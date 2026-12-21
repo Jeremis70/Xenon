@@ -82,6 +82,13 @@ impl FnCtxt<'_, '_> {
         expr: &ast::Expr,
         expected: Option<&Type>,
     ) -> SemanticResult<Expr> {
+        if let Some(typed) = self
+            .typed_once
+            .get(&(std::ptr::from_ref(expr) as usize, false))
+        {
+            return Ok(typed.clone());
+        }
+        super::EXPRESSION_CHECKS.set(super::EXPRESSION_CHECKS.get() + 1);
         let span = expr.span;
         match &expr.kind {
             Ast::Int(value) => {
@@ -332,6 +339,12 @@ impl FnCtxt<'_, '_> {
     /// `*T` must be dereferenced with an explicit `*p`, and a reference is
     /// never: it dereferences automatically.
     pub(super) fn check_place(&mut self, expr: &ast::Expr) -> SemanticResult<Expr> {
+        if let Some(typed) = self
+            .typed_once
+            .get(&(std::ptr::from_ref(expr) as usize, true))
+        {
+            return Ok(typed.clone());
+        }
         let span = expr.span;
         match &expr.kind {
             Ast::Group(inner) => self.check_place(inner),
