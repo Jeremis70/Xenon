@@ -401,20 +401,37 @@ impl Builder<'_> {
         let (mut block, len) =
             unpack!(self.elements_len_as(block, &base_place, &base.ty, &ty, span));
         // An array has elements: `last` of none is refused before.
-        if empty == EmptyWalk::FromLast && !matches!(base.ty, Type::Array(..)) {
+        // `last until e` down, the hull `e + 1` to the end: `e` at the end
+        // is an empty range there, not a start past it.
+        if empty == EmptyWalk::Until && end.is_none() {
             let source_info = self.source_info(span);
-            let empty = self.cfg.new_temp(Type::Bool, span);
+            let bound = self.cfg.new_temp(ty.clone(), span);
             self.cfg.push_assign(
                 block,
                 source_info,
-                empty.into(),
-                Rvalue::binary(BinOp::Eq, len.clone(), zero()),
+                bound.into(),
+                Rvalue::binary(
+                    BinOp::Sub,
+                    Operand::Copy(start.into()),
+                    Operand::constant(Constant::int(1, ty.clone())),
+                ),
+            );
+            let at_end = self.cfg.new_temp(Type::Bool, span);
+            self.cfg.push_assign(
+                block,
+                source_info,
+                at_end.into(),
+                Rvalue::binary(BinOp::Eq, Operand::Copy(bound.into()), len.clone()),
             );
             let clamp = self.cfg.new_block();
             let next = self.cfg.new_block();
-            self.switch_bool(block, Operand::Copy(empty.into()), clamp, next, span);
-            self.cfg
-                .push_assign(clamp, source_info, start.into(), Rvalue::Use(zero()));
+            self.switch_bool(block, Operand::Copy(at_end.into()), clamp, next, span);
+            self.cfg.push_assign(
+                clamp,
+                source_info,
+                start.into(),
+                Rvalue::Use(Operand::Copy(bound.into())),
+            );
             self.cfg
                 .terminate(clamp, source_info, TerminatorKind::Goto { target: next });
             block = next;

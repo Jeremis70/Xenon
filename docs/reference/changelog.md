@@ -25,7 +25,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   brackets), and ranges inside `[]`: `a[i until j]`, `a[i to j]`,
   `a[i to last]`, with `by` and directions as in `for` ranges; a start
   that mentions `last` runs down (`a[last to 0]`). A bare `last` bound
-  computes no index, so `a[last to last]` of nothing is empty, and an
+  computes no index, so `a[last to last]` of nothing is empty (the other
+  bound is still checked: `a[last to 5]` of nothing traps), and an
   empty range is valid whenever its bounds are at most the length, in
   either direction.
 - Reference loop variables: `for &T x in a` and `for &mut T x in a`. The

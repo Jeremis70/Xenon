@@ -613,13 +613,12 @@ fn range_places_trap_on_runtime_failures() {
         let status = run_status(&source);
         assert!(trapped(&status), "{operation} should trap: {status:?}");
     }
-    // At the edges, nothing traps: down from `last` of nothing, down to
-    // the length, `j until i` down to one past the start.
+    // At the edges, nothing traps: down from `last` of nothing to 0, down
+    // to the length, `j until i` down to one past the start.
     let source = "fn edges([]u8 t, usize n) -> u8 {
              let []u8 e = @t[0 until 0];
              var u8 seen = 0;
              for u8 x in e[last to 0] { seen += 1; }
-             for u8 x in e[last to n] { seen += 1; }
              for u8 x in t[last to n] { seen += 1; }
              for u8 x in t[n - 1 until n - 1 by -1] { seen += 1; }
              for u8 x in t[n - 1 to n by -1] { seen += 1; }
@@ -664,6 +663,10 @@ fn empty_ranges_are_valid_within_the_elements_or_at_their_end() {
             print(count(@all[last to last]));
             print(count(@none[0 to last]));
             print(count(@none[last until last]));
+            for &i32 x in none[last to 0] { print(9); }
+            for &i32 x in none[last to last] { print(9); }
+            for &i32 x in none[last until 0] { print(9); }
+            for &i32 x in all[last until 3] { print(9); }
             print(back(@none));
             print(back(@all));
             print(down(@all, 3));
@@ -688,6 +691,12 @@ fn empty_ranges_are_valid_within_the_elements_or_at_their_end() {
         "for u8 x in t[n + 1 until n + 1] { }",
         "let []u8 e = @t[0 until 0]; let u8 x = e[last];",
         "let []u8 e = @t[0 until 0]; for u8 x in e[last - 1 to last] { }",
+        // A bare `last` bound never traps by itself; the other bound is
+        // still checked, as in `5 to last`.
+        "let []u8 e = @t[0 until 0]; for u8 x in e[last to 5] { }",
+        "let []u8 e = @t[0 until 0]; for u8 x in e[5 to last] { }",
+        "let []u8 three = @t[0 until 3]; for u8 x in three[last to 5] { }",
+        "let []u8 three = @t[0 until 3]; for u8 x in three[last until 4] { }",
     ] {
         let source = format!(
             "fn access([]u8 t, usize n) {{ {operation} }}

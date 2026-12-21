@@ -236,11 +236,9 @@ impl Expr {
 pub enum EmptyWalk {
     /// Only what the hull allows.
     Hull,
-    /// The walk starts at a bare `last`, and its hull runs to the end of the
-    /// elements: on none, it is empty rather than a trap.
-    FromLast,
-    /// `s until e` down, whose hull is `e + 1 to s`: with `s` equal to `e`
-    /// it is empty, even at the end of the elements.
+    /// `s until e` down, whose hull starts at `e + 1`: with `e` at the
+    /// end of the elements, or equal to `s`, it is empty there rather than
+    /// a start past the end.
     Until,
 }
 

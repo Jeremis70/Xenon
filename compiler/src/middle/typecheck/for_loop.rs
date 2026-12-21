@@ -132,14 +132,14 @@ impl FnCtxt<'_, '_> {
         let (array, walk) = if super::range_place::is_range_place(value) {
             let sequence = self.check_sequence(value, super::expr::Access::Value, None)?;
             match sequence.kind {
-                // Down from a bare `last` or until its other bound, the
-                // loop refers to the walk itself, whose place is the range
-                // it lies in, which may be empty where its hull is not.
+                // Down until its other bound, the loop refers to the walk
+                // itself, whose place is the range it lies in, which may be
+                // empty where its hull is not.
                 ExprKind::Walk {
                     hull,
                     step,
                     descending,
-                    empty: empty @ (EmptyWalk::FromLast | EmptyWalk::Until),
+                    empty: empty @ EmptyWalk::Until,
                     range_span,
                 } => (
                     Expr {

@@ -80,9 +80,10 @@ range whose start mentions `last` and whose end does not runs down, so
 
 A bare `last` as a bound computes no index: when there are no elements,
 `a[last to last]`, `a[last to 0]` and `a[0 to last]` are empty, of a slice
-and of an empty array alike. `a[last]` alone and arithmetic on `last`
-still need elements: `last - 1 to 0` of nothing is an error, as `a[last]`
-is.
+and of an empty array alike. The other bound is still checked: `a[last
+to 5]` of nothing is an error, as `a[5 to last]` is. `a[last]` alone and
+arithmetic on `last` still need elements: `last - 1 to 0` of nothing is an
+error, as `a[last]` is.
 
 An empty range is valid whenever its bounds are within the elements or at
 their end, whichever way it runs: `a[j until j]` and `a[j until j by -1]`

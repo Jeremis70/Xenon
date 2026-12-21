@@ -347,11 +347,10 @@ impl FnCtxt<'_, '_> {
                 hull: Box::new(hull),
                 step: step.map(Box::new),
                 descending,
-                empty: match (descending, from_last, range.inclusive) {
-                    (false, _, _) => EmptyWalk::Hull,
-                    (true, true, _) => EmptyWalk::FromLast,
-                    (true, false, false) => EmptyWalk::Until,
-                    (true, false, true) => EmptyWalk::Hull,
+                empty: if descending && !range.inclusive {
+                    EmptyWalk::Until
+                } else {
+                    EmptyWalk::Hull
                 },
                 range_span,
             },
