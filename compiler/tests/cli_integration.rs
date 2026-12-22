@@ -442,6 +442,28 @@ fn trapped(status: &std::process::ExitStatus) -> bool {
     }
 }
 
+/// `s until e` down starts at `e + 1`, which must not wrap to 0 for the
+/// largest `e`: the bounds check fails with or without overflow checks.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn walks_down_until_the_largest_index_trap_when_arithmetic_wraps() {
+    for (sequence, ty, stop) in [
+        ("s[last until stop]", "usize", "18446744073709551615"),
+        ("s[2 until stop by -1]", "usize", "18446744073709551615"),
+        ("a[2 until stop by -1]", "u32", "4294967295"),
+    ] {
+        let source = format!(
+            "fn f([]i32 s, [3]i32 a, {ty} stop) -> u8 {{ \
+             var u8 n = 0; for i32 x in {sequence} {{ n += 1; }} return n; }}\n\
+             #[entry] fn main() -> u8 {{ let [3]i32 a = [1, 2, 3]; return f(@a, a, {stop}); }}"
+        );
+        for opt in ["0", "1", "3"] {
+            let status = run_status_with(&source, &["-O", opt]);
+            assert!(trapped(&status), "-O{opt}: {sequence}: {status:?}");
+        }
+    }
+}
+
 #[cfg(feature = "llvm-backend")]
 #[test]
 fn slices_trap_on_runtime_bounds_failures() {

@@ -88,6 +88,19 @@ impl Builder<'_> {
                 block,
                 Operand::constant(constant(literal, expr)),
             )),
+            // The pointer is read, though its value is not used.
+            ExprKind::ArrayLength { pointer, length } => {
+                let (block, pointer) = unpack!(self.as_operand(block, pointer));
+                let address = self.cfg.new_temp(Type::USize, expr.span);
+                self.cfg.push_assign(
+                    block,
+                    self.source_info(expr.span),
+                    address.into(),
+                    Rvalue::Cast(CastKind::PtrToInt, pointer, Type::USize),
+                );
+                let length = Constant::int(length.clone(), Type::USize);
+                Ok(Flow::Continue(block, Operand::constant(length)))
+            }
             ExprKind::Binding(_)
             | ExprKind::Deref(_)
             | ExprKind::Field { .. }
@@ -146,6 +159,7 @@ impl Builder<'_> {
     pub(super) fn as_rvalue(&mut self, block: BasicBlock, expr: &Expr) -> LowerResult<Rvalue> {
         let (block, rvalue) = match &expr.kind {
             ExprKind::Literal(_)
+            | ExprKind::ArrayLength { .. }
             | ExprKind::Binding(_)
             | ExprKind::Deref(_)
             | ExprKind::Field { .. }

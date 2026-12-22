@@ -489,3 +489,13 @@ fn literals_beside_a_range_take_its_element_type_and_their_own_length() {
         "a[0 to last] = [1, 2];",
     );
 }
+
+#[test]
+fn the_length_of_an_array_behind_a_reference_is_a_constant() {
+    assert_error_at(
+        "fn f(&[4]i32 p) -> i32 { return p[p.length]; }",
+        "array index 4 is out of bounds for length 4",
+        "p.length",
+    );
+    assert!(check("fn f(&mut [4]i32 p) { p[0 until p.length] = [1, 2, 3]; }").is_err());
+}

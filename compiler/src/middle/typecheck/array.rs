@@ -97,15 +97,11 @@ impl FnCtxt<'_, '_> {
             });
         }
         let value = match &index.kind {
-            ExprKind::Literal(Literal::Int(value)) => Some(value.clone()),
             ExprKind::Unary {
                 op: crate::middle::ops::UnOp::Neg,
                 operand,
-            } => match &operand.kind {
-                ExprKind::Literal(Literal::Int(value)) => Some(-value),
-                _ => None,
-            },
-            _ => None,
+            } => operand.as_int().map(|value| -value),
+            _ => index.as_int().cloned(),
         };
         if let (Some(value), Some(len)) = (value, len)
             && (value < BigInt::from(0) || value >= BigInt::from(len))
@@ -280,7 +276,10 @@ impl FnCtxt<'_, '_> {
             }
             None => (start, None),
         };
-        let constants = (constant_int(&start), end.as_ref().and_then(constant_int));
+        let constants = (
+            start.as_int().cloned(),
+            end.as_ref().and_then(Expr::as_int).cloned(),
+        );
         let runs_down = by_last || matches!(&constants, (Some(first), Some(last)) if first > last);
         let runs_up = matches!(&constants, (Some(first), Some(last)) if first < last)
             || (to_end && !matches!(range.start.kind, Ast::Last));
@@ -308,7 +307,15 @@ impl FnCtxt<'_, '_> {
             return Err(SemanticError::SliceNotAscending { span: range_span });
         }
         let bounds: Vec<&Expr> = std::iter::once(&start).chain(&end).collect();
-        let wide = self.index_type(&bounds, matches!(base.ty, Type::Array(..)))?;
+        let mut wide = self.index_type(&bounds, matches!(base.ty, Type::Array(..)))?;
+        // `s until e` down starts at `e + 1`: one more bit holds it for any
+        // `e`, which must fail the bounds check, not wrap to 0 before it.
+        if descending
+            && !range.inclusive
+            && let Type::Int(bits) | Type::UInt(bits) = &mut wide
+        {
+            *bits += 1;
+        }
         let one = |span| Expr {
             kind: ExprKind::Literal(Literal::Int(BigInt::from(1))),
             ty: wide.clone(),
@@ -534,14 +541,6 @@ fn mentions_last(expr: &ast::Expr) -> bool {
         | Ast::Address(_)
         | Ast::Ident(_)
         | Ast::Wildcard => false,
-    }
-}
-
-/// The value of an integer literal, if `expr` is one.
-fn constant_int(expr: &Expr) -> Option<BigInt> {
-    match &expr.kind {
-        ExprKind::Literal(Literal::Int(value)) => Some(value.clone()),
-        _ => None,
     }
 }
 

@@ -2744,3 +2744,29 @@ fn an_index_into_a_view_of_a_range_counts_from_its_start() {
 fn the_length_of_a_view_carries_no_loan() {
     accepts("fn g([3]i32 a) -> usize { let []i32 s = @a; return s.length; }");
 }
+
+/// The length of an array behind a pointer or reference is a constant,
+/// but still reads the pointer: it must be initialized.
+#[test]
+fn an_array_length_reads_the_pointer_to_the_array() {
+    for (ty, length) in [("*[3]u8", "(*p).length"), ("&[3]u8", "p.length")] {
+        let error = first_error(&format!("fn f() {{ var {ty} p; let usize n = {length}; }}"));
+        let message = error.to_string();
+        assert!(
+            message.ends_with("local `p` may be used before it is initialized"),
+            "{message}"
+        );
+    }
+    // Only the pointer: the array may be borrowed exclusively meanwhile,
+    // as for the length of a slice.
+    for ty in ["&mut [3]i32", "[]mut i32"] {
+        accepts(&format!(
+            "fn f({ty} p) -> usize {{ let &mut i32 r = @p[0]; let usize n = p.length; r = 7; return n; }}"
+        ));
+    }
+    // And still a constant bound.
+    accepts(
+        "fn f(&mut [4]i32 p) { let []mut i32 a = @p[0 until 2]; \
+         let []mut i32 b = @p[2 until p.length]; a[0] = 1; b[0] = 2; }",
+    );
+}

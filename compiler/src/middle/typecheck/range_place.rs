@@ -15,7 +15,7 @@ use num_bigint::BigInt;
 
 use crate::error::{SemanticError, SemanticResult, WriteAccess};
 use crate::frontend::ast::{self, ExprKind as Ast};
-use crate::middle::thir::{Expr, ExprKind, Literal, Overlap, RangeEnd, StmtKind};
+use crate::middle::thir::{Expr, ExprKind, Overlap, RangeEnd, StmtKind};
 use crate::source::Span;
 use crate::types::Type;
 
@@ -414,13 +414,12 @@ fn constant_hull(hull: &Expr) -> Option<(BigInt, BigInt)> {
 /// casts and the `+ 1` of a range run down.
 fn constant(expr: &Expr) -> Option<BigInt> {
     match &expr.kind {
-        ExprKind::Literal(Literal::Int(value)) => Some(value.clone()),
         ExprKind::Cast { operand, .. } => constant(operand),
         ExprKind::Binary {
             op: crate::middle::ops::BinOp::Add,
             lhs,
             rhs,
         } => Some(constant(lhs)? + constant(rhs)?),
-        _ => None,
+        _ => expr.as_int().cloned(),
     }
 }

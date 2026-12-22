@@ -242,8 +242,9 @@ fn rvalue_accesses(
     out: &mut Vec<Access>,
 ) {
     match rvalue {
-        // A slice's length is in the slice itself, not in its elements.
-        Rvalue::Cast(CastKind::SliceLength, Operand::Copy(place), _) => {
+        // A slice's length is in the slice itself, not in its elements, and
+        // an address in the pointer, not in what it points to.
+        Rvalue::Cast(CastKind::SliceLength | CastKind::PtrToInt, Operand::Copy(place), _) => {
             index_reads(place, out);
             out.push(Access {
                 depth: Depth::Shallow,

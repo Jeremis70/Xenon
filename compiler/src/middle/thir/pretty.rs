@@ -243,6 +243,7 @@ impl Printer<'_> {
                 self.out.write_str("]")
             }
             ExprKind::LastIndex { .. } => self.out.write_str("last"),
+            ExprKind::ArrayLength { length, .. } => write!(self.out, "{length}_{}", expr.ty),
             ExprKind::Struct { fields } => {
                 let def = match &expr.ty {
                     Type::Struct(struct_ty) => self.program.structs.get(struct_ty.id),

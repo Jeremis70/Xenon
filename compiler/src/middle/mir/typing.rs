@@ -350,7 +350,10 @@ pub fn binary_op_ty(op: BinOp, lhs: &Type, rhs: &Type) -> Result<Type, TypingErr
         // Compound values have no comparison: MIR construction compares
         // tuples element by element.
         BinOp::Eq | BinOp::Ne => {
-            lhs.is_integer() || lhs.is_float() || lhs.is_bool() || lhs.is_indirect()
+            lhs.is_integer()
+                || lhs.is_float()
+                || lhs.is_bool()
+                || (lhs.is_indirect() && !lhs.is_view())
         }
         BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
             lhs.is_integer() || lhs.is_float() || lhs.is_bool()
@@ -383,8 +386,9 @@ pub fn check_cast(kind: CastKind, from: &Type, to: &Type) -> Result<(), TypingEr
         CastKind::PtrToPtr => {
             from.is_indirect() && to.is_indirect() && from.is_view() == to.is_view()
         }
-        CastKind::PtrToInt => from.is_indirect() && *to == Type::USize,
-        CastKind::IntToPtr => *from == Type::USize && to.is_indirect(),
+        // A view is an address and a length: no integer is one.
+        CastKind::PtrToInt => from.is_indirect() && !from.is_view() && *to == Type::USize,
+        CastKind::IntToPtr => *from == Type::USize && to.is_indirect() && !to.is_view(),
         CastKind::SliceLength => from.is_view() && *to == Type::USize,
         CastKind::SlicePointer => match (from, to) {
             (Type::Reference(run, from_mut), Type::Pointer(pointee, to_mut)) => {
@@ -403,5 +407,26 @@ pub fn check_cast(kind: CastKind, from: &Type, to: &Type) -> Result<(), TypingEr
             from: from.clone(),
             to: to.clone(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::Mutability;
+
+    /// A slice or `str` is an address and a length, which no integer is.
+    #[test]
+    fn views_are_not_cast_to_or_from_addresses() {
+        let bytes = Type::slice(Type::UInt(8), Mutability::Not);
+        let pointer = Type::Pointer(Box::new(Type::UInt(8)), Mutability::Not);
+        for (ty, valid) in [(Type::str(), false), (bytes, false), (pointer, true)] {
+            for (kind, from, to) in [
+                (CastKind::PtrToInt, &ty, &Type::USize),
+                (CastKind::IntToPtr, &Type::USize, &ty),
+            ] {
+                assert_eq!(check_cast(kind, from, to).is_ok(), valid, "{from} to {to}");
+            }
+        }
     }
 }

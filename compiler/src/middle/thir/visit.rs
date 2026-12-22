@@ -101,6 +101,9 @@ pub fn walk_expr<'thir, V: Visitor<'thir>>(visitor: &mut V, expr: &'thir Expr) {
     match &expr.kind {
         ExprKind::Literal(_) | ExprKind::Binding(_) | ExprKind::LastIndex { .. } => {}
         ExprKind::Deref(operand)
+        | ExprKind::ArrayLength {
+            pointer: operand, ..
+        }
         | ExprKind::Field { base: operand, .. }
         | ExprKind::Unary { operand, .. }
         | ExprKind::Cast { operand, .. }
