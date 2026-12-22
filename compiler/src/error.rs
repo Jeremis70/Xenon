@@ -58,6 +58,11 @@ pub enum SemanticError {
     IndexOfNonArray { ty: Type, span: Span },
     #[error("array index must be an integer, found `{ty}`")]
     InvalidArrayIndex { ty: Type, span: Span },
+    #[error(
+        "cannot check a `{ty}` index here: it takes an integer wider than {} bits",
+        crate::types::MAX_INT_WIDTH
+    )]
+    IndexTooWide { ty: Type, span: Span },
     #[error("array index {index} is out of bounds for length {len}")]
     ArrayIndexOutOfBounds {
         index: num_bigint::BigInt,
@@ -747,6 +752,7 @@ impl SemanticError {
             | SemanticError::EmptyArrayWithoutType { span }
             | SemanticError::IndexOfNonArray { span, .. }
             | SemanticError::InvalidArrayIndex { span, .. }
+            | SemanticError::IndexTooWide { span, .. }
             | SemanticError::ArrayIndexOutOfBounds { span, .. }
             | SemanticError::MultiIndexAsValue { span }
             | SemanticError::TupleArityMismatch { span, .. }

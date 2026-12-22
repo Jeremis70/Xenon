@@ -7,7 +7,7 @@ use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ops::{BinOp, CastKind, IndirectionKind};
 use crate::middle::thir::{EmptyWalk, Expr, ExprKind, Literal, RangeEnd, Stmt, StmtKind};
 use crate::source::Span;
-use crate::types::{Mutability, Type};
+use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 
 use super::expr::needs_context;
 use super::place::{deref_all, deref_n, deref_to_elements, levels};
@@ -113,7 +113,7 @@ impl FnCtxt<'_, '_> {
             });
         }
         // Widen before comparing with the length, even for narrow integer indices.
-        let wide = self.index_type(&[&index], len.is_some())?;
+        let wide = self.index_type(&[&index], len.is_some(), false)?;
         let index = widen_to(index, &wide);
         Ok(Expr {
             kind: ExprKind::Index {
@@ -154,9 +154,6 @@ impl FnCtxt<'_, '_> {
         result
     }
 
-    /// The integer type indices of `indices`' types are compared with a
-    /// length in: wide enough to hold all of them and every length, an
-    /// array's (`u32`) or any (`usize`).
     /// `bound` as a value of `ty` when it is a literal that fits the
     /// unsigned `ty`; `bound` otherwise.
     fn literal_like(&self, bound: Expr, ty: &Type) -> Expr {
@@ -176,13 +173,18 @@ impl FnCtxt<'_, '_> {
         }
     }
 
-    fn index_type(&self, indices: &[&Expr], array: bool) -> SemanticResult<Type> {
+    /// The integer type indices of `indices`' types are compared with a
+    /// length in: wide enough to hold all of them and every length, an
+    /// array's (`u32`) or any (`usize`). With `plus_one`, one more than any
+    /// of them too. An error if no supported integer is that wide.
+    fn index_type(&self, indices: &[&Expr], array: bool, plus_one: bool) -> SemanticResult<Type> {
         let signed = indices.iter().any(|index| index.ty.is_signed_integer());
         let mut width = if array {
             32
         } else {
             self.target().pointer_width()
-        } + u32::from(signed);
+        } + u32::from(signed)
+            + u32::from(plus_one);
         for index in indices {
             let bits = self.target().int_width(&index.ty).ok_or_else(|| {
                 SemanticError::InvalidArrayIndex {
@@ -190,11 +192,14 @@ impl FnCtxt<'_, '_> {
                     span: index.span,
                 }
             })?;
-            let bits = if signed && !index.ty.is_signed_integer() {
-                bits + 1
-            } else {
-                bits
-            };
+            let bits =
+                bits + u32::from(signed && !index.ty.is_signed_integer()) + u32::from(plus_one);
+            if bits > MAX_INT_WIDTH {
+                return Err(SemanticError::IndexTooWide {
+                    ty: index.ty.clone(),
+                    span: index.span,
+                });
+            }
             width = width.max(bits);
         }
         Ok(if signed {
@@ -307,15 +312,13 @@ impl FnCtxt<'_, '_> {
             return Err(SemanticError::SliceNotAscending { span: range_span });
         }
         let bounds: Vec<&Expr> = std::iter::once(&start).chain(&end).collect();
-        let mut wide = self.index_type(&bounds, matches!(base.ty, Type::Array(..)))?;
         // `s until e` down starts at `e + 1`: one more bit holds it for any
         // `e`, which must fail the bounds check, not wrap to 0 before it.
-        if descending
-            && !range.inclusive
-            && let Type::Int(bits) | Type::UInt(bits) = &mut wide
-        {
-            *bits += 1;
-        }
+        let wide = self.index_type(
+            &bounds,
+            matches!(base.ty, Type::Array(..)),
+            descending && !range.inclusive,
+        )?;
         let one = |span| Expr {
             kind: ExprKind::Literal(Literal::Int(BigInt::from(1))),
             ty: wide.clone(),

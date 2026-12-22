@@ -499,3 +499,29 @@ fn the_length_of_an_array_behind_a_reference_is_a_constant() {
     );
     assert!(check("fn f(&mut [4]i32 p) { p[0 until p.length] = [1, 2, 3]; }").is_err());
 }
+
+/// Checking a bound may take a bit more than its type has: to hold it
+/// beside a signed one, or the `e + 1` a walk down `until e` starts at.
+#[test]
+fn bounds_whose_check_needs_too_wide_an_integer_are_refused() {
+    let message = "cannot check a `u8388608` index here: it takes an integer wider than \
+                   8388608 bits";
+    for (range, at) in [
+        ("last until e", "last until |e"),
+        ("n until e by -1", "n until |e"),
+        ("b until e", "b until |e"),
+        ("e until b", "s[|e"),
+    ] {
+        assert_error_at(
+            &format!(
+                "fn f([]i32 s, i8 b, usize n, u8388608 e) {{ for i32 x in s[{range}] {{ }} }}"
+            ),
+            message,
+            at,
+        );
+    }
+    // The widest that fit.
+    assert_checks("fn f([]i32 s, u8388608 e) { for i32 x in s[0 until e] { } }");
+    assert_checks("fn f([]i32 s, u8388607 e) { for i32 x in s[last until e] { } }");
+    assert_checks("fn f([]i32 s, i8 b, u8388607 e) { for i32 x in s[b until e] { } }");
+}
