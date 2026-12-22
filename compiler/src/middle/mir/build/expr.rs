@@ -419,6 +419,17 @@ impl Builder<'_> {
         let (block, (start, end)) = unpack!(bounds);
         let (mut block, len) =
             unpack!(self.elements_len_as(block, &base_place, &base.ty, &ty, span));
+        // `s until e` down starts at `e + 1`: `e` is a bound too, so it is
+        // not negative, though no element below 0 would be reached.
+        if empty == EmptyWalk::Until && ty.is_signed_integer() {
+            let one = Operand::constant(Constant::int(1, ty.clone()));
+            block = self.assert_all(
+                block,
+                vec![(BinOp::Ge, Operand::Copy(start.into()), one)],
+                AssertKind::RangeCheck,
+                span,
+            );
+        }
         // An array has elements: `last` of none is refused before.
         // `last until e` down, the hull `e + 1` to the end: `e` at the end
         // is an empty range there, not a start past it.

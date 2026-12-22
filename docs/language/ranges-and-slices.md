@@ -99,7 +99,9 @@ Bounds are checked before any element is reached: `i until j` needs
 `0 <= i <= j <= length`, and `i to j` needs `j < length` and
 `i <= j + 1`, computed without overflow. A range that runs down is
 checked as the mirror: `j to i` down needs `j < length` and
-`i <= j + 1`, and `last to i` needs `i <= length`. Constant bounds out of
+`i <= j + 1`, and `last to i` needs `i <= length`. Every bound is from 0
+to the length whichever way the range runs, so `last until -1` is an error,
+unlike in a loop over numbers: write `last to 0`. Constant bounds out of
 range are compile errors.
 
 ## Slices
