@@ -10,7 +10,7 @@ use crate::source::Span;
 use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 
 use super::expr::needs_context;
-use super::place::{deref_all, deref_n, deref_to_elements, levels};
+use super::place::{deref_n, deref_to_elements, levels};
 use super::tuple::binding_expr;
 use super::{FnCtxt, LastOf};
 
@@ -418,7 +418,9 @@ impl FnCtxt<'_, '_> {
                 span: range.span,
             });
         }
-        let base = deref_all(self.check_place(base)?);
+        // Of a slice, its elements: the reference to them saved below is the
+        // slice as it is now, even if the value assigns the slice anew.
+        let base = deref_to_elements(self.check_place(base)?);
         let first = indices
             .first()
             .ok_or(SemanticError::NotAPlaceExpression { span })?;

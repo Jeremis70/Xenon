@@ -464,6 +464,36 @@ fn walks_down_until_the_largest_index_trap_when_arithmetic_wraps() {
     }
 }
 
+/// An index list of a slice stores into the slice as it was before the
+/// value was evaluated, as a single index does, even if the value assigns
+/// the slice anew: here to a shorter one, whose bounds do not matter.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn an_index_list_keeps_the_slice_it_was_taken_of() {
+    let source = "from std import print;
+        // stdout: 8
+        // stdout: 8
+        // stdout: 3
+        // stdout: 5
+        fn replace(*mut []mut i32 slot, []mut i32 other) -> i32 { *slot = other; return 8; }
+        fn store(*mut []mut i32 slot, []mut i32 other) { (*slot)[0, last] = replace(slot, other); }
+        #[entry] fn main() {
+            var [2]i32 a = [1, 2];
+            var [1]i32 b = [3];
+            var []mut i32 s = @a;
+            store(@s, @b);
+            print(a[0] as i128);
+            print(a[1] as i128);
+            print(b[0] as i128);
+            // The value may still read the slice.
+            var [3]i32 c = [1, 5, 2];
+            let []mut i32 t = @c;
+            t[0, last] = t[1];
+            print(t[last] as i128);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
 /// A bound inside `[]` is never negative, even the `-1` that a loop over
 /// numbers counts down to: it traps, in a loop, a copy or a comparison.
 #[cfg(feature = "llvm-backend")]
