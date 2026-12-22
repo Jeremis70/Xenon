@@ -525,3 +525,25 @@ fn bounds_whose_check_needs_too_wide_an_integer_are_refused() {
     assert_checks("fn f([]i32 s, u8388607 e) { for i32 x in s[last until e] { } }");
     assert_checks("fn f([]i32 s, i8 b, u8388607 e) { for i32 x in s[b until e] { } }");
 }
+
+#[test]
+fn a_constant_negative_bound_down_suggests_to_0() {
+    for base in ["[]i32", "[3]i32"] {
+        for (range, bound) in [
+            ("last until -1", "-1"),
+            ("2 until -1", "-1"),
+            ("i until -1 by -1", "-1"),
+            ("last until -2", "-2"),
+        ] {
+            assert_error_at(
+                &format!("fn f({base} s, i64 i) {{ for i32 x in s[{range}] {{ }} }}"),
+                &format!(
+                    "a bound inside `[]` is from 0 to the length, not {bound}: to run down to \
+                     the first element, write `to 0`, as in `last to 0`"
+                ),
+                bound,
+            );
+        }
+    }
+    assert_checks("fn f() { for i32 i in 2 until -1 { } }");
+}

@@ -464,6 +464,58 @@ fn walks_down_until_the_largest_index_trap_when_arithmetic_wraps() {
     }
 }
 
+/// A bound inside `[]` is never negative, even the `-1` that a loop over
+/// numbers counts down to: it traps, in a loop, a copy or a comparison.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn walks_down_until_a_negative_bound_trap() {
+    let run = |body: &str, k: i32, opt: &str| {
+        let source = format!(
+            "fn f([]mut i32 s, [3]i32 a, i64 i, i64 k) -> u8 {{ var u8 n = 0; {body} return n; }}\n\
+             #[entry] fn main() -> u8 {{ \
+             var [3]i32 a = [1, 2, 3]; let [3]i32 b = a; return f(@a, b, 2, {k}); }}"
+        );
+        run_status_with(&source, &["-O", opt])
+    };
+    for opt in ["0", "3"] {
+        for base in ["s", "a"] {
+            for range in ["last until k", "i until k by -1"] {
+                let body = format!("for i32 x in {base}[{range}] {{ n += 1; }}");
+                for k in [-1, -2] {
+                    let status = run(&body, k, opt);
+                    assert!(trapped(&status), "-O{opt}: {body} k={k}: {status:?}");
+                }
+                // From 0 to the length, as before.
+                assert_eq!(run(&body, 0, opt).code(), Some(2), "-O{opt}: {body}");
+                assert_eq!(run(&body, 2, opt).code(), Some(0), "-O{opt}: {body}");
+            }
+            assert_eq!(
+                run(
+                    &format!("for i32 x in {base}[last until k] {{ n += 1; }}"),
+                    3,
+                    opt
+                )
+                .code(),
+                Some(0)
+            );
+            for body in [
+                format!("var [3]i32 c = a; c[0 to last] = {base}[last until k];"),
+                format!("if {base}[last until k] == a {{ n = 1; }}"),
+            ] {
+                let status = run(&body, -1, opt);
+                assert!(trapped(&status), "-O{opt}: {body}: {status:?}");
+            }
+        }
+        // Until 0 of no elements is still empty.
+        let none = "let []i32 e = @s[0 until 0]; for i32 x in e[last until k] { n += 1; }";
+        assert_eq!(run(none, 0, opt).code(), Some(0), "-O{opt}");
+        assert!(trapped(&run(none, -1, opt)), "-O{opt}");
+        // A loop over numbers has no elements to stay within.
+        let numbers = "for i64 x in i until k by -1 { n += 1; }";
+        assert_eq!(run(numbers, -1, opt).code(), Some(3), "-O{opt}");
+    }
+}
+
 #[cfg(feature = "llvm-backend")]
 #[test]
 fn slices_trap_on_runtime_bounds_failures() {

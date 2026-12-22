@@ -303,6 +303,17 @@ impl FnCtxt<'_, '_> {
             Some(direction) => direction.descending,
             None => runs_down,
         };
+        // `last until -1`, as a loop over numbers would be written.
+        if descending
+            && !range.inclusive
+            && let Some(bound) = &constants.1
+            && *bound < BigInt::ZERO
+        {
+            return Err(SemanticError::NegativeUntil {
+                bound: bound.clone(),
+                span: range.end.span,
+            });
+        }
         // A range up from past its end is empty or a trap: never a walk
         // down.
         if !descending
