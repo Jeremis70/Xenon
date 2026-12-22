@@ -11,10 +11,11 @@ use crate::source::Span;
 use crate::types::{Mutability, Type};
 
 use super::literal::{LiteralClass, literal_class};
+use super::overload::Resolved;
 use super::place::{convert, deref_all, deref_to};
 use super::resolve::Decl;
 use super::tuple::tuple_expr;
-use super::{Expectation, FnCtxt, SELF_NAME};
+use super::{Expectation, FnCtxt, LastOf, SELF_NAME};
 
 /// What the context needs of an element or member access `base.x`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -32,6 +33,17 @@ impl FnCtxt<'_, '_> {
     /// Checks the `base` of an element or member access, following every
     /// reference to the aggregate or struct it leads to.
     pub(super) fn check_base(&mut self, base: &ast::Expr, access: Access) -> SemanticResult<Expr> {
+        // A range of elements is no value, but its elements can be reached:
+        // `a[1 until 3][0]` reads `a[1]`.
+        if let Ast::Index {
+            base: inner,
+            indices,
+        } = &base.kind
+            && super::range_place::is_range_place(base)
+        {
+            let inner = self.check_base(inner, access)?;
+            return self.check_index(inner, &indices[0], base.span);
+        }
         Ok(deref_all(match access {
             Access::Place => self.check_place(base)?,
             Access::Value => self.check_expr_raw(base, None)?,
@@ -70,6 +82,13 @@ impl FnCtxt<'_, '_> {
         expr: &ast::Expr,
         expected: Option<&Type>,
     ) -> SemanticResult<Expr> {
+        if let Some(typed) = self
+            .typed_once
+            .get(&(std::ptr::from_ref(expr) as usize, false))
+        {
+            return Ok(typed.clone());
+        }
+        super::EXPRESSION_CHECKS.set(super::EXPRESSION_CHECKS.get() + 1);
         let span = expr.span;
         match &expr.kind {
             Ast::Int(value) => {
@@ -82,6 +101,7 @@ impl FnCtxt<'_, '_> {
                 span,
             }),
             Ast::Address(value) => self.address_literal(value, expected, span),
+            Ast::Str(bytes) => string_literal(bytes, expected, self.speculating, span),
             Ast::Ident(_) | Ast::Deref(_) => self.check_place(expr),
             Ast::Field { base, index } => self.check_field(base, *index, Access::Value, span),
             Ast::Member { base, name, .. } => self.check_member(base, name, Access::Value, span),
@@ -109,9 +129,50 @@ impl FnCtxt<'_, '_> {
                     return Err(SemanticError::MultiIndexAsValue { span });
                 }
                 let base = self.check_base(base, Access::Value)?;
-                self.check_index(base, &indices[0], span)
+                let element = self.check_index(base, &indices[0], span)?;
+                if element.ty == Type::Text {
+                    return Err(SemanticError::TextRangeAsValue { span });
+                }
+                if let Type::Elements(_) = element.ty {
+                    return Err(SemanticError::RangeAsValue { span });
+                }
+                Ok(element)
             }
             Ast::Wildcard => Err(SemanticError::WildcardAsValue { span }),
+            // The last index of the innermost `[]`, a `usize`: a constant
+            // for an array.
+            Ast::Last => match self.lasts.last() {
+                None => Err(SemanticError::LastOutsideBrackets { span }),
+                Some(LastOf::Array(ty, 0)) => Err(SemanticError::LastOfEmpty {
+                    ty: ty.clone(),
+                    span,
+                }),
+                Some(&LastOf::Array(_, len)) => {
+                    self.int_literal(BigInt::from(len - 1), Type::USize, span)
+                }
+                // `length - 1`: no elements trap on the subtraction.
+                Some(LastOf::Length(length)) => {
+                    let one = self.int_literal(BigInt::from(1), Type::USize, span)?;
+                    Ok(super::operator::binary(
+                        crate::middle::ops::BinOp::Sub,
+                        Type::USize,
+                        length.clone(),
+                        one,
+                        span,
+                    ))
+                }
+                Some(LastOf::Elements) => Ok(Expr {
+                    kind: ExprKind::LastIndex { or_zero: false },
+                    ty: Type::USize,
+                    span,
+                }),
+            },
+            // The parser makes ranges only as indices, which
+            // `check_index` takes.
+            Ast::Range(_) => Err(SemanticError::NotSupportedYet {
+                what: "a range here",
+                span,
+            }),
             // `(x)` is `x`, but `(net)` is a module used as a value.
             Ast::Group(inner) => self.check_expr_raw(inner, expected),
             Ast::AddressOf(operand) => {
@@ -242,15 +303,27 @@ impl FnCtxt<'_, '_> {
         rhs: &ast::Expr,
         expected: Option<&Type>,
     ) -> SemanticResult<(Expr, Expr)> {
+        self.check_pair_with(lhs, rhs, expected, Type::clone)
+    }
+
+    /// [`check_pair`](Self::check_pair), where the type one operand gives
+    /// the other is `context` of its own type.
+    pub(super) fn check_pair_with(
+        &mut self,
+        lhs: &ast::Expr,
+        rhs: &ast::Expr,
+        expected: Option<&Type>,
+        context: impl Fn(&Type) -> Type,
+    ) -> SemanticResult<(Expr, Expr)> {
         match (needs_context(lhs), needs_context(rhs)) {
             (false, true) => {
                 let lhs = self.check_expr(lhs, expected)?;
-                let rhs = self.check_expr(rhs, Some(&lhs.ty))?;
+                let rhs = self.check_expr(rhs, Some(&context(&lhs.ty)))?;
                 Ok((lhs, rhs))
             }
             (true, false) => {
                 let rhs = self.check_expr(rhs, expected)?;
-                let lhs = self.check_expr(lhs, Some(&rhs.ty))?;
+                let lhs = self.check_expr(lhs, Some(&context(&rhs.ty)))?;
                 Ok((lhs, rhs))
             }
             _ => Ok((
@@ -266,6 +339,12 @@ impl FnCtxt<'_, '_> {
     /// `*T` must be dereferenced with an explicit `*p`, and a reference is
     /// never: it dereferences automatically.
     pub(super) fn check_place(&mut self, expr: &ast::Expr) -> SemanticResult<Expr> {
+        if let Some(typed) = self
+            .typed_once
+            .get(&(std::ptr::from_ref(expr) as usize, true))
+        {
+            return Ok(typed.clone());
+        }
         let span = expr.span;
         match &expr.kind {
             Ast::Group(inner) => self.check_place(inner),
@@ -293,6 +372,15 @@ impl FnCtxt<'_, '_> {
                 let raw = self.check_expr_raw(operand, None)?;
                 let refers = matches!(raw.ty, Type::Reference(..));
                 let pointer = deref_all(raw);
+                if pointer.ty.is_view() {
+                    return Err(SemanticError::DerefOfReference {
+                        what: match &operand.kind {
+                            Ast::Ident(name) => format!("`{name}`"),
+                            _ => "this".to_owned(),
+                        },
+                        span,
+                    });
+                }
                 let Some(pointee) = pointer.ty.pointee().cloned() else {
                     if refers {
                         let what = match &operand.kind {
@@ -349,6 +437,12 @@ impl FnCtxt<'_, '_> {
         span: Span,
     ) -> SemanticResult<Expr> {
         let ty = match expected {
+            Some(ty) if ty.is_view() => {
+                return Err(SemanticError::AddressLiteralAsView {
+                    ty: ty.clone(),
+                    span,
+                });
+            }
             Some(ty) if ty.is_indirect() => ty.clone(),
             _ => return Err(SemanticError::AddressLiteralWithoutPointerType { span }),
         };
@@ -441,7 +535,10 @@ impl FnCtxt<'_, '_> {
                     span,
                 })
             }
-            Some(Decl::Fn(callee)) => self.call(callee, name, None, args, span),
+            Some(Decl::Fn(set)) => {
+                let resolved = self.resolve_overload(&set, name, false, args, span)?;
+                self.call_resolved(resolved, name, None, args, span)
+            }
             Some(Decl::Module(_)) => Err(SemanticError::ModuleNotValue {
                 name: name.to_owned(),
                 what: "a function",
@@ -477,6 +574,21 @@ impl FnCtxt<'_, '_> {
         args: &[ast::Expr],
         span: Span,
     ) -> SemanticResult<Expr> {
+        let typed = args.iter().map(|_| None).collect();
+        self.call_resolved(Resolved { callee, typed }, name, receiver, args, span)
+    }
+
+    /// [`Self::call`] of the function overload resolution picked, with
+    /// the arguments it already typed.
+    pub(super) fn call_resolved(
+        &mut self,
+        resolved: Resolved,
+        name: &str,
+        receiver: Option<Expr>,
+        args: &[ast::Expr],
+        span: Span,
+    ) -> SemanticResult<Expr> {
+        let Resolved { callee, typed } = resolved;
         let globals = self.globals;
         let signature = &globals.signatures[callee];
         let params = &signature.params[usize::from(receiver.is_some())..];
@@ -490,8 +602,11 @@ impl FnCtxt<'_, '_> {
         }
         let mut checked = Vec::with_capacity(signature.params.len());
         checked.extend(receiver);
-        for (arg, param_ty) in args.iter().zip(params) {
-            let mut arg = self.check_expr_has_type(arg, param_ty)?;
+        for ((arg, typed), param_ty) in args.iter().zip(typed).zip(params) {
+            let mut arg = match typed {
+                Some(arg) => self.coerce(arg, param_ty)?,
+                None => self.check_expr_has_type(arg, param_ty)?,
+            };
             // An `@place` passed to a `&mut` parameter is two-phase, like a
             // receiver: the arguments after it may still read the place.
             if let ExprKind::AddressOf {
@@ -522,7 +637,7 @@ impl FnCtxt<'_, '_> {
 /// context, or a conditional expression whose branches both do.
 pub(super) fn needs_context(expr: &ast::Expr) -> bool {
     match &expr.kind {
-        Ast::Address(_) | Ast::AddressOf(_) => true,
+        Ast::Address(_) | Ast::AddressOf(_) | Ast::Str(_) => true,
         Ast::Tuple(elems) => elems.iter().any(needs_context),
         Ast::Array(elems) => elems.iter().all(needs_context),
         Ast::IfElse {
@@ -558,6 +673,60 @@ pub(super) fn if_else(
         },
         span,
     })
+}
+
+/// A string literal, typed by its destination: `[]u8` holds any bytes, a
+/// `[N]u8` copies exactly `N`, and anything else gets the default type,
+/// `str`, which must be valid UTF-8.
+fn string_literal(
+    bytes: &[u8],
+    expected: Option<&Type>,
+    speculating: bool,
+    span: Span,
+) -> SemanticResult<Expr> {
+    let byte = Type::UInt(8);
+    let literal = |ty: Type| Expr {
+        kind: ExprKind::Literal(Literal::Bytes(bytes.into())),
+        ty,
+        span,
+    };
+    match expected {
+        Some(Type::Array(elem, len)) if **elem == byte => {
+            if bytes.len() != *len as usize {
+                return Err(SemanticError::StringLengthMismatch {
+                    expected: *len,
+                    found: bytes.len(),
+                    span,
+                });
+            }
+            // A copy of the bytes, which the array owns.
+            let elems = bytes
+                .iter()
+                .map(|&value| Expr {
+                    kind: ExprKind::Literal(Literal::Int(value.into())),
+                    ty: byte.clone(),
+                    span,
+                })
+                .collect();
+            Ok(Expr {
+                kind: ExprKind::Array(elems),
+                ty: Type::Array(Box::new(byte), *len),
+                span,
+            })
+        }
+        Some(ty) if ty.as_slice() == Some((&byte, Mutability::Not)) => Ok(literal(ty.clone())),
+        Some(ty) if ty.as_slice() == Some((&byte, Mutability::Mut)) => {
+            Err(SemanticError::StringLiteralNotMutable { span })
+        }
+        _ => match std::str::from_utf8(bytes) {
+            Ok(_) => Ok(literal(Type::str())),
+            Err(_) if speculating => Ok(literal(Type::str())),
+            Err(error) => Err(SemanticError::StringNotUtf8 {
+                byte: bytes[error.valid_up_to()],
+                span,
+            }),
+        },
+    }
 }
 
 fn float_literal(value: f64, expected: Option<&Type>, span: Span) -> Expr {

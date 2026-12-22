@@ -1,15 +1,15 @@
 //! Lowering of expressions in each category: place, operand, rvalue, and
 //! into a destination.
 
-use crate::middle::ops::{BinOp, UnOp};
+use crate::middle::ops::{BinOp, CastKind, UnOp};
 use crate::middle::thir::visit::{Visitor, walk_expr};
-use crate::middle::thir::{Expr, ExprKind, Literal, LogicalOp};
+use crate::middle::thir::{EmptyWalk, Expr, ExprKind, Literal, LogicalOp, RangeEnd};
 use crate::source::Span;
 use crate::types::Type;
 
 use super::super::{
-    AggregateKind, AssertKind, BasicBlock, Constant, Local, LocalDecl, Operand, Place, Rvalue,
-    TerminatorKind,
+    AggregateKind, AssertKind, BasicBlock, Constant, Local, LocalDecl, Operand, Place,
+    ProjectionElem, Rvalue, TerminatorKind,
 };
 use super::{Builder, Flow, LowerErrorKind, LowerResult};
 
@@ -36,7 +36,13 @@ impl Builder<'_> {
                 let (block, base) = unpack!(self.as_place(block, base));
                 Ok(Flow::Continue(block, base.field(*index)))
             }
-            ExprKind::Index { base, index } => self.index_place(block, base, index, expr.span),
+            ExprKind::Index { base, index } => {
+                self.index_place(block, base, index, expr.span, false)
+            }
+            ExprKind::Range { .. } => self.range_place(block, expr, false, EmptyWalk::Hull),
+            // The place of a walk is the range it lies in, which a `for`
+            // loop over it refers to.
+            ExprKind::Walk { hull, empty, .. } => self.range_place(block, hull, false, *empty),
             _ => {
                 let (block, temp) = unpack!(self.as_temp(block, expr));
                 Ok(Flow::Continue(block, temp.into()))
@@ -66,7 +72,10 @@ impl Builder<'_> {
                 let (block, base) = unpack!(self.as_stable_place(block, base));
                 Ok(Flow::Continue(block, base.field(*index)))
             }
-            ExprKind::Index { base, index } => self.index_place(block, base, index, expr.span),
+            ExprKind::Index { base, index } => {
+                self.index_place(block, base, index, expr.span, true)
+            }
+            ExprKind::Range { .. } => self.range_place(block, expr, true, EmptyWalk::Hull),
             _ => self.as_place(block, expr),
         }
     }
@@ -79,6 +88,19 @@ impl Builder<'_> {
                 block,
                 Operand::constant(constant(literal, expr)),
             )),
+            // The pointer is read, though its value is not used.
+            ExprKind::ArrayLength { pointer, length } => {
+                let (block, pointer) = unpack!(self.as_operand(block, pointer));
+                let address = self.cfg.new_temp(Type::USize, expr.span);
+                self.cfg.push_assign(
+                    block,
+                    self.source_info(expr.span),
+                    address.into(),
+                    Rvalue::Cast(CastKind::PtrToInt, pointer, Type::USize),
+                );
+                let length = Constant::int(length.clone(), Type::USize);
+                Ok(Flow::Continue(block, Operand::constant(length)))
+            }
             ExprKind::Binding(_)
             | ExprKind::Deref(_)
             | ExprKind::Field { .. }
@@ -137,12 +159,92 @@ impl Builder<'_> {
     pub(super) fn as_rvalue(&mut self, block: BasicBlock, expr: &Expr) -> LowerResult<Rvalue> {
         let (block, rvalue) = match &expr.kind {
             ExprKind::Literal(_)
+            | ExprKind::ArrayLength { .. }
             | ExprKind::Binding(_)
             | ExprKind::Deref(_)
             | ExprKind::Field { .. }
             | ExprKind::Index { .. } => {
                 let (block, operand) = unpack!(self.as_operand(block, expr));
                 (block, Rvalue::Use(operand))
+            }
+            ExprKind::Range { .. } | ExprKind::Walk { .. } => {
+                return Err(LowerErrorKind::ElementsAsValue(expr.ty.clone()));
+            }
+            &ExprKind::LastIndex { or_zero } => {
+                let (place, ty) = self
+                    .brackets
+                    .last()
+                    .cloned()
+                    .ok_or(LowerErrorKind::LastOutsideBrackets)?;
+                let (block, len) = unpack!(self.elements_len(block, &place, &ty, expr.span));
+                let source_info = self.source_info(expr.span);
+                if or_zero {
+                    // `len - 1`, or 0 of no elements.
+                    let index = self.cfg.new_temp(Type::USize, expr.span);
+                    let zero = Operand::constant(Constant::int(0, Type::USize));
+                    self.cfg.push_assign(
+                        block,
+                        source_info,
+                        index.into(),
+                        Rvalue::Use(zero.clone()),
+                    );
+                    let empty = self.cfg.new_temp(Type::Bool, expr.span);
+                    self.cfg.push_assign(
+                        block,
+                        source_info,
+                        empty.into(),
+                        Rvalue::binary(BinOp::Eq, len.clone(), zero),
+                    );
+                    let some = self.cfg.new_block();
+                    let next = self.cfg.new_block();
+                    self.switch_bool(block, Operand::Copy(empty.into()), next, some, expr.span);
+                    self.cfg.push_assign(
+                        some,
+                        source_info,
+                        index.into(),
+                        Rvalue::binary(
+                            BinOp::Sub,
+                            len,
+                            Operand::constant(Constant::int(1, Type::USize)),
+                        ),
+                    );
+                    self.cfg
+                        .terminate(some, source_info, TerminatorKind::Goto { target: next });
+                    return Ok(Flow::Continue(
+                        next,
+                        Rvalue::Use(Operand::Copy(index.into())),
+                    ));
+                }
+                let nonempty = self.cfg.new_temp(Type::Bool, expr.span);
+                self.cfg.push_assign(
+                    block,
+                    source_info,
+                    nonempty.into(),
+                    Rvalue::binary(
+                        BinOp::Ne,
+                        len.clone(),
+                        Operand::constant(Constant::int(0, Type::USize)),
+                    ),
+                );
+                let next = self.cfg.new_block();
+                self.cfg.terminate(
+                    block,
+                    source_info,
+                    TerminatorKind::Assert {
+                        cond: Operand::Copy(nonempty.into()),
+                        expected: true,
+                        kind: AssertKind::LastOfEmpty,
+                        target: next,
+                    },
+                );
+                (
+                    next,
+                    Rvalue::binary(
+                        BinOp::Sub,
+                        len,
+                        Operand::constant(Constant::int(1, Type::USize)),
+                    ),
+                )
             }
             ExprKind::Tuple(elems) => {
                 let (block, operands) = unpack!(self.as_operands(block, elems));
@@ -183,6 +285,12 @@ impl Builder<'_> {
             }
             ExprKind::Binary { op, lhs, rhs } if lhs.ty.is_aggregate() => {
                 unpack!(self.tuple_comparison(block, *op, lhs, rhs, expr.span))
+            }
+            ExprKind::Binary { op, lhs, rhs } if lhs.ty.is_unsized() => {
+                unpack!(self.walk_comparison(block, *op, lhs, rhs, expr.span))
+            }
+            ExprKind::Binary { op, lhs, rhs } if lhs.ty.is_slice() => {
+                unpack!(self.slice_comparison(block, *op, lhs, rhs, expr.span))
             }
             ExprKind::Unary { op, operand } => {
                 let (block, operand) = unpack!(self.as_operand(block, operand));
@@ -226,68 +334,466 @@ impl Builder<'_> {
         Ok(Flow::Continue(block, Rvalue::binary(op, lhs, rhs)))
     }
 
+    /// Lowers `base[index]` to a place, after checking that the index lies
+    /// within `base`. A `stable` place is an assignment target: see
+    /// [`Self::as_stable_place`].
     fn index_place(
         &mut self,
         block: BasicBlock,
         base: &Expr,
         index: &Expr,
         span: Span,
+        stable: bool,
     ) -> LowerResult<Place> {
-        let Type::Array(_, len) = &base.ty else {
+        if base.ty.elem_ty().is_none() {
             return Err(LowerErrorKind::MalformedArray(base.ty.clone()));
-        };
-        let (block, base) = unpack!(self.as_stable_place(block, base));
-        let (block, local) = unpack!(self.as_temp(block, index));
+        }
+        // An index that may change what the base is reached through comes
+        // after the base: the base is kept as it was.
+        let stable = stable || has_side_effects(index);
+        let (block, base_place) = unpack!(self.base_place(block, base, stable));
+        self.brackets.push((base_place.clone(), base.ty.clone()));
+        let index_temp = self.as_temp(block, index);
+        self.brackets.pop();
+        let (block, local) = unpack!(index_temp);
         let operand = Operand::Copy(local.into());
+        let (block, len) =
+            unpack!(self.elements_len_as(block, &base_place, &base.ty, &index.ty, span));
+        let mut conditions = vec![(BinOp::Lt, operand.clone(), len)];
+        if index.ty.is_signed_integer() {
+            conditions.push((
+                BinOp::Ge,
+                operand,
+                Operand::constant(Constant::int(0, index.ty.clone())),
+            ));
+        }
+        // No index is within an empty array.
+        if matches!(base.ty, Type::Array(_, 0)) {
+            conditions = vec![(
+                BinOp::Ne,
+                Operand::constant(Constant::bool(true)),
+                Operand::constant(Constant::bool(true)),
+            )];
+        }
+        let next = self.assert_all(block, conditions, AssertKind::BoundsCheck, span);
+        Ok(Flow::Continue(next, base_place.index(local)))
+    }
+
+    /// Lowers the range `base[start ..]` of elements to a place, after
+    /// checking that it lies within `base` and does not end before it
+    /// starts.
+    ///
+    /// `empty` says what a walk down allows beyond that: see [`EmptyWalk`].
+    pub(super) fn range_place(
+        &mut self,
+        block: BasicBlock,
+        range: &Expr,
+        stable: bool,
+        empty: EmptyWalk,
+    ) -> LowerResult<Place> {
+        let span = range.span;
+        let ExprKind::Range {
+            base,
+            start,
+            end,
+            end_first,
+        } = &range.kind
+        else {
+            return Err(LowerErrorKind::ElementsAsValue(range.ty.clone()));
+        };
+        if base.ty.elem_ty().is_none() {
+            return Err(LowerErrorKind::MalformedArray(base.ty.clone()));
+        }
+        let ty = start.ty.clone();
+        let zero = || Operand::constant(Constant::int(0, ty.clone()));
+        // As for an index: bounds come after the base.
+        let stable = stable
+            || has_side_effects(start)
+            || matches!(end, RangeEnd::Exclusive(end) | RangeEnd::Inclusive(end)
+                if has_side_effects(end));
+        let (block, base_place) = unpack!(self.base_place(block, base, stable));
+        self.brackets.push((base_place.clone(), base.ty.clone()));
+        let bounds = self.range_bounds(block, start, end, *end_first);
+        self.brackets.pop();
+        let end_kind = end;
+        let (block, (start, end)) = unpack!(bounds);
+        let (mut block, len) =
+            unpack!(self.elements_len_as(block, &base_place, &base.ty, &ty, span));
+        // `s until e` down starts at `e + 1`: `e` is a bound too, so it is
+        // not negative, though no element below 0 would be reached.
+        if empty == EmptyWalk::Until && ty.is_signed_integer() {
+            let one = Operand::constant(Constant::int(1, ty.clone()));
+            block = self.assert_all(
+                block,
+                vec![(BinOp::Ge, Operand::Copy(start.into()), one)],
+                AssertKind::RangeCheck,
+                span,
+            );
+        }
+        // An array has elements: `last` of none is refused before.
+        // `last until e` down, the hull `e + 1` to the end: `e` at the end
+        // is an empty range there, not a start past it.
+        if empty == EmptyWalk::Until && end.is_none() {
+            let source_info = self.source_info(span);
+            let bound = self.cfg.new_temp(ty.clone(), span);
+            self.cfg.push_assign(
+                block,
+                source_info,
+                bound.into(),
+                Rvalue::binary(
+                    BinOp::Sub,
+                    Operand::Copy(start.into()),
+                    Operand::constant(Constant::int(1, ty.clone())),
+                ),
+            );
+            let at_end = self.cfg.new_temp(Type::Bool, span);
+            self.cfg.push_assign(
+                block,
+                source_info,
+                at_end.into(),
+                Rvalue::binary(BinOp::Eq, Operand::Copy(bound.into()), len.clone()),
+            );
+            let clamp = self.cfg.new_block();
+            let next = self.cfg.new_block();
+            self.switch_bool(block, Operand::Copy(at_end.into()), clamp, next, span);
+            self.cfg.push_assign(
+                clamp,
+                source_info,
+                start.into(),
+                Rvalue::Use(Operand::Copy(bound.into())),
+            );
+            self.cfg
+                .terminate(clamp, source_info, TerminatorKind::Goto { target: next });
+            block = next;
+        }
+        let text_len = (base.ty == Type::Text).then(|| len.clone());
+        let start_operand = Operand::Copy(start.into());
+        let mut conditions = Vec::new();
+        if ty.is_signed_integer() {
+            conditions.push((BinOp::Ge, start_operand.clone(), zero()));
+        }
+        let (block, end) = match end {
+            // `s until e` down, the hull `e + 1 to s`: at the end of the
+            // elements, `s` must equal `e`, and the range is empty there.
+            Some((end, true)) if empty == EmptyWalk::Until => {
+                let source_info = self.source_info(span);
+                let end_operand = Operand::Copy(end.into());
+                let one = Operand::constant(Constant::int(1, ty.clone()));
+                let after = self.cfg.new_temp(ty.clone(), span);
+                let at_end = self.cfg.new_temp(Type::Bool, span);
+                self.cfg.push_assign(
+                    block,
+                    source_info,
+                    at_end.into(),
+                    Rvalue::binary(BinOp::Eq, end_operand.clone(), len.clone()),
+                );
+                let edge = self.cfg.new_block();
+                let inside = self.cfg.new_block();
+                let join = self.cfg.new_block();
+                self.switch_bool(block, Operand::Copy(at_end.into()), edge, inside, span);
+                // At the end: `e + 1` is past `s` by one, and the range
+                // starts and ends at `s`. `e + 1` is at least one.
+                let other = self.cfg.new_temp(ty.clone(), span);
+                self.cfg.push_assign(
+                    edge,
+                    source_info,
+                    other.into(),
+                    Rvalue::binary(BinOp::Sub, start_operand.clone(), one.clone()),
+                );
+                let edge = self.assert_all(
+                    edge,
+                    vec![(BinOp::Eq, Operand::Copy(other.into()), end_operand.clone())],
+                    AssertKind::RangeCheck,
+                    span,
+                );
+                self.cfg.push_assign(
+                    edge,
+                    source_info,
+                    start.into(),
+                    Rvalue::Use(end_operand.clone()),
+                );
+                self.cfg.push_assign(
+                    edge,
+                    source_info,
+                    after.into(),
+                    Rvalue::Use(end_operand.clone()),
+                );
+                self.cfg
+                    .terminate(edge, source_info, TerminatorKind::Goto { target: join });
+                // Within: as any `to`.
+                let mut first = vec![(BinOp::Lt, end_operand.clone(), len)];
+                if ty.is_signed_integer() {
+                    first.push((BinOp::Ge, end_operand.clone(), zero()));
+                }
+                let inside = self.assert_all(inside, first, AssertKind::RangeCheck, span);
+                self.cfg.push_assign(
+                    inside,
+                    source_info,
+                    after.into(),
+                    Rvalue::binary(BinOp::Add, end_operand, one),
+                );
+                self.cfg
+                    .terminate(inside, source_info, TerminatorKind::Goto { target: join });
+                (join, after)
+            }
+            Some((end, true)) => {
+                // `to end`: `end` is an index, and `end + 1` cannot
+                // overflow once it is below the length.
+                let end_operand = Operand::Copy(end.into());
+                let mut first = vec![(BinOp::Lt, end_operand.clone(), len)];
+                if ty.is_signed_integer() {
+                    first.push((BinOp::Ge, end_operand.clone(), zero()));
+                }
+                let block = self.assert_all(block, first, AssertKind::RangeCheck, span);
+                let after = self.cfg.new_temp(ty.clone(), span);
+                self.cfg.push_assign(
+                    block,
+                    self.source_info(span),
+                    after.into(),
+                    Rvalue::binary(
+                        BinOp::Add,
+                        end_operand,
+                        Operand::constant(Constant::int(1, ty.clone())),
+                    ),
+                );
+                (block, after)
+            }
+            Some((end, false)) => {
+                conditions.push((BinOp::Le, Operand::Copy(end.into()), len));
+                (block, end)
+            }
+            None => {
+                let end = self.cfg.new_temp(ty.clone(), span);
+                self.cfg
+                    .push_assign(block, self.source_info(span), end.into(), Rvalue::Use(len));
+                (block, end)
+            }
+        };
+        conditions.push((BinOp::Le, start_operand, Operand::Copy(end.into())));
+        let mut next = self.assert_all(block, conditions, AssertKind::RangeCheck, span);
+        // A `str` is cut only between characters. The end of the text is
+        // between characters, so `to last` needs no check.
+        if let Some(len) = text_len {
+            next = self.assert_char_boundary(next, &base_place, start, &len, span);
+            if !matches!(end_kind, RangeEnd::Length) {
+                next = self.assert_char_boundary(next, &base_place, end, &len, span);
+            }
+        }
+        let mut place = base_place;
+        place
+            .projection
+            .push(ProjectionElem::Subrange { start, end });
+        Ok(Flow::Continue(next, place))
+    }
+
+    /// Asserts that `cut`, at most `len`, is between two characters of the
+    /// text at `text`: at its end, or at a byte that starts a character
+    /// (not `0b10xxxxxx`). Returns the block after the check.
+    fn assert_char_boundary(
+        &mut self,
+        block: BasicBlock,
+        text: &Place,
+        cut: Local,
+        len: &Operand,
+        span: Span,
+    ) -> BasicBlock {
         let source_info = self.source_info(span);
-        let upper = self.cfg.new_temp(Type::Bool, span);
+        let at_end = self.cfg.new_temp(Type::Bool, span);
         self.cfg.push_assign(
             block,
             source_info,
-            upper.into(),
+            at_end.into(),
+            Rvalue::binary(BinOp::Eq, Operand::Copy(cut.into()), len.clone()),
+        );
+        let check = self.cfg.new_block();
+        let next = self.cfg.new_block();
+        self.switch_bool(block, Operand::Copy(at_end.into()), next, check, span);
+        let byte = Operand::Copy(text.clone().index(cut));
+        let high = self.cfg.new_temp(Type::UInt(8), span);
+        self.cfg.push_assign(
+            check,
+            source_info,
+            high.into(),
             Rvalue::binary(
-                BinOp::Lt,
-                operand.clone(),
-                Operand::constant(Constant::int(*len, index.ty.clone())),
+                BinOp::BitAnd,
+                byte,
+                Operand::constant(Constant::int(0xC0, Type::UInt(8))),
             ),
         );
-        let mut valid = Operand::Copy(upper.into());
-        if index.ty.is_signed_integer() {
-            let lower = self.cfg.new_temp(Type::Bool, span);
-            self.cfg.push_assign(
-                block,
-                source_info,
-                lower.into(),
-                Rvalue::binary(
-                    BinOp::Ge,
-                    operand,
-                    Operand::constant(Constant::int(0, index.ty.clone())),
-                ),
-            );
-            let both = self.cfg.new_temp(Type::Bool, span);
-            self.cfg.push_assign(
-                block,
-                source_info,
-                both.into(),
-                Rvalue::binary(BinOp::BitAnd, valid, Operand::Copy(lower.into())),
-            );
-            valid = Operand::Copy(both.into());
+        let after = self.assert_all(
+            check,
+            vec![(
+                BinOp::Ne,
+                Operand::Copy(high.into()),
+                Operand::constant(Constant::int(0x80, Type::UInt(8))),
+            )],
+            AssertKind::CharBoundary,
+            span,
+        );
+        self.cfg
+            .terminate(after, source_info, TerminatorKind::Goto { target: next });
+        next
+    }
+
+    /// The place of the array or elements an index or range is taken of.
+    fn base_place(&mut self, block: BasicBlock, base: &Expr, stable: bool) -> LowerResult<Place> {
+        if stable {
+            self.as_stable_place(block, base)
+        } else {
+            self.as_place(block, base)
         }
-        if *len == 0 {
-            valid = Operand::constant(Constant::bool(false));
+    }
+
+    /// Lowers the bounds of a range into temporaries: the start, and the
+    /// end with whether it is inclusive, unless the range runs to the end.
+    fn range_bounds(
+        &mut self,
+        block: BasicBlock,
+        start: &Expr,
+        end: &RangeEnd,
+        end_first: bool,
+    ) -> LowerResult<(Local, Option<(Local, bool)>)> {
+        let (end, inclusive) = match end {
+            RangeEnd::Exclusive(end) => (Some(&**end), false),
+            RangeEnd::Inclusive(end) => (Some(&**end), true),
+            RangeEnd::Length => (None, false),
+        };
+        let (block, first) = match end {
+            Some(end) if end_first => {
+                let (block, local) = unpack!(self.as_temp(block, end));
+                (block, Some(local))
+            }
+            _ => (block, None),
+        };
+        let (block, start) = unpack!(self.as_temp(block, start));
+        let (block, end) = match (end, first) {
+            (_, Some(local)) => (block, Some((local, inclusive))),
+            (Some(end), None) => {
+                let (block, local) = unpack!(self.as_temp(block, end));
+                (block, Some((local, inclusive)))
+            }
+            (None, _) => (block, None),
+        };
+        Ok(Flow::Continue(block, (start, end)))
+    }
+
+    /// The number of elements of `place`, of type `ty`, as a `usize`.
+    pub(super) fn elements_len(
+        &mut self,
+        block: BasicBlock,
+        place: &Place,
+        ty: &Type,
+        span: Span,
+    ) -> LowerResult<Operand> {
+        if let Type::Array(_, len) = ty {
+            return Ok(Flow::Continue(
+                block,
+                Operand::constant(Constant::int(*len, Type::USize)),
+            ));
+        }
+        let source_info = self.source_info(span);
+        let mut outer = place.clone();
+        let rvalue = match outer.projection.pop() {
+            Some(ProjectionElem::Deref) => {
+                Rvalue::Cast(CastKind::SliceLength, Operand::Copy(outer), Type::USize)
+            }
+            Some(ProjectionElem::Subrange { start, end }) => {
+                let bound = self.cfg.local_ty(start).clone();
+                let count = self.cfg.new_temp(bound, span);
+                self.cfg.push_assign(
+                    block,
+                    source_info,
+                    count.into(),
+                    Rvalue::binary(
+                        BinOp::Sub,
+                        Operand::Copy(end.into()),
+                        Operand::Copy(start.into()),
+                    ),
+                );
+                Rvalue::Cast(CastKind::IntToInt, Operand::Copy(count.into()), Type::USize)
+            }
+            _ => return Err(LowerErrorKind::MalformedArray(ty.clone())),
+        };
+        let len = self.cfg.new_temp(Type::USize, span);
+        self.cfg.push_assign(block, source_info, len.into(), rvalue);
+        Ok(Flow::Continue(block, Operand::Copy(len.into())))
+    }
+
+    /// [`Self::elements_len`] as a value of the integer type `ty`, which
+    /// holds every `usize`.
+    fn elements_len_as(
+        &mut self,
+        block: BasicBlock,
+        place: &Place,
+        ty: &Type,
+        index_ty: &Type,
+        span: Span,
+    ) -> LowerResult<Operand> {
+        if let Type::Array(_, len) = ty {
+            return Ok(Flow::Continue(
+                block,
+                Operand::constant(Constant::int(*len, index_ty.clone())),
+            ));
+        }
+        let (block, len) = unpack!(self.elements_len(block, place, ty, span));
+        if *index_ty == Type::USize {
+            return Ok(Flow::Continue(block, len));
+        }
+        let wide = self.cfg.new_temp(index_ty.clone(), span);
+        self.cfg.push_assign(
+            block,
+            self.source_info(span),
+            wide.into(),
+            Rvalue::Cast(CastKind::IntToInt, len, index_ty.clone()),
+        );
+        Ok(Flow::Continue(block, Operand::Copy(wide.into())))
+    }
+
+    /// Asserts that every comparison of `conditions` holds, failing with
+    /// `kind`; returns the block after the check.
+    pub(super) fn assert_all(
+        &mut self,
+        block: BasicBlock,
+        conditions: Vec<(BinOp, Operand, Operand)>,
+        kind: AssertKind,
+        span: Span,
+    ) -> BasicBlock {
+        let source_info = self.source_info(span);
+        let mut valid: Option<Operand> = None;
+        for (op, lhs, rhs) in conditions {
+            let holds = self.cfg.new_temp(Type::Bool, span);
+            self.cfg.push_assign(
+                block,
+                source_info,
+                holds.into(),
+                Rvalue::binary(op, lhs, rhs),
+            );
+            valid = Some(match valid {
+                None => Operand::Copy(holds.into()),
+                Some(before) => {
+                    let both = self.cfg.new_temp(Type::Bool, span);
+                    self.cfg.push_assign(
+                        block,
+                        source_info,
+                        both.into(),
+                        Rvalue::binary(BinOp::BitAnd, before, Operand::Copy(holds.into())),
+                    );
+                    Operand::Copy(both.into())
+                }
+            });
         }
         let next = self.cfg.new_block();
         self.cfg.terminate(
             block,
             source_info,
             TerminatorKind::Assert {
-                cond: valid,
+                cond: valid.unwrap_or_else(|| Operand::constant(Constant::bool(true))),
                 expected: true,
-                kind: AssertKind::BoundsCheck,
+                kind,
                 target: next,
             },
         );
-        Ok(Flow::Continue(next, base.index(local)))
+        next
     }
 
     /// Lowers `lhs == rhs` or `lhs != rhs` on aggregates of the same type.
@@ -319,6 +825,77 @@ impl Builder<'_> {
         ))
     }
 
+    /// Lowers `lhs == rhs` or `lhs != rhs` on slices: equal when they have
+    /// the same length and equal elements, compared only when the lengths
+    /// match.
+    fn slice_comparison(
+        &mut self,
+        block: BasicBlock,
+        op: BinOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> LowerResult<Rvalue> {
+        let (elem, _) = lhs
+            .ty
+            .as_slice()
+            .ok_or_else(|| LowerErrorKind::MalformedArray(lhs.ty.clone()))?;
+        let elem = elem.clone();
+        let source_info = self.source_info(span);
+        let (block, lhs) = unpack!(self.as_temp(block, lhs));
+        let (block, rhs) = unpack!(self.as_temp(block, rhs));
+        let length = |builder: &mut Self, slice: Local| {
+            let len = builder.cfg.new_temp(Type::USize, span);
+            builder.cfg.push_assign(
+                block,
+                source_info,
+                len.into(),
+                Rvalue::Cast(
+                    CastKind::SliceLength,
+                    Operand::Copy(slice.into()),
+                    Type::USize,
+                ),
+            );
+            len
+        };
+        let lhs_len = length(self, lhs);
+        let rhs_len = length(self, rhs);
+        let equal = self.cfg.new_temp(Type::Bool, span);
+        self.cfg.push_assign(
+            block,
+            source_info,
+            equal.into(),
+            Rvalue::binary(
+                BinOp::Eq,
+                Operand::Copy(lhs_len.into()),
+                Operand::Copy(rhs_len.into()),
+            ),
+        );
+        let compare = self.cfg.new_block();
+        let exit = self.cfg.new_block();
+        self.switch_bool(block, Operand::Copy(equal.into()), compare, exit, span);
+        let (compared, elements) = unpack!(self.array_elements_equal(
+            compare,
+            Place::from(lhs).deref(),
+            Place::from(rhs).deref(),
+            &elem,
+            Operand::Copy(lhs_len.into()),
+            span,
+        ));
+        self.cfg
+            .push_assign(compared, source_info, equal.into(), Rvalue::Use(elements));
+        self.cfg
+            .terminate(compared, source_info, TerminatorKind::Goto { target: exit });
+        let equal = Operand::Copy(equal.into());
+        Ok(Flow::Continue(
+            exit,
+            match op {
+                BinOp::Ne => Rvalue::UnaryOp(UnOp::Not, equal),
+                _ => Rvalue::Use(equal),
+            },
+        ))
+    }
+
     /// A place holding the fully evaluated aggregate `expr`: the place itself
     /// if it is one and no later evaluation can change it (`snapshot` is
     /// false), otherwise a temporary.
@@ -341,7 +918,7 @@ impl Builder<'_> {
 
     /// Compares the values of type `ty` at `lhs` and `rhs`, element by
     /// element for tuples, structs, and arrays, and returns the `bool` result.
-    fn elements_equal(
+    pub(super) fn elements_equal(
         &mut self,
         mut block: BasicBlock,
         lhs: Place,
@@ -359,7 +936,8 @@ impl Builder<'_> {
             ));
         }
         if let Type::Array(elem, len) = ty {
-            return self.array_elements_equal(block, lhs, rhs, elem, *len, span);
+            let len = Operand::constant(Constant::int(*len, Type::UInt(32)));
+            return self.array_elements_equal(block, lhs, rhs, elem, len, span);
         }
         let Some(elems) = self.structs.field_tys(ty) else {
             let equal = self.cfg.new_temp(Type::Bool, span);
@@ -403,17 +981,21 @@ impl Builder<'_> {
         lhs: Place,
         rhs: Place,
         elem: &Type,
-        len: u32,
+        len: Operand,
         span: Span,
     ) -> LowerResult<Operand> {
         let source_info = self.source_info(span);
-        let index = self.cfg.new_temp(Type::UInt(32), span);
+        let index_ty = match &len {
+            Operand::Constant(constant) => constant.ty.clone(),
+            Operand::Copy(_) => Type::USize,
+        };
+        let index = self.cfg.new_temp(index_ty.clone(), span);
         let all_equal = self.cfg.new_temp(Type::Bool, span);
         self.cfg.push_assign(
             block,
             source_info,
             index.into(),
-            Rvalue::Use(Operand::constant(Constant::int(0, Type::UInt(32)))),
+            Rvalue::Use(Operand::constant(Constant::int(0, index_ty.clone()))),
         );
         self.cfg.push_assign(
             block,
@@ -431,11 +1013,7 @@ impl Builder<'_> {
             head,
             source_info,
             in_bounds.into(),
-            Rvalue::binary(
-                BinOp::Lt,
-                Operand::Copy(index.into()),
-                Operand::constant(Constant::int(len, Type::UInt(32))),
-            ),
+            Rvalue::binary(BinOp::Lt, Operand::Copy(index.into()), len),
         );
         self.switch_bool(head, Operand::Copy(in_bounds.into()), body, exit, span);
         let (body, equal) =
@@ -446,7 +1024,8 @@ impl Builder<'_> {
             all_equal.into(),
             Rvalue::binary(BinOp::BitAnd, Operand::Copy(all_equal.into()), equal),
         );
-        // The body only runs for index < len, so even len == u32::MAX cannot overflow.
+        // The body only runs for index < len, so even the largest length
+        // cannot overflow.
         self.cfg.push_assign(
             body,
             source_info,
@@ -454,7 +1033,7 @@ impl Builder<'_> {
             Rvalue::binary(
                 BinOp::Add,
                 Operand::Copy(index.into()),
-                Operand::constant(Constant::int(1, Type::UInt(32))),
+                Operand::constant(Constant::int(1, index_ty)),
             ),
         );
         self.cfg
@@ -565,5 +1144,9 @@ fn constant(literal: &Literal, expr: &Expr) -> Constant {
         Literal::Int(value) => Constant::int(value.clone(), expr.ty.clone()),
         Literal::Float(value) => Constant::float(*value, expr.ty.clone()),
         Literal::Address(value) => Constant::address(value.clone(), expr.ty.clone()),
+        Literal::Bytes(bytes) => Constant {
+            ty: expr.ty.clone(),
+            value: crate::middle::mir::syntax::ConstValue::Bytes(bytes.clone()),
+        },
     }
 }

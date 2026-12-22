@@ -9,7 +9,8 @@
 use crate::middle::ids::DefId;
 use crate::middle::mir::body::{Local, Location, RETURN_PLACE};
 use crate::middle::mir::syntax::{
-    IndirectionKind, Operand, Place, ProjectionElem, Rvalue, StatementKind, TerminatorKind,
+    CastKind, IndirectionKind, Operand, Place, ProjectionElem, Rvalue, StatementKind,
+    TerminatorKind,
 };
 use crate::types::Type;
 
@@ -111,10 +112,20 @@ pub(super) fn accesses(cx: &Cx, location: Location) -> Accesses {
     let mut accesses = Accesses::default();
     match data.statements.get(location.statement_index) {
         Some(statement) => match &statement.kind {
-            StatementKind::Assign(assign) => {
-                let (place, rvalue) = &**assign;
+            StatementKind::Assign(_) | StatementKind::CopyElements(_) => {
+                let (place, rvalue) = statement.kind.assignment().expect("a store");
+                let rvalue = &*rvalue;
                 rvalue_accesses(cx, rvalue, place, location, &mut accesses.before);
                 index_reads(place, &mut accesses.before);
+                // A copy of elements writes while it reads: the loans its
+                // source is reached through are live during the write, so
+                // a view of the destination ending at the copy conflicts.
+                if let StatementKind::CopyElements(_) = &statement.kind {
+                    accesses.before.push(Access {
+                        depth: Depth::Shallow,
+                        ..Access::new(LoanPlace::of(place), AccessKind::Write)
+                    });
+                }
                 // A write through a two-phase temporary activates it once
                 // the value is read.
                 activations(cx, location, &mut accesses.after);
@@ -231,6 +242,16 @@ fn rvalue_accesses(
     out: &mut Vec<Access>,
 ) {
     match rvalue {
+        // A slice's length is in the slice itself, not in its elements, and
+        // an address in the pointer, not in what it points to.
+        Rvalue::Cast(CastKind::SliceLength | CastKind::PtrToInt, Operand::Copy(place), _) => {
+            index_reads(place, out);
+            out.push(Access {
+                depth: Depth::Shallow,
+                operand: Some(0),
+                ..Access::new(LoanPlace::of(place), AccessKind::Read)
+            });
+        }
         Rvalue::AddressOf(kind, mutability, place) => {
             index_reads(place, out);
             let two_phase = destination
@@ -346,9 +367,11 @@ fn mark_operand(accesses: &mut [Access], index: u32) {
 
 /// The reads of the index locals of `place`.
 fn index_reads(place: &Place, out: &mut Vec<Access>) {
-    for elem in &place.projection {
-        if let ProjectionElem::Index(index) = elem {
-            out.push(Access::new(LoanPlace::local(*index), AccessKind::Read));
-        }
+    for index in place
+        .projection
+        .iter()
+        .flat_map(ProjectionElem::index_locals)
+    {
+        out.push(Access::new(LoanPlace::local(index), AccessKind::Read));
     }
 }

@@ -8,13 +8,13 @@
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast;
 use crate::frontend::modules::Reach;
-use crate::middle::ops::IndirectionKind;
+use crate::middle::ops::{CastKind, IndirectionKind};
 use crate::middle::thir::{Expr, ExprKind};
 use crate::source::Span;
 use crate::types::{Mutability, StructId, StructTy, Type};
 
 use super::expr::Access;
-use super::items::{Member, ReceiverKind};
+use super::items::Member;
 use super::resolve::Decl;
 use super::{FnCtxt, GlobalCtxt};
 
@@ -60,7 +60,8 @@ impl FnCtxt<'_, '_> {
                 span,
             });
         }
-        if !entry.is_pub && globals.structs.modules[id] != self.module {
+        let outside = globals.structs.modules[id] != self.module;
+        if !entry.is_pub && outside {
             return Err(SemanticError::PrivateMember {
                 name: name.to_owned(),
                 ty: globals.structs.table.ty(id).to_string(),
@@ -68,7 +69,16 @@ impl FnCtxt<'_, '_> {
                 span,
             });
         }
-        Ok(Some(entry.member))
+        // Outside the struct's file, only the `pub` functions of a set.
+        Ok(Some(match &entry.member {
+            Member::Functions(set) if outside => Member::Functions(
+                set.iter()
+                    .copied()
+                    .filter(|&def| globals.items[def].is_pub)
+                    .collect(),
+            ),
+            member => member.clone(),
+        }))
     }
 }
 
@@ -172,16 +182,17 @@ impl FnCtxt<'_, '_> {
             // Only functions are reached through the name of a struct, and
             // a function is called.
             return Err(match self.lookup_member(struct_ty.id, name, span)? {
-                Some(Member::AssocFn(_) | Member::Method { .. }) => {
-                    not_called(name, &struct_ty, span)
-                }
+                Some(Member::Functions(_)) => not_called(name, &struct_ty, span),
                 Some(Member::Property { .. }) => needs_receiver(name, &struct_ty, span),
                 _ => no_such_member(name, &struct_ty.name, span),
             });
         }
         let base = self.check_base(base, access)?;
+        if let Some(member) = self.view_member(base.clone(), name, access, span)? {
+            return Ok(member);
+        }
         let Type::Struct(struct_ty) = &base.ty else {
-            return Err(no_such_member(name, &base.ty.to_string(), span));
+            return Err(member_of(&base, name, span));
         };
         match self.lookup_member(struct_ty.id, name, span)? {
             Some(Member::Field(index)) => {
@@ -215,11 +226,83 @@ impl FnCtxt<'_, '_> {
                     span,
                 }),
             },
-            Some(Member::Method { .. } | Member::AssocFn(_)) => {
-                Err(not_called(name, struct_ty, span))
-            }
+            Some(Member::Functions(_)) => Err(not_called(name, struct_ty, span)),
             None => Err(no_such_member(name, &struct_ty.name, span)),
         }
+    }
+
+    /// The built-in members of arrays, slices and `str`: `length`, and the
+    /// `pointer` of a slice or `str`. Neither can be assigned.
+    fn view_member(
+        &self,
+        base: Expr,
+        name: &str,
+        access: Access,
+        span: Span,
+    ) -> SemanticResult<Option<Expr>> {
+        let (kind, ty) = match (&base.ty, name) {
+            (Type::Array(_, len), "length") => {
+                if access == Access::Place {
+                    return Err(SemanticError::PropertyNotAssignable {
+                        name: name.to_owned(),
+                        ty: base.ty.to_string(),
+                        span,
+                    });
+                }
+                // A constant, unless the base must still be evaluated: a
+                // call, or an index with its bounds check. Then the length
+                // is read from a view of it.
+                if plain_path(&base) {
+                    let Some(pointer) = pointer_followed(&base) else {
+                        return Ok(Some(self.int_literal((*len).into(), Type::USize, span)?));
+                    };
+                    return Ok(Some(Expr {
+                        kind: ExprKind::ArrayLength {
+                            pointer: Box::new(pointer.clone()),
+                            length: (*len).into(),
+                        },
+                        ty: Type::USize,
+                        span,
+                    }));
+                }
+                let elem = base.ty.elem_ty().cloned().expect("an array");
+                let view = Type::slice(elem, Mutability::Not);
+                let view = self.address_of(base, Some(&view), span)?;
+                return Ok(Some(Expr {
+                    kind: ExprKind::Cast {
+                        kind: CastKind::SliceLength,
+                        operand: Box::new(view),
+                    },
+                    ty: Type::USize,
+                    span,
+                }));
+            }
+            (ty, "length") if ty.is_view() => (CastKind::SliceLength, Type::USize),
+            (ty, "pointer") if let Some((elem, mutability)) = ty.as_slice() => (
+                CastKind::SlicePointer,
+                Type::Pointer(Box::new(elem.clone()), mutability),
+            ),
+            (ty, "pointer") if ty.is_str() => (
+                CastKind::SlicePointer,
+                Type::Pointer(Box::new(Type::UInt(8)), Mutability::Not),
+            ),
+            _ => return Ok(None),
+        };
+        if access == Access::Place {
+            return Err(SemanticError::PropertyNotAssignable {
+                name: name.to_owned(),
+                ty: base.ty.to_string(),
+                span,
+            });
+        }
+        Ok(Some(Expr {
+            kind: ExprKind::Cast {
+                kind,
+                operand: Box::new(base),
+            },
+            ty,
+            span,
+        }))
     }
 
     /// Checks `receiver.name(args)`: a method called on a value, or an
@@ -290,45 +373,81 @@ impl FnCtxt<'_, '_> {
         }
         if let Some(struct_ty) = self.named_struct(receiver)? {
             return match self.lookup_member(struct_ty.id, name, span)? {
-                Some(Member::AssocFn(def)) => self.call(def, name, None, args, span),
-                Some(Member::Method { .. } | Member::Property { .. }) => {
-                    Err(needs_receiver(name, &struct_ty, span))
+                Some(Member::Functions(set)) => {
+                    let associated = self.with_receiver(&set, false);
+                    if associated.is_empty() {
+                        return Err(needs_receiver(name, &struct_ty, span));
+                    }
+                    let resolved = self.resolve_overload(&associated, name, false, args, span)?;
+                    self.call_resolved(resolved, name, None, args, span)
                 }
+                Some(Member::Property { .. }) => Err(needs_receiver(name, &struct_ty, span)),
                 _ => Err(no_such_member(name, &struct_ty.name, span)),
             };
         }
         let receiver = self.check_base(receiver, Access::Value)?;
+        // `s.bytes()`: the bytes of a `str`, as a `[]u8` to the same data.
+        if receiver.ty.is_str() && name == "bytes" {
+            if !args.is_empty() {
+                return Err(SemanticError::ArgumentCountMismatch {
+                    name: name.to_owned(),
+                    expected: 0,
+                    got: args.len(),
+                    span,
+                });
+            }
+            return Ok(Expr {
+                kind: ExprKind::Cast {
+                    kind: CastKind::PtrToPtr,
+                    operand: Box::new(receiver),
+                },
+                ty: Type::slice(Type::UInt(8), Mutability::Not),
+                span,
+            });
+        }
         let Type::Struct(struct_ty) = &receiver.ty else {
-            return Err(no_such_member(name, &receiver.ty.to_string(), span));
+            return Err(member_of(&receiver, name, span));
         };
         match self.lookup_member(struct_ty.id, name, span)? {
-            Some(Member::Method {
-                def,
-                receiver: kind,
-            }) => {
-                let receiver = match kind {
-                    ReceiverKind::Value => receiver,
-                    ReceiverKind::Reference(mutability) => {
+            Some(Member::Functions(set)) if !self.with_receiver(&set, true).is_empty() => {
+                let methods = self.with_receiver(&set, true);
+                let resolved = self.resolve_overload(&methods, name, true, args, span)?;
+                let receiver = match self.globals.items[resolved.callee].receiver {
+                    Some(ast::Receiver::Reference(mutability, _)) => {
                         if mutability.is_mut() {
                             self.check_mut_receiver(&receiver, name)?;
                         }
                         reference_to(receiver, mutability)
                     }
+                    _ => receiver,
                 };
-                self.call(def, name, Some(receiver), args, span)
+                self.call_resolved(resolved, name, Some(receiver), args, span)
             }
             Some(Member::Property { .. }) => Err(SemanticError::PropertyCalled {
                 name: name.to_owned(),
                 ty: struct_ty.name.to_string(),
                 span,
             }),
-            Some(Member::Field(_) | Member::AssocFn(_)) => Err(SemanticError::NotAMethod {
+            Some(Member::Field(_) | Member::Functions(_)) => Err(SemanticError::NotAMethod {
                 name: name.to_owned(),
                 ty: struct_ty.name.to_string(),
                 span,
             }),
             None => Err(no_such_member(name, &struct_ty.name, span)),
         }
+    }
+
+    /// The functions of `set` that take a receiver (methods), or that do
+    /// not (associated functions).
+    fn with_receiver(
+        &self,
+        set: &[crate::middle::ids::DefId],
+        receiver: bool,
+    ) -> Vec<crate::middle::ids::DefId> {
+        set.iter()
+            .copied()
+            .filter(|&def| self.globals.items[def].receiver.is_some() == receiver)
+            .collect()
     }
 
     /// The struct `expr` names, if it is the name of a struct and not of
@@ -453,6 +572,20 @@ fn needs_receiver(name: &str, ty: &StructTy, span: Span) -> SemanticError {
     }
 }
 
+/// The error for `.name` on `base`, which has no members: a range of
+/// elements or of text is pointed at a slice, anything else is named.
+fn member_of(base: &Expr, name: &str, span: Span) -> SemanticError {
+    match &base.ty {
+        Type::Elements(elem) => SemanticError::RangeMember {
+            name: name.to_owned(),
+            slice: Type::slice((**elem).clone(), Mutability::Not).to_string(),
+            span: base.span,
+        },
+        Type::Text => SemanticError::TextRangeAsValue { span: base.span },
+        ty => no_such_member(name, &ty.to_string(), span),
+    }
+}
+
 /// The error for `.name` on something of type `found` that has no such
 /// member.
 fn no_such_member(name: &str, found: &str, span: Span) -> SemanticError {
@@ -469,5 +602,24 @@ fn not_called(name: &str, ty: &StructTy, span: Span) -> SemanticError {
         name: name.to_owned(),
         ty: ty.name.to_string(),
         span,
+    }
+}
+
+/// The last pointer or reference the plain path `expr` goes through.
+fn pointer_followed(expr: &Expr) -> Option<&Expr> {
+    match &expr.kind {
+        ExprKind::Deref(pointer) => Some(pointer),
+        ExprKind::Field { base, .. } => pointer_followed(base),
+        _ => None,
+    }
+}
+
+/// Whether `expr` is a variable, or fields of it and dereferences: a path
+/// whose evaluation has no effect and no check.
+fn plain_path(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Binding(_) => true,
+        ExprKind::Field { base, .. } | ExprKind::Deref(base) => plain_path(base),
+        _ => false,
     }
 }

@@ -276,7 +276,9 @@ fn infer(
                     let (path, used) = match place.elems.split_first() {
                         Some((Elem::Deref, rest)) => {
                             let below = rest.iter().take_while(|elem| **elem != Elem::Deref);
-                            let path = base.iter().chain(below).copied().collect();
+                            // An alias may be a range: `v[0]` of
+                            // `@(*p)[1 until 3]` is `p[1]`.
+                            let path = super::places::fold(base.iter().chain(below).copied());
                             (path, if write { Use::Write } else { Use::Read })
                         }
                         // Copying a `&T` parameter or an alias out lets the
@@ -312,10 +314,11 @@ fn infer(
                         Some((Elem::Deref, rest))
                             if ref_param(loan.place.local).is_some() || alias.is_some() =>
                         {
-                            base.iter()
-                                .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
-                                .copied()
-                                .collect()
+                            super::places::fold(
+                                base.iter()
+                                    .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
+                                    .copied(),
+                            )
                         }
                         _ => Path::new(),
                     };
@@ -363,14 +366,14 @@ pub(super) fn aliases(
     let mut rebound = BTreeSet::new();
     for data in body.basic_blocks().iter() {
         for statement in &data.statements {
-            if let StatementKind::Assign(assign) = &statement.kind {
-                if let Rvalue::AddressOf(_, _, source) = &assign.1
+            if let Some((place, rvalue)) = statement.kind.assignment() {
+                if let Rvalue::AddressOf(_, _, source) = &*rvalue
                     && source.projection.first() != Some(&ProjectionElem::Deref)
                 {
                     excluded.insert(source.local);
                 }
-                if assign.0.projection.first() != Some(&ProjectionElem::Deref) {
-                    rebound.insert(assign.0.local);
+                if place.projection.first() != Some(&ProjectionElem::Deref) {
+                    rebound.insert(place.local);
                 }
             }
         }
@@ -387,7 +390,10 @@ pub(super) fn aliases(
                 return Some((index, path.to_vec()));
             }
             let (index, base) = found.get(&local)?.as_ref()?;
-            Some((*index, [base.as_slice(), path].concat()))
+            Some((
+                *index,
+                super::places::fold(base.iter().chain(path).copied()),
+            ))
         };
         let mut next: BTreeMap<Local, Option<Into>> = BTreeMap::new();
         // A local assigned anything else, or two different references, is
@@ -404,10 +410,9 @@ pub(super) fn aliases(
         };
         for data in body.basic_blocks().iter() {
             for statement in &data.statements {
-                let StatementKind::Assign(statement) = &statement.kind else {
+                let Some((place, rvalue)) = statement.kind.assignment() else {
                     continue;
                 };
-                let (place, rvalue) = &**statement;
                 // A write through the local leaves it as it is.
                 if place.projection.first() == Some(&ProjectionElem::Deref) {
                     continue;
@@ -416,7 +421,7 @@ pub(super) fn aliases(
                     assign(place.local, None);
                     continue;
                 }
-                let into = match rvalue {
+                let into = match &*rvalue {
                     Rvalue::Use(Operand::Copy(source)) if source.projection.is_empty() => {
                         resolve(source.local, &[])
                     }

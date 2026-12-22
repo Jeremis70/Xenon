@@ -190,7 +190,7 @@ fn program_without_entry_has_none() {
 fn duplicate_function_is_error() {
     let err = error("fn a()->i32 { return 1; } fn a()->i32 { return 2; }");
     assert!(
-        matches!(err, SemanticError::DuplicateFunction { ref name, .. } if name == "a"),
+        matches!(err, SemanticError::DuplicateOverload { ref name, .. } if name == "a"),
         "unexpected error: {err}"
     );
 }
@@ -230,16 +230,31 @@ fn extern_functions_accept_only_c_compatible_types() {
 }
 
 #[test]
-fn both_std_platform_files_type_check_on_any_host() {
+fn both_std_platform_files_check_on_any_host() {
     // TODO(platform-stopgap): the loader reads only the host's file, so
     // this checks the other one too.
+    // The Windows file imports the UTF-16 encoder: one file holds both.
+    let windows = format!(
+        "{}\n{}",
+        include_str!("../../library/std/io/utf16.xe"),
+        include_str!("../../library/std/io/platform_windows.xe")
+            .replace("from std.io.utf16 import encode_utf16;", "")
+    );
     for platform in [
-        include_str!("../../library/std/io/platform_posix.xe"),
-        include_str!("../../library/std/io/platform_windows.xe"),
+        include_str!("../../library/std/io/platform_posix.xe").to_owned(),
+        windows,
     ] {
         let source =
-            format!("{platform}\nfn use_it() {{ var u8 b = 0; write_buffer(1, @b, 1); }}\n");
-        check(&source).expect("std's platform files should type-check");
+            format!("{platform}\nfn use_it() {{ let [1]u8 b = [0]; write_buffer(1, @b); }}\n");
+        let thir = match check(&source) {
+            Ok(thir) => thir,
+            Err(error) => panic!("std's platform files should type-check: {error}\n{source}"),
+        };
+        // And pass the borrow checker and the other flow checks.
+        let mut mir = xenonc::middle::mir::build_mir(&thir).expect("MIR construction");
+        if let Err(error) = xenonc::middle::mir::analysis::analyze_program(&mut mir, &TARGET) {
+            panic!("std's platform files should pass flow analysis: {error:?}");
+        }
     }
 }
 
@@ -1598,9 +1613,11 @@ fn several_impl_blocks_share_one_namespace() {
     )
     .expect("should check");
     let cases: [ErrorCase; 3] = [
+        // An associated function and a method of one name overload each
+        // other, but not with the same parameters after the receiver.
         (
             "struct A {}\nimpl A { fn f() {} }\nimpl A { fn f(self) {} }",
-            |e| matches!(e, SemanticError::DuplicateMember { name, .. } if name == "f"),
+            |e| matches!(e, SemanticError::DuplicateOverload { name, .. } if name == "A.f"),
         ),
         (
             "struct A { i32 x; }\nimpl A { fn x(self) {} }",
@@ -1943,6 +1960,41 @@ fn for_range_types() {
 }
 
 #[test]
+fn a_step_must_agree_with_two_literal_bounds() {
+    // Two literal bounds give the direction; a `by` against it is a
+    // mistaken sign, reported at the step.
+    for (src, message, at) in [
+        (
+            "fn f() { for u8 i in 10 to 0 by 2 { } }",
+            "this range runs down, but its step is positive: write `by -2`",
+            "2 {",
+        ),
+        (
+            "fn f() { for i8 i in 0 until 10 by -3 { } }",
+            "this range runs up, but its step is negative: write `by 3`",
+            "-3",
+        ),
+    ] {
+        let found = error(src);
+        assert_eq!(found.to_string(), message, "{src}");
+        let span = found.span().expect("the error has a span");
+        let start = src.find(at).expect("the step is in the source");
+        let len = at.trim_end_matches(" {").len();
+        assert_eq!((span.start, span.end), (start, start + len), "{src}");
+    }
+    // A step that agrees, equal bounds, or bounds out of sight: `by` decides.
+    for src in [
+        "fn f() { for u8 i in 10 to 0 by -2 { } }",
+        "fn f() { for u8 i in 0 to 10 by 2 { } }",
+        "fn f() { for u8 i in 3 to 3 by -1 { } }",
+        "fn f(u8 n) { for u8 i in n to 0 by 2 { } }",
+        "fn f(u8 n) { for u8 i in 0 to n by -2 { } }",
+    ] {
+        assert!(!error_is_some(src), "{src}");
+    }
+}
+
+#[test]
 fn for_loop_names_are_read_only() {
     for stmt in ["i = 1;", "i += 1;", "i++;", "i, a = 1, 2;"] {
         let src = format!("fn f() {{ let u8 a = 0; for u8 i in 0 to 9 {{ {stmt} }} }}");
@@ -1997,14 +2049,14 @@ fn for_array_rules() {
     assert!(matches!(
         error("fn f([4]u8 a) { for x in a { x = 1; } }"),
         SemanticError::NotWritable {
-            root: WriteRoot::LoopVariable { .. },
+            root: WriteRoot::ElementCopy { .. },
             ..
         }
     ));
     assert!(matches!(
         error("fn f([2][3]u8 g) { for row in g { row[0] = 1; } }"),
         SemanticError::NotWritable {
-            root: WriteRoot::LoopVariable { .. },
+            root: WriteRoot::ElementCopy { .. },
             ..
         }
     ));
@@ -2229,6 +2281,10 @@ fn parameters_and_loop_variables_cannot_change() {
     assert_checks("fn f(i32 n) { var i32 m = n; m += 1; }");
     assert_error(
         "fn f([3]u8 a) { for x in a { x = 1; } }",
+        "`x` is a copy of the element; to change the elements, loop with `&mut u8 x`",
+    );
+    assert_error(
+        "fn f() { for i32 x in 0 to 3 { x = 1; } }",
         "cannot assign to loop variable `x`",
     );
     assert_error(
@@ -2404,13 +2460,8 @@ fn read_only_self_cannot_be_written() {
     );
 }
 
-#[test]
-fn loops_do_not_iterate_by_mutable_reference() {
-    assert!(matches!(
-        error("fn f() { var [2]u8 a = [1, 2]; for &mut u8 x in a { x = 0; } }"),
-        SemanticError::LoopVariableType { .. }
-    ));
-}
+// `for &mut u8 x in a` was refused here until reference loop variables;
+// see `tests/loops_and_last.rs`.
 
 #[test]
 fn deferred_declarations_are_assigned_later() {

@@ -55,6 +55,7 @@ mod control_flow;
 mod expr;
 mod scope;
 mod stmt;
+mod walk;
 
 use thiserror::Error;
 
@@ -113,6 +114,10 @@ pub enum LowerErrorKind {
     MalformedStruct(Type),
     #[error("array expression has non-array type `{0}`")]
     MalformedArray(Type),
+    #[error("`last` outside the brackets of elements")]
+    LastOutsideBrackets,
+    #[error("elements of type `{0}` used as a value")]
+    ElementsAsValue(Type),
 }
 
 /// Lowers a whole program.
@@ -205,6 +210,9 @@ struct Builder<'thir> {
     /// The MIR local of every binding whose declaration has been lowered.
     locals: IndexVec<BindingId, Option<Local>>,
     scopes: Scopes,
+    /// The array or elements of each `[]` being lowered, innermost last,
+    /// with its type: what `last` refers to.
+    brackets: Vec<(super::Place, Type)>,
 }
 
 impl<'thir> Builder<'thir> {
@@ -226,6 +234,7 @@ impl<'thir> Builder<'thir> {
             cfg,
             locals,
             scopes: Scopes::new(),
+            brackets: Vec::new(),
         }
     }
 

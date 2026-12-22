@@ -30,7 +30,10 @@ This page tracks long-term goals currently listed in project notes.
    files with an API file (`std.xe`, `export` lines); no globals yet
    (module-level `let`/`var` is a "not supported yet" error). Done on the
    `modules` branch; see [Modules, later](#modules-later).
-4. **Slices and string literals.**
+4. **Slices and string literals:** overloading, `last` and ranges inside
+   `[]`, reference loop variables, slices `[]T` / `[]mut T`, `str` and
+   string literals, range places. Done on the `slices-strings` branch; see
+   [Slices and text, later](#slices-and-text-later).
 5. **Enums and `is` narrowing.**
 6. **Generics and traits.**
 7. **Comptime.**
@@ -56,6 +59,29 @@ This page tracks long-term goals currently listed in project notes.
 - **`xenon test`**: compile every `.xe` file under the package root, so a
   test in a file nothing imports still runs.
 
+## Slices and text, later
+
+- **Range-place shapes that need care.** Swapping two ranges
+  (`a[0 until 4], a[4 until 8] = a[4 until 8], a[0 until 4]`), reversing a
+  range in place (`a[0 to last] = a[last to 0]`), and rotating
+  (`a[0 until 7], a[7] = a[1 until 8], a[0]`) are refused today: the first
+  two as overlapping copies, the last as a range in a multiple
+  assignment. Each can be done in place, element pair by element pair,
+  without a buffer.
+- **Updating a range.** `a[0 until 4] += 1` and `a[0 until 4] += b[0 until
+  4]` are "not supported yet"; so are broadcast assignment
+  (`a[0 to 3] = 0`) and ranges in an index list (`a[0, 2 to 4] = 1`).
+- **Copies whose ranges cannot be located**, through two raw pointers or a
+  range of a range, are refused unless they can be a `memmove` (by one,
+  same direction, no references); an element loop could pick its
+  direction by comparing addresses too. The length of a range of a range
+  is not known at compile time, so a mismatch there traps instead of
+  being an error.
+- **Text:** `char`, `.chars()`, `String`, interpolation (`{` is reserved),
+  raw literals, `<` on text, `str` from checked bytes, and `for` over a
+  `str` once `Iterable` exists.
+- **Strided slice views** and slices built from a pointer and a length.
+
 ## Small fixes
 
 - **`--out-dir` must already exist.** `xenonc compile main.xe --out-dir
@@ -69,9 +95,15 @@ This page tracks long-term goals currently listed in project notes.
   `p.a` is used through it: liveness follows the reference, not the parts
   used through it. Likewise a runtime-indexed element `a[i].r = @y` ends
   no loan, and a whole array element is not split into its elements.
-- **Disjoint constant slices.** Once slices exist, two slices of one array
-  whose bounds are constants and do not overlap (`a[0 until 4]` and
-  `a[4 until 8]`) should be disjoint places, as `a[0]` and `a[1]` are.
+- **Loop references stored into the caller.** In `fn stash(&mut &mut i32
+  out, []mut i32 a) { for &mut i32 x in a { out = x; } }`, each iteration
+  borrows `a[_]` with a runtime index, and the reference stored through
+  `out` stays live, so the next iteration's borrow conflicts with it,
+  though it is another element. A local instead of `out` works.
+- **Sub-ranges in summaries.** A function returning `@p[0 until 4]` is
+  summarized as returning part of all of `p` (`[_]`), so the caller cannot
+  touch `p[4]` while the result is used. Summaries could keep constant
+  ranges.
 - **`@r` on a reference variable as an argument.** `@b` where `b` is a
   `&mut Bag` is the address of the variable, coerced to `&Bag`: it
   borrows all of what `b` refers to before the call, while `f(b)` is
@@ -87,10 +119,6 @@ This page tracks long-term goals currently listed in project notes.
   result points elsewhere. A result whose argument loan is not exactly
   what the argument refers to (a reference reached through another
   reference) is not narrowed.
-- **Loops over arrays of `&mut`.** A `for` loop reads its array through a
-  `&`, and a `&mut` cannot be copied out through a `&`, so such a loop
-  with a variable is refused. The loop could borrow the array `&mut` when
-  its elements hold a `&mut`.
 - **Spans for closing braces.** The AST keeps no span for a block's braces,
   so an error about the end of a block cannot point at its `}`: the borrow
   check labels the block's statements instead. Blocks should record where

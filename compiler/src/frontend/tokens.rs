@@ -1,4 +1,4 @@
-use crate::error::{ParseError, ParseResult};
+use crate::error::{LexError, ParseError, ParseResult};
 pub use crate::source::Span;
 use logos::Logos;
 use num_bigint::BigInt;
@@ -23,6 +23,53 @@ impl TokenKind {
                 | TokenKind::PlusPlus
                 | TokenKind::MinusMinus
         )
+    }
+}
+
+impl TokenKind {
+    /// The spelling of a keyword, `None` for any other token. A keyword
+    /// can still name a field or a method: after `.`, and where a struct
+    /// or an `impl` declares one.
+    pub fn keyword(self) -> Option<&'static str> {
+        Some(match self {
+            TokenKind::Fn => "fn",
+            TokenKind::Extern => "extern",
+            TokenKind::Import => "import",
+            TokenKind::Export => "export",
+            TokenKind::Pub => "pub",
+            TokenKind::Return => "return",
+            TokenKind::If => "if",
+            TokenKind::Unless => "unless",
+            TokenKind::Else => "else",
+            TokenKind::While => "while",
+            TokenKind::Until => "until",
+            TokenKind::Loop => "loop",
+            TokenKind::For => "for",
+            TokenKind::In => "in",
+            TokenKind::To => "to",
+            TokenKind::By => "by",
+            TokenKind::With => "with",
+            TokenKind::Where => "where",
+            TokenKind::Repeat => "repeat",
+            TokenKind::Break => "break",
+            TokenKind::Continue => "continue",
+            TokenKind::Do => "do",
+            TokenKind::Let => "let",
+            TokenKind::Var => "var",
+            TokenKind::Mut => "mut",
+            TokenKind::And => "and",
+            TokenKind::Or => "or",
+            TokenKind::Xor => "xor",
+            TokenKind::Not => "not",
+            TokenKind::As => "as",
+            TokenKind::Struct => "struct",
+            TokenKind::Impl => "impl",
+            TokenKind::SelfValue => "self",
+            TokenKind::True => "true",
+            TokenKind::False => "false",
+            TokenKind::Last => "last",
+            _ => return None,
+        })
     }
 }
 
@@ -74,6 +121,7 @@ pub enum TokenKind {
     SelfValue,
     True,
     False,
+    Last,
     // Delimiters
     LParen,
     RParen,
@@ -148,7 +196,8 @@ pub enum TokenValue {
         value: f64,
         text: String,
     },
-    Str(String),
+    /// A string literal's bytes, escapes decoded.
+    Str(Vec<u8>),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -188,9 +237,9 @@ impl Token {
         }
     }
 
-    pub fn str_value(&self) -> ParseResult<&str> {
+    pub fn str_value(&self) -> ParseResult<&[u8]> {
         match &self.value {
-            Some(TokenValue::Str(s)) => Ok(s.as_str()),
+            Some(TokenValue::Str(bytes)) => Ok(bytes),
             _ => Err(ParseError::new("expected string value", self.span)),
         }
     }
@@ -270,6 +319,8 @@ enum RawKind {
     Impl,
     #[token("self")]
     SelfValue,
+    #[token("last")]
+    Last,
 
     // ---------- Float literals (before plain integer regex) ----------
     // A float needs digits before its `.`: `.5` is not a float, so that
@@ -383,10 +434,9 @@ enum RawKind {
     #[regex(r"0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+|[0-9]+", parse_int)]
     Int(BigInt),
 
-    // String literal with basic escapes allowed (we keep the raw content for MVP).
-    // If you want decoded escapes, do it in the callback.
-    #[regex(r#""([^"\\]|\\.)*""#, parse_string)]
-    Str(String),
+    /// The opening quote of a string literal, which `tokenize` scans.
+    #[token("\"")]
+    Quote,
 
     // ---------- Identifiers ----------
     // A literal token outranks the identifier regex on the same input.
@@ -419,17 +469,6 @@ fn parse_int(lex: &mut logos::Lexer<RawKind>) -> Option<BigInt> {
         BigInt::parse_bytes(oct.as_bytes(), 8)
     } else {
         BigInt::parse_bytes(s.as_bytes(), 10)
-    }
-}
-
-fn parse_string(lex: &mut logos::Lexer<RawKind>) -> Option<String> {
-    let s = lex.slice();
-    // s includes quotes. MVP: strip quotes, keep escapes as-is.
-    // Example: "\"a\\n\"" -> "a\\n"
-    if s.len() >= 2 {
-        Some(s[1..s.len() - 1].to_string())
-    } else {
-        None
     }
 }
 
@@ -468,6 +507,7 @@ fn into_token_parts(raw: RawKind) -> (TokenKind, Option<TokenValue>) {
         RawKind::Struct => (TokenKind::Struct, None),
         RawKind::Impl => (TokenKind::Impl, None),
         RawKind::SelfValue => (TokenKind::SelfValue, None),
+        RawKind::Last => (TokenKind::Last, None),
         RawKind::True => (TokenKind::True, None),
         RawKind::False => (TokenKind::False, None),
         RawKind::FloatLit((value, text)) => {
@@ -522,17 +562,27 @@ fn into_token_parts(raw: RawKind) -> (TokenKind, Option<TokenValue>) {
         RawKind::At => (TokenKind::At, None),
         RawKind::Ident(s) => (TokenKind::Ident, Some(TokenValue::Ident(s))),
         RawKind::Int(v) => (TokenKind::Int, Some(TokenValue::Int(v))),
-        RawKind::Str(s) => (TokenKind::Str, Some(TokenValue::Str(s))),
+        RawKind::Quote => unreachable!("string literals are scanned by `tokenize`"),
         RawKind::LineComment => unreachable!("line comments are skipped by Logos"),
     }
 }
 
-pub fn tokenize(input: &str) -> Result<Vec<Token>, Span> {
+pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
     let mut tokens = Vec::new();
     let mut lexer = RawKind::lexer(input);
 
     while let Some(raw_res) = lexer.next() {
         match raw_res {
+            Ok(RawKind::Quote) => {
+                let open = lexer.span().start;
+                let (bytes, end) = super::strings::scan(input, open)?;
+                lexer.bump(end - lexer.span().end);
+                tokens.push(Token {
+                    kind: TokenKind::Str,
+                    value: Some(TokenValue::Str(bytes)),
+                    span: Span::new(open, end),
+                });
+            }
             Ok(raw) => {
                 let (kind, value) = into_token_parts(raw);
                 tokens.push(Token {
@@ -541,7 +591,7 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, Span> {
                     span: lexer.span().into(),
                 });
             }
-            Err(_) => return Err(lexer.span().into()),
+            Err(_) => return Err(LexError::new("invalid token", lexer.span().into())),
         }
     }
 

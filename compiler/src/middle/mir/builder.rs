@@ -17,7 +17,9 @@ use crate::types::Type;
 use super::body::{
     BasicBlock, BasicBlockData, Body, Local, LocalDecl, SourceInfo, SourceScope, SourceScopeData,
 };
-use super::syntax::{Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind};
+use super::syntax::{
+    CopyElements, Place, Rvalue, Statement, StatementKind, Terminator, TerminatorKind,
+};
 use super::typing::HasLocalDecls;
 
 /// A misuse of [`BodyBuilder`].
@@ -115,6 +117,11 @@ impl BodyBuilder {
     }
 
     /// Declares an unnamed temporary in the outermost scope.
+    /// The type of `local`.
+    pub fn local_ty(&self, local: Local) -> &Type {
+        &self.local_decls[local].ty
+    }
+
     pub fn new_temp(&mut self, ty: Type, span: Span) -> Local {
         self.local_decls.push(LocalDecl::temp(ty, span))
     }
@@ -147,6 +154,28 @@ impl BodyBuilder {
         rvalue: Rvalue,
     ) {
         self.push(block, Statement::assign(source_info, place, rvalue));
+    }
+
+    /// Appends a copy of the elements of `src` over those of `dst`; see
+    /// [`StatementKind::CopyElements`].
+    pub fn push_copy_elements(
+        &mut self,
+        block: BasicBlock,
+        source_info: SourceInfo,
+        dst: Place,
+        src: Place,
+        may_overlap: bool,
+    ) {
+        let copy = CopyElements {
+            dst,
+            src,
+            may_overlap,
+        };
+        self.push_kind(
+            block,
+            source_info,
+            StatementKind::CopyElements(Box::new(copy)),
+        );
     }
 
     /// Appends `StorageLive(local)` to `block`.

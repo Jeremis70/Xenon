@@ -208,6 +208,10 @@ impl Holds {
             if !paths_overlap(key, path) {
                 continue;
             }
+            // Not a join: the part of `key` below `path`, both folded. When
+            // `path` ends in a range that `key` indexes, the index is
+            // dropped, so the entry stands for every element of the range:
+            // wider, never narrower.
             let rest = key.get(path.len()..).unwrap_or_default().to_vec();
             add_at(&mut part, rest, set.iter().copied());
         }
@@ -240,6 +244,11 @@ impl Holds {
     }
 
     /// Removes the entries of `local` at `path` or inside it.
+    ///
+    /// A prefix test: `path` is exact (fields and constant indices, see
+    /// `write`) and the keys are folded, so a key that starts with it is
+    /// inside it. A key overlapping it only through a range stays, and
+    /// keeps its loans, which is safe.
     fn remove_under(&mut self, local: Local, path: &[Elem]) {
         if let Some(tree) = self.locals.get_mut(&local) {
             if !tree.iter().any(|(key, _)| key.starts_with(path)) {
@@ -313,8 +322,10 @@ pub(super) struct Cx<'a> {
 
 impl Cx<'_> {
     /// The type of `place`, if it is well formed.
-    pub fn place_ty(&self, place: &Place) -> Option<&Type> {
-        place_ty(place, self.body, self.structs).ok()
+    pub fn place_ty(&self, place: &Place) -> Option<Type> {
+        place_ty(place, self.body, self.structs)
+            .ok()
+            .map(std::borrow::Cow::into_owned)
     }
 
     /// Whether `place` can hold a reference.
@@ -327,7 +338,8 @@ impl Cx<'_> {
     /// [`BorrowMode::Whole`], where a value is one part.
     pub fn key(&self, path: &[Elem]) -> Path {
         match self.mode {
-            BorrowMode::Places => path.to_vec(),
+            // Folded, as paths are often put together from two.
+            BorrowMode::Places => super::places::fold(path.iter().copied()),
             BorrowMode::Whole => Path::new(),
         }
     }
@@ -445,7 +457,16 @@ impl Cx<'_> {
 
     /// Where `place` is.
     pub fn source(&self, holds: &Holds, place: &Place) -> Source {
-        let elems = LoanPlace::of(place).elems;
+        // The steps between two dereferences, folded: folding never
+        // crosses a dereference, so each level folds on its own, and
+        // positions in the projection stay valid.
+        let fold = |steps: &[ProjectionElem]| {
+            LoanPlace::of(&Place {
+                local: place.local,
+                projection: steps.to_vec(),
+            })
+            .elems
+        };
         let mut chain = LoanSet::new();
         let mut last: Option<LoanSet> = None;
         let mut start = 0;
@@ -462,7 +483,7 @@ impl Cx<'_> {
             }
             // Only the reference followed is read, not the rest of what
             // holds it.
-            let between = &elems[start..index];
+            let between = &fold(&place.projection[start..index])[..];
             let level = match &last {
                 None => self.read(holds, place.local, between),
                 Some(previous) => flat(&self.load(holds, previous, between)),
@@ -475,9 +496,9 @@ impl Cx<'_> {
             Some(last) => Source::Through {
                 chain,
                 last,
-                below: elems[start..].to_vec(),
+                below: fold(&place.projection[start..]),
             },
-            None => Source::Storage(place.local, elems),
+            None => Source::Storage(place.local, fold(&place.projection)),
         }
     }
 
@@ -588,9 +609,13 @@ impl Cx<'_> {
                 }
                 root(value)
             }
-            // Raw pointers carry no loans.
+            // Raw pointers carry no loans, nor does the length of a view.
             Rvalue::AddressOf(IndirectionKind::Pointer, ..)
-            | Rvalue::Cast(_, _, Type::Pointer(..)) => Tree::new(),
+            | Rvalue::Cast(_, _, Type::Pointer(..))
+            | Rvalue::Cast(
+                crate::middle::ops::CastKind::SliceLength | crate::middle::ops::CastKind::PtrToInt,
+                ..,
+            ) => Tree::new(),
             Rvalue::Aggregate(kind, operands) => {
                 let mut value = Tree::new();
                 for (index, operand) in operands.iter().enumerate() {
@@ -636,7 +661,8 @@ impl Cx<'_> {
                 // gone, and so are the loans taken through the references
                 // it held. A part at a runtime index may be any element:
                 // the value is only added.
-                let exact = self.mode == BorrowMode::Places && !path.contains(&Elem::AnyIndex);
+                let exact =
+                    self.mode == BorrowMode::Places && !path.iter().any(|elem| elem.is_inexact());
                 if exact {
                     self.split(holds, local, &path);
                     holds.remove_under(local, &path);
@@ -674,6 +700,8 @@ impl Cx<'_> {
             let Some(set) = tree.remove(around) else {
                 continue;
             };
+            // A field after a folded path leaves it folded: only an index
+            // or a range after a range folds.
             for field in 0..count {
                 let inside = [around, &[Elem::Field(field)]].concat();
                 // A field that cannot hold a reference carries no loan.
@@ -690,6 +718,10 @@ impl Cx<'_> {
     /// `local`, now assigned: the place they borrow cannot be reached
     /// through it any more. The loans of what those references pointed
     /// into are carried along with them, and stay.
+    ///
+    /// A prefix test, as in [`Holds::remove_under`]: a loan whose folded
+    /// place starts with the exact `path` goes through it. One reaching it
+    /// only through a range is kept, which is safe.
     fn kill_through(&self, holds: &mut Holds, local: Local, path: &[Elem]) {
         let through = |id: &LoanId| {
             let loan = &self.loans.loans[*id];
@@ -910,9 +942,9 @@ impl Analysis for HoldsAnalysis<'_, '_> {
 
     fn apply_statement(&self, state: &mut Holds, statement: &Statement, location: Location) {
         match &statement.kind {
-            StatementKind::Assign(assign) => {
-                let (place, rvalue) = &**assign;
-                let value = self.cx.rvalue_tree(state, rvalue, location);
+            StatementKind::Assign(_) | StatementKind::CopyElements(_) => {
+                let (place, rvalue) = statement.kind.assignment().expect("a store");
+                let value = self.cx.rvalue_tree(state, &rvalue, location);
                 self.cx.write(state, place, value);
             }
             StatementKind::StorageLive(local) | StatementKind::StorageDead(local) => {

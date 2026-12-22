@@ -1,10 +1,20 @@
 use crate::source::Span;
 use crate::types::Type;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("lexing error at {span:?}")]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
 pub struct LexError {
+    pub message: String,
     pub span: Span,
+}
+
+impl LexError {
+    pub fn new(message: impl Into<String>, span: Span) -> Self {
+        Self {
+            message: message.into(),
+            span,
+        }
+    }
 }
 
 pub type LexResult<T> = Result<T, LexError>;
@@ -48,6 +58,18 @@ pub enum SemanticError {
     IndexOfNonArray { ty: Type, span: Span },
     #[error("array index must be an integer, found `{ty}`")]
     InvalidArrayIndex { ty: Type, span: Span },
+    #[error(
+        "a bound inside `[]` is from 0 to the length, not {bound}: to run down to the first element, write `to 0`, as in `last to 0`"
+    )]
+    NegativeUntil {
+        bound: num_bigint::BigInt,
+        span: Span,
+    },
+    #[error(
+        "cannot check a `{ty}` index here: it takes an integer wider than {} bits",
+        crate::types::MAX_INT_WIDTH
+    )]
+    IndexTooWide { ty: Type, span: Span },
     #[error("array index {index} is out of bounds for length {len}")]
     ArrayIndexOutOfBounds {
         index: num_bigint::BigInt,
@@ -164,6 +186,15 @@ pub enum SemanticError {
     #[error("address literal requires a pointer or reference type in context")]
     AddressLiteralWithoutPointerType { span: Span },
     #[error(
+        "an address literal cannot be a `{ty}`: an address alone has no length{}",
+        if *ty == Type::str() {
+            " and is not checked text; write a string literal"
+        } else {
+            "; make the view with `@` from an array"
+        }
+    )]
+    AddressLiteralAsView { ty: Type, span: Span },
+    #[error(
         "cannot tell what `@` makes here: give its destination a type, such as `&T`, `&mut T`, `*T` or `*mut T`"
     )]
     AddressOfWithoutType { span: Span },
@@ -206,6 +237,15 @@ pub enum SemanticError {
         "struct `{name}` contains itself; use a pointer `*{name}` to refer to another `{name}`"
     )]
     RecursiveStruct { name: String, span: Span },
+    #[error(
+        "a range of elements has no member `{name}`; refer to it with `@` as a slice first, as \
+         `let {slice} s = @a[0 to last];`, and use `s.{name}`"
+    )]
+    RangeMember {
+        name: String,
+        slice: String,
+        span: Span,
+    },
     #[error("`{found}` has no member `{name}`")]
     NoSuchMember {
         name: String,
@@ -268,6 +308,53 @@ pub enum SemanticError {
     PropertyCalled {
         name: String,
         ty: String,
+        span: Span,
+    },
+    #[error(
+        "no function `{name}` takes ({arguments}); {}",
+        list_candidates(candidates)
+    )]
+    NoMatchingOverload {
+        name: String,
+        /// The arguments seen, as `` `i32` `` or `an integer literal`.
+        arguments: String,
+        /// Every function of the set, written `f(T1, T2)`, with its span.
+        candidates: Vec<(String, Span)>,
+        span: Span,
+    },
+    #[error(
+        "the call of `{name}` is ambiguous: {} {} these arguments; {hint}",
+        join_candidates(candidates),
+        if candidates.len() == 2 { "both take" } else { "all take" }
+    )]
+    AmbiguousCall {
+        name: String,
+        /// The functions that remain, written `f(T1, T2)`, with their spans.
+        candidates: Vec<(String, Span)>,
+        /// How to pick one.
+        hint: String,
+        span: Span,
+    },
+    #[error(
+        "function `{name}` is defined more than once with the parameter types ({params}); \
+         functions of one name need different parameter types"
+    )]
+    DuplicateOverload {
+        name: String,
+        params: String,
+        first_span: Span,
+        span: Span,
+    },
+    #[error(
+        "`{first}` and `{second}` differ only in `mut`: an argument for the `mut` one fits \
+         the other too, so no call could choose; give them different names, as `{name}` and \
+         `{name}_mut`"
+    )]
+    OverloadsDifferInMut {
+        name: String,
+        first: String,
+        second: String,
+        first_span: Span,
         span: Span,
     },
     #[error("function `{name}` is defined more than once")]
@@ -478,6 +565,81 @@ pub enum SemanticError {
     DuplicatePatternBinding { name: String, span: Span },
     #[error("`_` can only be assigned to, not read")]
     WildcardAsValue { span: Span },
+    #[error("`last` is only valid inside `[]` of something with a length")]
+    LastOutsideBrackets { span: Span },
+    #[error("`last` has no value here: `{ty}` is empty")]
+    LastOfEmpty { ty: Type, span: Span },
+    #[error("a slice is contiguous and ascending; loop over the range or copy it")]
+    SliceNotAscending { span: Span },
+    #[error("this literal has {found} bytes, but `[{expected}]u8` holds {expected}")]
+    StringLengthMismatch {
+        expected: u32,
+        found: usize,
+        span: Span,
+    },
+    #[error("a string literal is read-only static data; copy it into a `var [N]u8` to change it")]
+    StringLiteralNotMutable { span: Span },
+    #[error(
+        "a `str` must be valid UTF-8, and this literal is not (byte `\\x{byte:02X}`); \
+         give it the type `[]u8` to hold bytes; as an argument, pass a variable such as \
+         `let []u8 b = \"...\";`"
+    )]
+    StringNotUtf8 { byte: u8, span: Span },
+    #[error(
+        "a `str` cannot be indexed: a byte may be part of a character; read its bytes with \
+         `.bytes()[i]`"
+    )]
+    StrIndex { span: Span },
+    #[error("a `str` is not a sequence of bytes; loop over its `.bytes()`")]
+    StrNotIterable { span: Span },
+    #[error("a range of a `str` is text to refer to: take it with `@`, as in `@s[0 until 2]`")]
+    TextRangeAsValue { span: Span },
+    #[error(
+        "a range of elements is not a value: copy it into another range \
+         (`b[0 to last] = a[1 to 3]`), compare it, loop over it, or refer to it with `@`"
+    )]
+    RangeAsValue { span: Span },
+    #[error(
+        "a range that runs down or by a step has no indices of its own; index what it is a \
+         range of"
+    )]
+    WalkIndexed { span: Span },
+    #[error(
+        "a `&mut` loop over a temporary array would lose the change; store it in a `var` first"
+    )]
+    MutLoopOverTemporary { span: Span },
+    #[error("`{ty}` has no elements to copy, compare or walk one by one")]
+    NotASequence { ty: Type, span: Span },
+    #[error(
+        "the bytes of a `str` are not taken one by one, which could cut its characters; use \
+         `.bytes()`"
+    )]
+    RangePlaceOfStr { span: Span },
+    #[error("the range assigned to has {target} elements, but the value has {value}")]
+    RangeLengthMismatch {
+        target: num_bigint::BigInt,
+        value: num_bigint::BigInt,
+        span: Span,
+    },
+    #[error(
+        "these ranges may share elements, and copying them would need a buffer; ranges of \
+         one array are copied over each other only both up or both down one by one"
+    )]
+    RangesMayOverlap { span: Span },
+    #[error(
+        "this range runs {}, but its step is {}: write `by {}{step}`",
+        if *descending { "down" } else { "up" },
+        if *descending { "positive" } else { "negative" },
+        if *descending { "-" } else { "" }
+    )]
+    RangeStepDirection {
+        step: num_bigint::BigInt,
+        /// Which way the bounds run.
+        descending: bool,
+        span: Span,
+    },
+    #[error("{what} is not supported yet")]
+    NotSupportedYet { what: &'static str, span: Span },
 }
 
 pub type SemanticResult<T> = Result<T, SemanticError>;
@@ -492,6 +654,9 @@ pub enum WriteRoot {
     Param { name: String },
     /// The variable of a `for` loop or one of its `with` counters.
     LoopVariable { name: String },
+    /// The variable of a `for` loop over an array, which holds a copy of
+    /// each element, of type `elem`.
+    ElementCopy { name: String, elem: Type },
     /// The place is reached through the read-only reference or pointer
     /// `what`, of type `ty`.
     ReadOnly { what: String, ty: Type },
@@ -516,6 +681,7 @@ impl WriteAccess {
     /// The message, with its fix, for changing `root` this way.
     pub fn message(&self, root: &WriteRoot) -> String {
         let made_mut = |ty: &Type| match ty {
+            Type::Reference(..) if let Some((elem, _)) = ty.as_slice() => format!("[]mut {elem}"),
             Type::Reference(inner, _) => format!("&mut {inner}"),
             Type::Pointer(inner, _) => format!("*mut {inner}"),
             other => other.to_string(),
@@ -530,6 +696,10 @@ impl WriteAccess {
             (WriteAccess::Assign, WriteRoot::LoopVariable { name }) => {
                 format!("cannot assign to loop variable `{name}`")
             }
+            (_, WriteRoot::ElementCopy { name, elem }) => format!(
+                "`{name}` is a copy of the element; to change the elements, \
+                 loop with `&mut {elem} {name}`"
+            ),
             (WriteAccess::Assign, WriteRoot::ReadOnly { what, ty }) => format!(
                 "cannot write through `{ty}`: {what} is read-only; make it `{}`",
                 made_mut(ty)
@@ -589,6 +759,8 @@ impl SemanticError {
             | SemanticError::EmptyArrayWithoutType { span }
             | SemanticError::IndexOfNonArray { span, .. }
             | SemanticError::InvalidArrayIndex { span, .. }
+            | SemanticError::IndexTooWide { span, .. }
+            | SemanticError::NegativeUntil { span, .. }
             | SemanticError::ArrayIndexOutOfBounds { span, .. }
             | SemanticError::MultiIndexAsValue { span }
             | SemanticError::TupleArityMismatch { span, .. }
@@ -599,6 +771,25 @@ impl SemanticError {
             | SemanticError::DuplicateAssignTarget { span, .. }
             | SemanticError::DuplicatePatternBinding { span, .. }
             | SemanticError::WildcardAsValue { span }
+            | SemanticError::LastOutsideBrackets { span }
+            | SemanticError::LastOfEmpty { span, .. }
+            | SemanticError::NotSupportedYet { span, .. }
+            | SemanticError::SliceNotAscending { span }
+            | SemanticError::StringLengthMismatch { span, .. }
+            | SemanticError::StringLiteralNotMutable { span }
+            | SemanticError::StringNotUtf8 { span, .. }
+            | SemanticError::StrIndex { span }
+            | SemanticError::StrNotIterable { span }
+            | SemanticError::TextRangeAsValue { span }
+            | SemanticError::NotASequence { span, .. }
+            | SemanticError::RangeAsValue { span }
+            | SemanticError::MutLoopOverTemporary { span }
+            | SemanticError::RangeMember { span, .. }
+            | SemanticError::WalkIndexed { span }
+            | SemanticError::RangePlaceOfStr { span }
+            | SemanticError::RangeLengthMismatch { span, .. }
+            | SemanticError::RangesMayOverlap { span }
+            | SemanticError::RangeStepDirection { span, .. }
             | SemanticError::TypeMismatch { span, .. }
             | SemanticError::ConditionNotBool { span, .. }
             | SemanticError::ReturnTypeMismatch { span, .. }
@@ -607,6 +798,8 @@ impl SemanticError {
             | SemanticError::UndefinedVariable { span, .. }
             | SemanticError::UndefinedFunction { span, .. }
             | SemanticError::ArgumentCountMismatch { span, .. }
+            | SemanticError::NoMatchingOverload { span, .. }
+            | SemanticError::AmbiguousCall { span, .. }
             | SemanticError::ArgumentTypeMismatch { span, .. }
             | SemanticError::BreakOutsideLoop { span }
             | SemanticError::ContinueOutsideLoop { span }
@@ -630,6 +823,7 @@ impl SemanticError {
             | SemanticError::CannotDereference { span, .. }
             | SemanticError::DerefOfReference { span, .. }
             | SemanticError::AddressLiteralWithoutPointerType { span }
+            | SemanticError::AddressLiteralAsView { span, .. }
             | SemanticError::AddressOfWithoutType { span }
             | SemanticError::NotWritable { span, .. }
             | SemanticError::LiteralOutOfRange { span, .. }
@@ -653,6 +847,8 @@ impl SemanticError {
             | SemanticError::PropertyNotAssignable { span, .. }
             | SemanticError::PropertyCalled { span, .. }
             | SemanticError::DuplicateFunction { span, .. }
+            | SemanticError::DuplicateOverload { span, .. }
+            | SemanticError::OverloadsDifferInMut { span, .. }
             | SemanticError::ConflictingExtern { span, .. }
             | SemanticError::ExternEntrySymbolConflict { span }
             | SemanticError::SymbolClash { span, .. }
@@ -703,6 +899,12 @@ impl SemanticError {
             SemanticError::DuplicateFunction {
                 first_span, span, ..
             }
+            | SemanticError::DuplicateOverload {
+                first_span, span, ..
+            }
+            | SemanticError::OverloadsDifferInMut {
+                first_span, span, ..
+            }
             | SemanticError::DuplicateStruct {
                 first_span, span, ..
             }
@@ -714,6 +916,18 @@ impl SemanticError {
                 *span,
                 "declared again here",
             ),
+            SemanticError::NoMatchingOverload {
+                candidates, span, ..
+            }
+            | SemanticError::AmbiguousCall {
+                candidates, span, ..
+            } => std::iter::once((*span, "called here".to_owned()))
+                .chain(
+                    candidates
+                        .iter()
+                        .map(|(signature, at)| (*at, format!("`{signature}` is declared here"))),
+                )
+                .collect(),
             SemanticError::MultipleEntryPoints { first_span, span } => pair(
                 *first_span,
                 "the first `#[entry]` function",
@@ -775,6 +989,26 @@ impl SemanticError {
             ),
             _ => Vec::new(),
         }
+    }
+}
+
+/// The overloads of a function, for a message: `the candidates are
+/// `f(i32)` and `f(u8)``.
+fn list_candidates(candidates: &[(String, Span)]) -> String {
+    match candidates {
+        [] => "it has no overload".to_owned(),
+        [only] => format!("the only one is `{}`", only.0),
+        _ => format!("the candidates are {}", join_candidates(candidates)),
+    }
+}
+
+/// `` `f(i32)`, `f(u8)` and `f(str)` ``.
+fn join_candidates(candidates: &[(String, Span)]) -> String {
+    let quoted: Vec<String> = candidates.iter().map(|(s, _)| format!("`{s}`")).collect();
+    match quoted.split_last() {
+        None => String::new(),
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
     }
 }
 

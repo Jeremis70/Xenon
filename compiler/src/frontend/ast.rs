@@ -27,6 +27,8 @@ pub enum TypeExprKind {
     Tuple(Vec<TypeExpr>),
     /// `[N]T`
     Array(Box<TypeExpr>, u32),
+    /// `[]T` or `[]mut T`
+    Slice(Box<TypeExpr>, Mutability),
     /// A user-defined type, by name.
     Named(String),
     /// A type named through modules, `geo.Rect`: at least two segments.
@@ -56,6 +58,9 @@ impl PartialEq<Type> for TypeExpr {
             (TypeExprKind::Array(elem, len), Type::Array(other, other_len)) => {
                 len == other_len && **elem == **other
             }
+            (TypeExprKind::Slice(elem, mutability), other) => other
+                .as_slice()
+                .is_some_and(|(other, other_mut)| other_mut == *mutability && **elem == *other),
             _ => false,
         }
     }
@@ -72,6 +77,9 @@ impl std::fmt::Display for TypeExpr {
                 write!(f, "&{}{inner}", mutability.prefix_str())
             }
             TypeExprKind::Array(elem, len) => write!(f, "[{len}]{elem}"),
+            TypeExprKind::Slice(elem, mutability) => {
+                write!(f, "[]{}{elem}", mutability.prefix_str())
+            }
             TypeExprKind::Tuple(elems) => {
                 f.write_str("(")?;
                 for (index, elem) in elems.iter().enumerate() {
@@ -284,7 +292,7 @@ pub enum ForIterable {
     Value(Box<Expr>),
 }
 
-/// An integer range in a `for` header.
+/// An integer range in a `for` header, or inside `[]`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RangeExpr {
     pub start: Box<Expr>,
@@ -357,6 +365,9 @@ pub enum ExprKind {
     Int(BigInt),
     /// Boolean literal (`true` / `false`).
     Bool(bool),
+    /// String literal, escapes decoded: typed by its destination, `str`
+    /// when it has none.
+    Str(Vec<u8>),
     /// Floating-point literal; lowered to the context type (e.g. `f32`, `f64`).
     Float(f64),
     /// Address literal (`@0x1234`). Builds a pointer from a constant machine
@@ -399,6 +410,12 @@ pub enum ExprKind {
     MethodCall(Box<MethodCall>),
     /// `_`. Only valid as an assignment target, where it discards a value.
     Wildcard,
+    /// `last`: the index of the last element of the innermost `[]` around
+    /// it.
+    Last,
+    /// A range inside `[]`, `a[i until j]` or `a[i to last]`: never
+    /// anywhere else.
+    Range(Box<RangeExpr>),
     /// A path in parentheses, `(net)` or `(geo.Rect)`: a value, never the
     /// start of a longer path. Other parentheses leave no trace.
     Group(Box<Expr>),

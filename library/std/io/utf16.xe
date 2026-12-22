@@ -1,0 +1,71 @@
+// UTF-8 to UTF-16, for the Windows console, which takes UTF-16 text.
+// Self-contained, with no imports, so that tests compile it on any host.
+
+/// Encodes the UTF-8 at the start of `text` into `out` as UTF-16.
+///
+/// Stops at the end of `text`, before a character that does not fit in
+/// what is left of `out`, and before bytes that are not valid UTF-8: a
+/// character is never split. Returns how many bytes it read and how many
+/// units it wrote. Writing nothing while bytes are left means they are not
+/// valid UTF-8, or that `out` holds less than two units.
+pub fn encode_utf16([]u8 text, []mut u16 out) -> (usize, usize) {
+    var usize read = 0;
+    var usize written = 0;
+    while read < text.length {
+        let u8 lead = text[read];
+        var u32 scalar = lead as u32;
+        var usize size = 1;
+        // The smallest scalar each length may encode: a longer encoding
+        // than needed is not valid.
+        var u32 least = 0;
+        if lead >= 0xF0 and lead < 0xF8 {
+            scalar = (lead & 0x07) as u32;
+            size = 4;
+            least = 0x10000;
+        } else if lead >= 0xE0 and lead < 0xF0 {
+            scalar = (lead & 0x0F) as u32;
+            size = 3;
+            least = 0x800;
+        } else if lead >= 0xC0 and lead < 0xE0 {
+            scalar = (lead & 0x1F) as u32;
+            size = 2;
+            least = 0x80;
+        } else if lead >= 0x80 {
+            return read, written;
+        }
+        if size > text.length - read {
+            return read, written;
+        }
+        var usize next = 1;
+        while next < size {
+            let u8 byte = text[read + next];
+            if (byte & 0xC0) != 0x80 {
+                return read, written;
+            }
+            scalar = (scalar << 6) | ((byte & 0x3F) as u32);
+            next += 1;
+        }
+        let bool surrogate = scalar >= 0xD800 and scalar <= 0xDFFF;
+        if scalar < least or scalar > 0x10FFFF or surrogate {
+            return read, written;
+        }
+        if scalar < 0x10000 {
+            if written == out.length {
+                return read, written;
+            }
+            out[written] = scalar as u16;
+            written += 1;
+        } else {
+            // A surrogate pair: the high ten bits, then the low ten.
+            if out.length - written < 2 {
+                return read, written;
+            }
+            let u32 offset = scalar - 0x10000;
+            out[written] = (0xD800 + (offset >> 10)) as u16;
+            out[written + 1] = (0xDC00 + (offset & 0x3FF)) as u16;
+            written += 2;
+        }
+        read += size;
+    }
+    return read, written;
+}

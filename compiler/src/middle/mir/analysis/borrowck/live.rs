@@ -66,6 +66,9 @@ impl LivePaths {
             return;
         }
         let live = self.parts.entry(local).or_default();
+        // A prefix test on folded paths: one that starts with another is
+        // inside it. One that overlaps another only through a range is
+        // kept beside it: more is live, which is safe.
         if live.iter().any(|around| path.starts_with(around)) {
             return;
         }
@@ -98,7 +101,7 @@ impl PlaceUses {
 
     fn key(&self, path: Path) -> Path {
         match self.mode {
-            BorrowMode::Places => path,
+            BorrowMode::Places => super::places::fold(path),
             BorrowMode::Whole => Path::new(),
         }
     }
@@ -118,10 +121,12 @@ impl Visitor for PlaceUses {
     }
 
     fn visit_place(&mut self, place: &Place, context: PlaceContext, _location: Location) {
-        for elem in &place.projection {
-            if let ProjectionElem::Index(index) = elem {
-                self.uses.push((*index, Path::new()));
-            }
+        for index in place
+            .projection
+            .iter()
+            .flat_map(ProjectionElem::index_locals)
+        {
+            self.uses.push((index, Path::new()));
         }
         let elems = LoanPlace::of(place).elems;
         let indirect = elems.contains(&Elem::Deref);
@@ -139,7 +144,7 @@ impl Visitor for PlaceUses {
                     self.defs.push((place.local, Path::new()));
                 } else if self.mode == BorrowMode::Whole {
                     self.read(place.local, Path::new());
-                } else if !elems.contains(&Elem::AnyIndex) {
+                } else if !elems.iter().any(|elem| elem.is_inexact()) {
                     self.defs.push((place.local, elems));
                 }
                 // An element at a runtime index is neither read nor known
@@ -198,10 +203,14 @@ impl PlaceLiveness<'_> {
                 break;
             };
             live.remove(around);
+            // A field after a folded path leaves it folded: only an index
+            // or a range after a range folds.
             for field in 0..count {
                 live.insert([around, &[Elem::Field(field)]].concat());
             }
         }
+        // Only what is inside the written part stops being live; a part
+        // overlapping it through a range stays live, which is safe.
         live.retain(|live| !live.starts_with(path));
         if live.contains(&Path::new()) {
             state.whole.insert(local);

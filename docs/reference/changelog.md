@@ -9,6 +9,50 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Overloading: functions and methods of one name whose parameter types
+  differ. A call keeps the functions with as many parameters as it has
+  arguments, then those whose parameter types its arguments have exactly
+  (or, for literals and `@`, could take). One must remain; otherwise the
+  error lists the candidates, or says the call is ambiguous. A string
+  literal's default type is `str`, and what it holds never picks a
+  function (but a `[N]u8` needs `N` bytes). Overloads that differ only in
+  a `mut` (`&T` and `&mut T`, `[]T` and `[]mut T`, `*T` and `*mut T`) are
+  an error, since no call could pick the shared one. Sets never merge across modules, a
+  Xenon function may overload an `extern fn`'s name, and the symbols of a
+  set carry the parameter types: `xe.std.io.print(i128)`. See
+  [Functions](../language/functions.md#overloading).
+- `last` inside `[]`, the last index of what is indexed (innermost
+  brackets), and ranges inside `[]`: `a[i until j]`, `a[i to j]`,
+  `a[i to last]`, with `by` and directions as in `for` ranges; a start
+  that mentions `last` runs down (`a[last to 0]`). A bare `last` bound
+  computes no index, so `a[last to last]` of nothing is empty (the other
+  bound is still checked: `a[last to 5]` of nothing traps), and an
+  empty range is valid whenever its bounds are at most the length, in
+  either direction.
+- Reference loop variables: `for &T x in a` and `for &mut T x in a`. The
+  loop borrows the array `&mut` whenever its variable gives mutable access
+  into it, so loops over arrays of `&mut` work. A `&mut` loop over a
+  temporary array, such as a function's result, is an error: the change
+  would be lost.
+- Slices, `[]T` and `[]mut T`: made with `@` and a slice destination, from
+  arrays, ranges of them and other slices; `.length`, `.pointer`,
+  indexing, `last`, sub-ranges, `for`, `==`. `&[N]T` and `[]mut T`
+  convert to `[]T`. Slices of one array with constant, non-overlapping
+  bounds borrow separately. See
+  [Ranges and Slices](../language/ranges-and-slices.md#slices).
+- `str` and string literals, with escapes `\n \t \r \0 \\ \" \xHH
+  \u{...} \{`. A `str` is always valid UTF-8: literals are checked, and
+  ranges of a `str` cut only between characters. A literal can also be a
+  `[]u8` or a copy into a `[N]u8`. `.length`, `.pointer`, `.bytes()`,
+  `==`. std's `print(str)` prints text, through `WriteConsoleW` on a
+  Windows console. See [Text](../language/text.md).
+- Range places: without `@`, `a[range]` is the elements one by one, in any
+  direction or step. They are copied (`b[0 to last] = a[last to 0]`),
+  compared (`s == s[last to 0]`) and looped over. A copy never needs a
+  buffer: overlapping ranges are copied only both up or both down by one,
+  as `memmove` does, and other overlaps are compile errors. Lengths are
+  checked at compile time when known, else before anything is stored.
+
 - Modules: one file is one module, and the compiler follows imports from
   one entry file. `import net.http;`, `import net.http as h;`,
   `from geo import Rect, area as a;` and `from geo import *;`, with paths
@@ -144,6 +188,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- In a `for` range with two literal bounds, a `by` against their
+  direction is an error naming the fix: `for u8 i in 10 to 0 by 2` gives
+  "this range runs down, but its step is positive: write `by -2`". Such a
+  range used to be empty. With a runtime bound, `by` still gives the
+  direction.
+- `last` is a keyword. Any keyword may now name a field or a method
+  (`x.last()`, `p.to`); everywhere else keywords are reserved.
+- A `for` loop over an array whose elements hold a `&mut` borrows the
+  array `&mut` instead of being refused.
+- A source file that is not valid UTF-8 is refused with a message saying
+  so, rather than as an I/O error. A byte order mark at the very start of
+  a file is skipped.
+- The Windows `write_buffer` writes through `WriteFile` and
+  `WriteConsoleW` instead of the C runtime's `write`; output is
+  byte-identical to the other platforms, and `print` stops when standard
+  output is missing.
 - `print` must be imported: `from std import print;`. The embedded prelude
   is gone.
 - `xenonc compile` and `check` take a single entry file; the other files are

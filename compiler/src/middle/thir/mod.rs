@@ -155,6 +155,15 @@ pub enum StmtKind {
     Expr(Expr),
     /// Evaluates `place`, then `value`, then stores `value` into `place`.
     Assign { place: Expr, value: Expr },
+    /// Copies the elements of `src` into those of `dst`, one by one, in
+    /// their orders: ranges, or walks of them. Both have the same number of
+    /// elements, else the copy traps before storing anything. `overlap`
+    /// says how the two may share elements.
+    CopyElements {
+        dst: Expr,
+        src: Expr,
+        overlap: Overlap,
+    },
     /// `place op= value`: evaluates `place` once, then `value`, then reads
     /// the old value, applies `op`, and stores the result.
     ///
@@ -200,13 +209,23 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// The value of an integer literal, or of an array's length.
+    pub fn as_int(&self) -> Option<&BigInt> {
+        match &self.kind {
+            ExprKind::Literal(Literal::Int(value))
+            | ExprKind::ArrayLength { length: value, .. } => Some(value),
+            _ => None,
+        }
+    }
+
     /// Returns `true` if the expression denotes a memory location rather
     /// than a value.
     pub fn is_place(&self) -> bool {
         match &self.kind {
             ExprKind::Binding(_) | ExprKind::Deref(_) => true,
             ExprKind::Field { base, .. } => base.is_place(),
-            ExprKind::Index { base, .. } => base.is_place(),
+            ExprKind::Index { base, .. } | ExprKind::Range { base, .. } => base.is_place(),
+            ExprKind::Walk { hull, .. } => hull.is_place(),
             _ => false,
         }
     }
@@ -219,6 +238,19 @@ impl Expr {
 /// [`Index`](ExprKind::Index) of a place)
 /// denote memory locations; using one as a value reads it. Every other
 /// expression produces a value.
+/// What a walk down allows of no elements beyond what its hull does: an
+/// empty range is valid whenever its bounds are within the elements or at
+/// their end, which a hull ending at the walk's start cannot say alone.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EmptyWalk {
+    /// Only what the hull allows.
+    Hull,
+    /// `s until e` down, whose hull starts at `e + 1`: with `e` at the
+    /// end of the elements, or equal to `s`, it is empty there rather than
+    /// a start past the end.
+    Until,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ExprKind {
     /// A constant of the expression's type.
@@ -240,6 +272,44 @@ pub enum ExprKind {
     Array(Vec<Expr>),
     /// An array element, with an integer index. A place when `base` is one.
     Index { base: Box<Expr>, index: Box<Expr> },
+    /// The elements of the array or elements `base` from `start`, as far
+    /// as `end` says: a place of elements. Both bounds have one integer
+    /// type, wide enough to hold any `usize`.
+    Range {
+        base: Box<Expr>,
+        start: Box<Expr>,
+        end: RangeEnd,
+        /// The end was written first: `hi to lo by -1` is the ascending
+        /// `lo to hi`, whose bounds are evaluated in the written order.
+        end_first: bool,
+    },
+    /// The elements of a range in another order than up one by one: down
+    /// from its end, or every `step`-th one. `hull` is the ascending
+    /// [`ExprKind::Range`] they lie in, checked like any range; the walk
+    /// starts at its end when `descending`, at its start otherwise.
+    ///
+    /// A walk is no place of its own: it is copied, compared or looped
+    /// over element by element, never sliced.
+    Walk {
+        hull: Box<Expr>,
+        step: Option<Box<Expr>>,
+        descending: bool,
+        /// What the walk allows of no elements beyond what its hull does.
+        empty: EmptyWalk,
+        /// The range as written, for messages.
+        range_span: Span,
+    },
+    /// The last index of the elements in the innermost brackets around
+    /// it, a `usize`: `last` in `s[last]` when `s` is a slice. MIR
+    /// construction checks that there are elements, unless `or_zero`: a
+    /// bare `last` bound of a range is 0 of none, so that the range is
+    /// empty there rather than a trap.
+    LastIndex { or_zero: bool },
+    /// The length of an array reached through `pointer`, a `usize`: a
+    /// constant ([`Expr::as_int`]), as the array's type gives it, but the
+    /// pointer is read first, so it must be initialized. What it points to
+    /// is neither read nor borrowed.
+    ArrayLength { pointer: Box<Expr>, length: BigInt },
     /// Builds a struct, the expression's type, from all of its fields.
     ///
     /// Each value is paired with the index of its field. The values are in
@@ -288,6 +358,38 @@ pub enum ExprKind {
 }
 
 /// The value of an [`ExprKind::Literal`].
+/// How the two sides of a [`StmtKind::CopyElements`] may share elements.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Overlap {
+    /// They share none: any order of copying is right.
+    None,
+    /// They may share some, but both run up with step 1 (or both down): a
+    /// copy in the right direction, picked at runtime, reads each element
+    /// before storing over it.
+    SameDirection,
+}
+
+/// Where a [`ExprKind::Range`] ends.
+#[derive(Debug, Clone, PartialEq)]
+pub enum RangeEnd {
+    /// Before this index: `until end`.
+    Exclusive(Box<Expr>),
+    /// At this index: `to end`.
+    Inclusive(Box<Expr>),
+    /// At the end of the elements: `to last`.
+    Length,
+}
+
+impl RangeEnd {
+    /// The index expression, if any.
+    pub fn expr(&self) -> Option<&Expr> {
+        match self {
+            RangeEnd::Exclusive(expr) | RangeEnd::Inclusive(expr) => Some(expr),
+            RangeEnd::Length => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
     /// A boolean.
@@ -298,6 +400,9 @@ pub enum Literal {
     Float(f64),
     /// A machine address that fits the target pointer width.
     Address(BigInt),
+    /// The bytes of a string literal, held as a `str` or a `[]u8`: static
+    /// data.
+    Bytes(Arc<[u8]>),
 }
 
 /// Logical operators. Today they are eager: both operands are evaluated.

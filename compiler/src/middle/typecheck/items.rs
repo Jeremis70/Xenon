@@ -15,37 +15,29 @@ use crate::frontend::modules::{ModPath, ModuleId};
 use crate::index::IndexVec;
 use crate::middle::ids::DefId;
 
-use super::resolve::{Decl, NsEntry, Resolver};
+use super::resolve::{Decl, FnSet, NsEntry, Resolver};
 use crate::source::Span;
 use crate::types::{FieldDef, Mutability, StructDef, StructId, StructTable, Type};
 
 /// What a name after `.` denotes on a struct.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Member {
     /// The stored field with this index, in declaration order.
     Field(u32),
-    /// A function called on a value of the struct, which it receives as
-    /// its first argument.
-    Method { def: DefId, receiver: ReceiverKind },
-    /// A function called on the struct itself, `Name.function(..)`.
-    AssocFn(DefId),
+    /// The functions of this name, sorted by [`DefId`]: methods, called on
+    /// a value of the struct, which they receive as their first argument,
+    /// and associated functions, called on the struct itself,
+    /// `Name.function(..)`. They form one overload set.
+    Functions(FnSet),
     /// A value computed on every read by the function `getter`, which
     /// receives a reference to the struct.
     Property { getter: DefId },
 }
 
-/// How a method receives the value it is called on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ReceiverKind {
-    /// `self`: a copy of the value.
-    Value,
-    /// `&self` or `&mut self`: a reference to the value.
-    Reference(Mutability),
-}
-
 /// One member of a struct: what it is, where it is declared, and whether
-/// it is usable outside the struct's file.
-#[derive(Debug, Clone, Copy)]
+/// it is usable outside the struct's file. A function set is usable there
+/// if any of its members is; each function says for itself.
+#[derive(Debug, Clone)]
 pub(super) struct MemberEntry {
     pub(super) member: Member,
     pub(super) span: Span,
@@ -75,6 +67,8 @@ pub(super) struct FnItem<'a> {
     pub(super) body: &'a [ast::Stmt],
     pub(super) attributes: &'a [ast::Attribute],
     pub(super) is_extern: bool,
+    /// Whether it is usable outside its file.
+    pub(super) is_pub: bool,
     pub(super) span: Span,
     /// The struct whose `impl` declares the function, if any.
     pub(super) owner: Option<StructId>,
@@ -84,7 +78,9 @@ pub(super) struct FnItem<'a> {
     /// The diagnostic name of the function. A member is `Struct.name`,
     /// which cannot be called as a free function because names have no `.`.
     pub(super) symbol: String,
-    /// The linker symbol assigned to this function.
+    /// The linker symbol assigned to this function. A member of an
+    /// overload set gets its parameter types appended once they are
+    /// resolved.
     pub(super) link_name: String,
 }
 
@@ -107,6 +103,7 @@ impl<'a> FnItem<'a> {
             body: &function.body,
             attributes: &function.attributes,
             is_extern: function.is_extern,
+            is_pub: function.is_pub,
             span: function.span,
             owner,
             module,
@@ -232,6 +229,27 @@ impl<'a> StructItems<'a> {
                 });
                 Ok(())
             }
+            // Functions of one name overload each other; whether their
+            // parameter types differ is checked once types are resolved.
+            Entry::Occupied(mut entry)
+                if matches!(
+                    (&entry.get().member, &member),
+                    (Member::Functions(_), Member::Functions(_))
+                ) =>
+            {
+                let (Member::Functions(set), Member::Functions(more)) =
+                    (&mut entry.get_mut().member, member)
+                else {
+                    unreachable!("both were just matched")
+                };
+                for def in more {
+                    if let Err(at) = set.binary_search(&def) {
+                        set.insert(at, def);
+                    }
+                }
+                entry.get_mut().is_pub |= is_pub;
+                Ok(())
+            }
             Entry::Occupied(entry) => Err(SemanticError::DuplicateMember {
                 name: name.to_owned(),
                 ty: self.table.ty(id).to_string(),
@@ -268,18 +286,19 @@ impl<'a> StructItems<'a> {
                     // The same symbol in another module is a name there; in
                     // the same module it is declared twice, like any
                     // function.
-                    resolver.declare(
+                    resolver.declare_fn(
                         module,
                         &function.name,
-                        Decl::Fn(def),
-                        function.is_pub,
+                        def,
+                        (function.is_pub, true),
                         function.span,
                     )?;
                     continue;
                 }
                 let symbol = info.path.qualify(&function.name);
-                // Overloads can add their parameter-type suffix at this
-                // boundary; external symbols remain exactly as declared.
+                // A member of an overload set gets its parameter-type
+                // suffix once types are resolved; external symbols remain
+                // exactly as declared.
                 let link_name = if function.is_extern {
                     function.name.clone()
                 } else {
@@ -289,11 +308,11 @@ impl<'a> StructItems<'a> {
                 if function.is_extern {
                     externs.insert(function.name.as_str(), def);
                 }
-                resolver.declare(
+                resolver.declare_fn(
                     module,
                     &function.name,
-                    Decl::Fn(def),
-                    function.is_pub,
+                    def,
+                    (function.is_pub, function.is_extern),
                     function.span,
                 )?;
             }
@@ -349,6 +368,7 @@ impl<'a> StructItems<'a> {
                                 body: &property.body,
                                 attributes: &[],
                                 is_extern: false,
+                                is_pub: property.is_pub,
                                 span: property.span,
                                 owner: Some(owner),
                                 module,
@@ -377,17 +397,7 @@ impl<'a> StructItems<'a> {
                         symbol,
                         link_name,
                     ));
-                    let member = match function.receiver {
-                        Some(ast::Receiver::Value(_)) => Member::Method {
-                            def,
-                            receiver: ReceiverKind::Value,
-                        },
-                        Some(ast::Receiver::Reference(mutability, _)) => Member::Method {
-                            def,
-                            receiver: ReceiverKind::Reference(mutability),
-                        },
-                        None => Member::AssocFn(def),
-                    };
+                    let member = Member::Functions(vec![def]);
                     self.add_member(
                         owner,
                         &function.name,
@@ -465,6 +475,7 @@ impl<'a> StructItems<'a> {
                 Type::Reference(Box::new(resolve(inner)?), *mutability)
             }
             Kind::Array(elem, len) => Type::Array(Box::new(resolve(elem)?), *len),
+            Kind::Slice(elem, mutability) => Type::slice(resolve(elem)?, *mutability),
             Kind::Tuple(elems) => Type::Tuple(elems.iter().map(resolve).collect::<Result<_, _>>()?),
             Kind::Named(name) => {
                 let decl = resolver.lookup(module, name, ty.span)?;

@@ -38,7 +38,7 @@ fn lex_emits_kinds_and_spans_point_to_source() {
 }
 
 #[test]
-fn lex_string_literal_strip_quotes_no_decode() {
+fn lex_string_literal_strips_quotes_and_decodes_escapes() {
     let src = "\"hi\\n\"";
     let tokens = lex(src).expect("lexing should succeed");
 
@@ -52,7 +52,7 @@ fn lex_string_literal_strip_quotes_no_decode() {
     );
 
     assert_eq!(tokens[0].kind, TokenKind::Str);
-    assert_eq!(tokens[0].str_value().unwrap(), "hi\\n");
+    assert_eq!(tokens[0].str_value().unwrap(), b"hi\n");
 }
 
 #[test]
@@ -60,6 +60,7 @@ fn lex_invalid_input_returns_error() {
     let err = lex("fn ¸").expect_err("lexing should fail on invalid token");
 
     assert_eq!(err.span, Span { start: 3, end: 5 });
+    assert_eq!(err.message, "invalid token");
 }
 
 #[test]

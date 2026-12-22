@@ -535,10 +535,22 @@ impl Loader<'_> {
                 let text = std::fs::read_to_string(&file).map_err(|error| ProgramError::Load {
                     error: LoadError::Io {
                         path: file.clone(),
-                        message: error.to_string(),
+                        message: if error.kind() == std::io::ErrorKind::InvalidData {
+                            "it is not valid UTF-8, and Xenon source files are UTF-8 text"
+                                .to_owned()
+                        } else {
+                            error.to_string()
+                        },
                     },
                     span: None,
                 })?;
+                // A byte order mark some editors write at the very start
+                // says nothing in UTF-8: it is skipped. Anywhere else it is
+                // an ordinary character.
+                let text = match text.strip_prefix('\u{FEFF}') {
+                    Some(rest) => rest.to_owned(),
+                    None => text,
+                };
                 // Shown as `util.xe`, like the entry file, not `./util.xe`.
                 let shown = file
                     .strip_prefix(".")

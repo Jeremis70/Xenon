@@ -1,0 +1,9 @@
+// expect: error
+// error: `f` is both imported and declared in this file; rename the import with `as` @ main.xe:4
+// Overload sets never merge across modules.
+from a import f;
+
+fn f(i32 x) -> u8 { return 2; }
+
+#[entry]
+fn main() -> u8 { return f(1); }

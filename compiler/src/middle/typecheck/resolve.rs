@@ -17,7 +17,7 @@
 //! trait-method priority of a later step.
 
 use std::cell::Cell;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::error::{SemanticError, SemanticResult, Warning};
 use crate::frontend::ast::{self, ImportKind};
@@ -27,10 +27,14 @@ use crate::middle::ids::DefId;
 use crate::source::Span;
 use crate::types::StructId;
 
+/// The functions one name denotes in a namespace, sorted by [`DefId`]:
+/// an *overload set*. Most have one member.
+pub(super) type FnSet = Vec<DefId>;
+
 /// What a name denotes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Decl {
-    Fn(DefId),
+    Fn(FnSet),
     Struct(StructId),
     /// A module, by the path it was named through.
     Module(ModPath),
@@ -125,6 +129,15 @@ pub(super) struct Resolver<'a> {
     /// What std exports, to suggest an import for an undefined name, even
     /// when the program does not import std.
     std_exports: &'a [String],
+    /// The functions declared `pub`, by the module declaring them: a set's
+    /// members are visible one by one. A repeated `extern fn` is one
+    /// function declared in several modules, each with its own `pub`.
+    pub_fns: BTreeSet<(ModuleId, DefId)>,
+    /// The `extern fn`s: two of one name cannot share a module.
+    extern_fns: BTreeSet<DefId>,
+    /// While set, looking a name up marks no import as used: an overload
+    /// candidate is tried without committing anything.
+    quiet: Cell<bool>,
 }
 
 impl<'a> Resolver<'a> {
@@ -135,6 +148,88 @@ impl<'a> Resolver<'a> {
             apis: BTreeMap::new(),
             scopes: IndexVec::new(),
             std_exports,
+            pub_fns: BTreeSet::new(),
+            extern_fns: BTreeSet::new(),
+            quiet: Cell::new(false),
+        }
+    }
+
+    /// Runs `f` with import marking off, restoring the previous state.
+    pub(super) fn quietly<T>(&self, f: impl FnOnce() -> T) -> T {
+        let before = self.quiet.replace(true);
+        let result = f();
+        self.quiet.set(before);
+        result
+    }
+
+    /// Marks the import `index` of `scope` as used, unless quiet.
+    fn mark(&self, scope: &FileScope, index: usize) {
+        if !self.quiet.get() {
+            scope.uses[index].used.set(true);
+        }
+    }
+
+    /// Declares the function `def` under `name` in the namespace of
+    /// `module`. Functions of one name form an overload set; whether their
+    /// parameter types differ is checked once types are resolved. Two
+    /// `extern fn`s of one name cannot share a module.
+    pub(super) fn declare_fn(
+        &mut self,
+        module: ModuleId,
+        name: &str,
+        def: DefId,
+        (is_pub, is_extern): (bool, bool),
+        span: Span,
+    ) -> SemanticResult<()> {
+        if is_pub {
+            self.pub_fns.insert((module, def));
+        }
+        if is_extern {
+            self.extern_fns.insert(def);
+        }
+        let Some(first) = self.namespaces[module].get(name) else {
+            return self.declare(module, name, Decl::Fn(vec![def]), is_pub, span);
+        };
+        let first_span = first.span.unwrap_or(span);
+        match &first.decl {
+            Decl::Fn(set)
+                if !(is_extern && set.iter().any(|other| self.extern_fns.contains(other))) =>
+            {
+                let entry = self.namespaces[module]
+                    .get_mut(name)
+                    .expect("the entry was just found");
+                let Decl::Fn(set) = &mut entry.decl else {
+                    unreachable!("the entry was just matched")
+                };
+                if let Err(at) = set.binary_search(&def) {
+                    set.insert(at, def);
+                }
+                entry.is_pub |= is_pub;
+                Ok(())
+            }
+            Decl::Fn(_) => Err(SemanticError::DuplicateFunction {
+                name: name.to_owned(),
+                first_span,
+                span,
+            }),
+            _ => self.declare(module, name, Decl::Fn(vec![def]), is_pub, span),
+        }
+    }
+
+    /// The members of `decl`, declared in `module`, that a file of another
+    /// module can see: of a function set, only the `pub` ones. `None` if
+    /// none is.
+    fn visible(&self, module: ModuleId, decl: &Decl) -> Option<Decl> {
+        match decl {
+            Decl::Fn(set) => {
+                let set: FnSet = set
+                    .iter()
+                    .copied()
+                    .filter(|&def| self.pub_fns.contains(&(module, def)))
+                    .collect();
+                (!set.is_empty()).then_some(Decl::Fn(set))
+            }
+            decl => Some(decl.clone()),
         }
     }
 
@@ -315,14 +410,18 @@ impl<'a> Resolver<'a> {
                         span: export.name.span,
                     });
                 }
-                if !entry.is_pub {
+                let Some(decl) = entry
+                    .is_pub
+                    .then(|| self.visible(source, &entry.decl))
+                    .flatten()
+                else {
                     return Err(SemanticError::ExportNotPub {
                         name: export.name.name.clone(),
                         module: path.to_string(),
                         decl_span: entry.span.unwrap_or(export.name.span),
                         span: export.name.span,
                     });
-                }
+                };
                 let public = export.public();
                 check_not_root(&public.name, public.span)?;
                 // `export print as io from std.io;` would make `std.io`
@@ -339,7 +438,6 @@ impl<'a> Resolver<'a> {
                         span: public.span,
                     });
                 }
-                let decl = entry.decl.clone();
                 if let Some(first) = api.get(&public.name)
                     && !self.same(&first.decl, &decl)
                 {
@@ -395,16 +493,23 @@ impl<'a> Resolver<'a> {
                 span: name.span,
             });
         };
-        if !entry.is_pub && target != caller {
-            return Err(SemanticError::PrivateItem {
+        if target == caller {
+            return Ok(entry.decl.clone());
+        }
+        match entry
+            .is_pub
+            .then(|| self.visible(target, &entry.decl))
+            .flatten()
+        {
+            Some(decl) => Ok(decl),
+            None => Err(SemanticError::PrivateItem {
                 name: name.name.clone(),
                 what: entry.decl.describe(),
                 module: self.path(target).to_string(),
                 decl_span: entry.span.unwrap_or(name.span),
                 span: name.span,
-            });
+            }),
         }
-        Ok(entry.decl.clone())
     }
 
     /// Rejects the module `path` if `caller` is in another package and
@@ -604,7 +709,7 @@ impl<'a> Resolver<'a> {
             let deferred = matches!(entry.decl, Decl::Module(_)) && entry.uses.len() > 1;
             if !deferred {
                 for (index, _) in &entry.uses {
-                    scope.uses[*index].used.set(true);
+                    self.mark(scope, *index);
                 }
             }
             return Ok(Some((entry.decl.clone(), entry.source)));
@@ -625,7 +730,7 @@ impl<'a> Resolver<'a> {
             [(decl, _)] => {
                 for glob in &scope.globs {
                     if self.glob_item(module, glob, name).is_some() {
-                        scope.uses[glob.use_index].used.set(true);
+                        self.mark(scope, glob.use_index);
                     }
                 }
                 Ok(Some((decl.clone(), NameSource::Glob)))
@@ -644,7 +749,9 @@ impl<'a> Resolver<'a> {
     fn glob_item(&self, caller: ModuleId, glob: &Glob, name: &str) -> Option<Decl> {
         let decl = if self.path(caller).package == glob.path.package {
             let entry = self.namespaces[glob.module].get(name)?;
-            entry.is_pub.then(|| entry.decl.clone())?
+            entry
+                .is_pub
+                .then(|| self.visible(glob.module, &entry.decl))??
         } else {
             self.apis.get(&glob.module)?.get(name)?.decl.clone()
         };
@@ -681,7 +788,7 @@ impl<'a> Resolver<'a> {
         let any = entry.uses.iter().any(|(_, reach)| reaches(reach));
         for (index, reach) in &entry.uses {
             if !any || reaches(reach) {
-                scope.uses[*index].used.set(true);
+                self.mark(scope, *index);
             }
         }
     }
@@ -858,15 +965,14 @@ impl<'a> Resolver<'a> {
     ) -> std::collections::BTreeSet<DefId> {
         let mut exported = std::collections::BTreeSet::new();
         for entry in self.apis.values().flat_map(BTreeMap::values) {
-            match entry.decl {
-                Decl::Fn(def) => {
-                    exported.insert(def);
-                }
-                Decl::Struct(id) => {
+            match &entry.decl {
+                Decl::Fn(set) => exported.extend(set),
+                &Decl::Struct(id) => {
                     for (def, item) in items.iter_enumerated() {
                         let public = structs.members[id]
                             .get(item.name)
-                            .is_some_and(|member| member.is_pub);
+                            .is_some_and(|member| member.is_pub)
+                            && item.is_pub;
                         if item.owner == Some(id) && public {
                             exported.insert(def);
                         }

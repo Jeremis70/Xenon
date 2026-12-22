@@ -12,8 +12,8 @@ use crate::middle::ops::IndirectionKind;
 use crate::types::Type;
 
 use super::{
-    Block, ConditionPlacement, Expr, ExprKind, Function, Literal, LoopCondition, Stmt, StmtKind,
-    ThirProgram,
+    Block, ConditionPlacement, Expr, ExprKind, Function, Literal, LoopCondition, RangeEnd, Stmt,
+    StmtKind, ThirProgram,
 };
 
 const INDENT: &str = "    ";
@@ -117,6 +117,12 @@ impl Printer<'_> {
                 self.out.write_str(" = ")?;
                 self.expr(value)?;
             }
+            StmtKind::CopyElements { dst, src, overlap } => {
+                self.expr(dst)?;
+                self.out.write_str(" = ")?;
+                self.expr(src)?;
+                write!(self.out, " [copy, overlap {overlap:?}]")?;
+            }
             StmtKind::CompoundAssign { op, place, value } => {
                 self.expr(place)?;
                 write!(self.out, " {}= ", op.name())?;
@@ -177,6 +183,14 @@ impl Printer<'_> {
                 Literal::Int(value) => write!(self.out, "{value}_{}", expr.ty),
                 Literal::Float(value) => write!(self.out, "{value:?}_{}", expr.ty),
                 Literal::Address(value) => write!(self.out, "(@{value:#x} as {})", expr.ty),
+                Literal::Bytes(bytes) => {
+                    write!(
+                        self.out,
+                        "({:?} as {})",
+                        String::from_utf8_lossy(bytes),
+                        expr.ty
+                    )
+                }
             },
             ExprKind::Binding(binding) => self.binding(*binding),
             ExprKind::Deref(operand) => {
@@ -194,6 +208,42 @@ impl Printer<'_> {
                 self.expr(index)?;
                 self.out.write_str("]")
             }
+            ExprKind::Walk {
+                hull,
+                step,
+                descending,
+                ..
+            } => {
+                self.out
+                    .write_str(if *descending { "down(" } else { "up(" })?;
+                self.expr(hull)?;
+                if let Some(step) = step {
+                    self.out.write_str(" by ")?;
+                    self.expr(step)?;
+                }
+                self.out.write_str(")")
+            }
+            ExprKind::Range {
+                base, start, end, ..
+            } => {
+                self.expr(base)?;
+                self.out.write_str("[")?;
+                self.expr(start)?;
+                match end {
+                    RangeEnd::Exclusive(end) => {
+                        self.out.write_str(" until ")?;
+                        self.expr(end)?;
+                    }
+                    RangeEnd::Inclusive(end) => {
+                        self.out.write_str(" to ")?;
+                        self.expr(end)?;
+                    }
+                    RangeEnd::Length => self.out.write_str(" to last")?,
+                }
+                self.out.write_str("]")
+            }
+            ExprKind::LastIndex { .. } => self.out.write_str("last"),
+            ExprKind::ArrayLength { length, .. } => write!(self.out, "{length}_{}", expr.ty),
             ExprKind::Struct { fields } => {
                 let def = match &expr.ty {
                     Type::Struct(struct_ty) => self.program.structs.get(struct_ty.id),

@@ -936,3 +936,68 @@ fn for_while_is_zero_cost() {
     );
     assert_eq!(function_body(&ir, "a"), function_body(&ir, "b"), "{ir}");
 }
+
+/// The IR of the function `name` in `ir`.
+fn function_ir<'a>(ir: &'a str, name: &str) -> &'a str {
+    let start = ir
+        .find(&format!("@xe.app.{name}("))
+        .unwrap_or_else(|| panic!("no function `{name}` in\n{ir}"));
+    // The first line that closes a body, whatever the line endings: the
+    // IR file has `\r\n` on Windows.
+    let mut end = start;
+    for line in ir[start..].split_inclusive('\n') {
+        if line.trim_end() == "}" {
+            break;
+        }
+        end += line.len();
+    }
+    &ir[start..end]
+}
+
+#[test]
+fn contiguous_range_copies_use_memory_intrinsics() {
+    let ir = ir_for(
+        "fn disjoint([]mut i32 s, []i32 t) { s[0 to last] = t; }\n\
+         fn apart() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; a[0 until 4] = a[4 to last]; }\n\
+         fn down() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; let [8]i32 b = a; \
+                     a[last to 4] = b[3 to 0]; }\n\
+         fn shift([]mut i32 s, usize k) { s[0 until s.length - k] = s[k until s.length]; }\n\
+         fn reverse([]mut i32 s, []i32 t) { s[0 to last] = t[last to 0]; }\n\
+         fn stride([]mut i32 s, []i32 t) { s[0 until 2] = t[0 until 4 by 2]; }\n\
+         fn refs([]mut &i32 s, []&i32 t) { s[0 to last] = t; }\n\
+         fn slots([2]&mut [4]i32 r, usize i, usize j) { r[i][0 until 3] = r[j][1 until 4]; }\n\
+         fn within([2]&mut [4]i32 r) { r[1 until 2][0][1 until 4] = r[1][0 until 3]; }",
+    );
+    // Contiguous, in the same order: one block over another, `memcpy`
+    // when they cannot overlap, `memmove` when they may.
+    for (name, intrinsic) in [
+        ("disjoint", "@llvm.memcpy"),
+        ("apart", "@llvm.memcpy"),
+        ("down", "@llvm.memcpy"),
+        ("shift", "@llvm.memmove"),
+        // `r[i]` and `r[j]` are one slot when `i` equals `j`.
+        ("slots", "@llvm.memmove"),
+        // `r[1 until 2][0]` is `r[1]`.
+        ("within", "@llvm.memmove"),
+    ] {
+        let body = function_ir(&ir, name);
+        assert!(
+            body.contains(&format!("call void {intrinsic}")),
+            "{name}:\n{body}"
+        );
+        assert!(body.contains("ptr align 4"), "{name}:\n{body}");
+        assert!(
+            !body.contains("@llvm.memcpy") || intrinsic == "@llvm.memcpy",
+            "{name}:\n{body}"
+        );
+    }
+    // A whole slice's length is a `usize`, never narrowed to 32 bits.
+    let body = function_ir(&ir, "disjoint");
+    assert!(!body.contains(" to i32"), "disjoint:\n{body}");
+    // Reversed or strided copies, and references the borrow check follows
+    // one by one, stay element loops.
+    for name in ["reverse", "stride", "refs"] {
+        let body = function_ir(&ir, name);
+        assert!(!body.contains("@llvm.mem"), "{name}:\n{body}");
+    }
+}

@@ -6,12 +6,13 @@
 
 use num_bigint::BigInt;
 
-use crate::error::{SemanticError, SemanticResult};
+use crate::error::{SemanticError, SemanticResult, WriteAccess};
 use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ids::BindingId;
-use crate::middle::ops::{BinOp, IndirectionKind};
+use crate::middle::ops::{BinOp, CastKind, IndirectionKind};
 use crate::middle::thir::{
-    BindingKind, Block, ConditionPlacement, Expr, ExprKind, Literal, LoopCondition, Stmt, StmtKind,
+    BindingKind, Block, ConditionPlacement, EmptyWalk, Expr, ExprKind, Literal, LoopCondition,
+    Stmt, StmtKind,
 };
 use crate::source::Span;
 use crate::types::{MAX_INT_WIDTH, Mutability, Type};
@@ -19,7 +20,7 @@ use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 use super::FnCtxt;
 use super::expr::needs_context;
 use super::operator::{binary, widen};
-use super::place::deref_all;
+use super::place::{convert, deref_all};
 
 impl FnCtxt<'_, '_> {
     /// Checks a `for` loop, appending what it desugars to.
@@ -110,37 +111,168 @@ impl FnCtxt<'_, '_> {
             Some(written) => Some((self.resolve_ty(written)?, written.span)),
             None => None,
         };
-        let expected = match (&written, &value.kind) {
-            (Some((ty, _)), Ast::Array(elems)) => u32::try_from(elems.len())
+        let literal_of = |elem: &Type| match &value.kind {
+            Ast::Array(elems) => u32::try_from(elems.len())
                 .ok()
-                .map(|len| Type::Array(Box::new(ty.clone()), len)),
+                .map(|len| Type::Array(Box::new(elem.clone()), len)),
             _ => None,
         };
-        let array = self.check_expr(value, expected.as_ref())?;
-        let Type::Array(elem, len) = &array.ty else {
-            return Err(SemanticError::NotIterable {
-                ty: array.ty,
-                span: value.span,
-            });
-        };
-        let (elem, len) = ((**elem).clone(), *len);
-        if let Some((found, span)) = written
-            && found != elem
+        let mut expected = written.as_ref().and_then(|(ty, _)| literal_of(ty));
+        // `for &mut u8 x in [1, 2]`: elements of the referent's type, when
+        // they cannot have the written one.
+        if let (Some(guess), Some((Type::Reference(referent, _), _))) = (&expected, &written)
+            && self
+                .speculate(|cx| cx.check_expr_has_type(value, guess))
+                .is_err()
         {
-            return Err(SemanticError::LoopVariableType {
-                expected: elem,
-                found,
-                span,
-            });
+            expected = literal_of(referent);
+        }
+        // A range place is walked through a slice of the range it lies in,
+        // in the order of the walk.
+        let (array, walk) = if super::range_place::is_range_place(value) {
+            let sequence = self.check_sequence(value, super::expr::Access::Value, None)?;
+            match sequence.kind {
+                // Down until its other bound, the loop refers to the walk
+                // itself, whose place is the range it lies in, which may be
+                // empty where its hull is not.
+                ExprKind::Walk {
+                    hull,
+                    step,
+                    descending,
+                    empty: empty @ EmptyWalk::Until,
+                    range_span,
+                } => (
+                    Expr {
+                        ty: hull.ty.clone(),
+                        span: hull.span,
+                        kind: ExprKind::Walk {
+                            hull,
+                            step: None,
+                            descending: false,
+                            empty,
+                            range_span,
+                        },
+                    },
+                    Some((step, descending)),
+                ),
+                ExprKind::Walk {
+                    hull,
+                    step,
+                    descending,
+                    ..
+                } => (*hull, Some((step, descending))),
+                _ => (sequence, Some((None, false))),
+            }
+        } else {
+            (self.check_expr(value, expected.as_ref())?, None)
+        };
+        // An array has its length in its type; a slice and a range, at
+        // runtime.
+        let (elem, len) = match (&array.ty, array.ty.as_slice()) {
+            (Type::Array(elem, len), _) => ((**elem).clone(), Some(*len)),
+            (_, Some((elem, _))) => (elem.clone(), None),
+            (Type::Elements(elem), _) => ((**elem).clone(), None),
+            _ if array.ty.is_str() => {
+                return Err(SemanticError::StrNotIterable { span: value.span });
+            }
+            _ => {
+                return Err(SemanticError::NotIterable {
+                    ty: array.ty,
+                    span: value.span,
+                });
+            }
+        };
+        // The written type picks what the loop variable is: the element
+        // type, a copy of each element; `&E` or `&mut E`, a reference to
+        // it. Nothing in the body decides it.
+        let reference = match &written {
+            Some((found, _)) if *found == elem => None,
+            Some((Type::Reference(referent, mutability), _)) if **referent == elem => {
+                Some(*mutability)
+            }
+            Some((found, span)) => {
+                return Err(SemanticError::LoopVariableType {
+                    expected: elem,
+                    found: found.clone(),
+                    span: *span,
+                });
+            }
+            None => None,
+        };
+        // The loop borrows the array `&mut` when its variable gives
+        // mutable access to something in it: a `&mut` to each element, or
+        // a copy of an element that holds a `&mut`, which the copy
+        // reborrows.
+        let borrow = match reference {
+            Some(mutability) => mutability,
+            None if elem.contains_mut_reference(&self.globals.structs.table) => Mutability::Mut,
+            None => Mutability::Not,
+        };
+        // Changing the elements needs an array that can change. A copy of a
+        // `&mut` writes through it, not into the array.
+        // An array value owns its elements, and nothing refers to it after
+        // the loop: changing them would be lost. A `[]mut` or `&mut [N]T`
+        // result refers to elements that outlive it.
+        if reference == Some(Mutability::Mut) && {
+            let owner = owner_of(&array);
+            !owner.is_place() && !owner.ty.is_view() && !matches!(owner.ty, Type::Reference(..))
+        } {
+            return Err(SemanticError::MutLoopOverTemporary { span: value.span });
+        }
+        if reference == Some(Mutability::Mut) && walk.is_some() {
+            self.check_writable(&array, WriteAccess::Borrow, false)?;
+        } else if reference == Some(Mutability::Mut) && array.ty.is_slice() {
+            let elements = Expr {
+                ty: Type::Elements(Box::new(elem.clone())),
+                span: array.span,
+                kind: ExprKind::Deref(Box::new(array.clone())),
+            };
+            self.check_writable(&elements, WriteAccess::Borrow, false)?;
+        } else if reference == Some(Mutability::Mut) && array.is_place() {
+            self.check_writable(&array, WriteAccess::Borrow, false)?;
         }
 
         let array = match &array.kind {
+            // A range is reached through a slice of it, which borrows its
+            // elements for the whole loop.
+            _ if walk.is_some() => {
+                let view_ty = Type::slice(elem.clone(), borrow);
+                let view = Expr {
+                    ty: view_ty,
+                    span: array.span,
+                    kind: ExprKind::AddressOf {
+                        kind: IndirectionKind::Reference,
+                        place: Box::new(array),
+                        two_phase: false,
+                    },
+                };
+                let view = self.let_temp(view, out);
+                Expr {
+                    ty: Type::Elements(Box::new(elem.clone())),
+                    span: value.span,
+                    kind: ExprKind::Deref(Box::new(self.read(view, value.span))),
+                }
+            }
+            // A slice is copied, as a `[]T` unless the loop changes what it
+            // refers to: the copy borrows the elements for the whole loop.
+            _ if array.ty.is_slice() => {
+                let shared = !matches!(array.ty.as_slice(), Some((_, Mutability::Mut)));
+                let view_ty =
+                    Type::slice(elem.clone(), if shared { Mutability::Not } else { borrow });
+                let view = self.let_temp(convert(array, &view_ty), out);
+                Expr {
+                    ty: Type::Elements(Box::new(elem.clone())),
+                    span: value.span,
+                    kind: ExprKind::Deref(Box::new(self.read(view, value.span))),
+                }
+            }
             // A place is located once and reached through a reference,
             // without copying the array. The reference also borrows the
-            // array for the whole loop, so the body cannot write it.
+            // array for the whole loop: a shared one keeps the body from
+            // writing it, a `&mut` from reaching it another way.
             _ if array.is_place() => {
                 let reference = Expr {
-                    ty: Type::Reference(Box::new(array.ty.clone()), Mutability::Not),
+                    ty: Type::Reference(Box::new(array.ty.clone()), borrow),
                     span: value.span,
                     kind: ExprKind::AddressOf {
                         kind: IndirectionKind::Reference,
@@ -158,7 +290,7 @@ impl FnCtxt<'_, '_> {
             }
         };
 
-        if len == 0 {
+        if len == Some(0) {
             // Nothing to walk, and no element to read: the body is checked
             // but never runs, so no loop is emitted. An element access here
             // would be reported as an index that is always out of bounds.
@@ -167,10 +299,14 @@ impl FnCtxt<'_, '_> {
                 ty: Type::Bool,
                 span,
             };
+            let ty = match reference {
+                Some(mutability) => Type::Reference(Box::new(elem), mutability),
+                None => elem,
+            };
             self.counted_loop(label, never, Vec::new(), body, span, |this, _| {
                 if header.name.is_some() {
                     let name = header.name.clone();
-                    this.declare_named(name, elem, BindingKind::LoopName, header.name_span)?;
+                    this.declare_named(name, ty, BindingKind::LoopName, header.name_span)?;
                 }
                 this.check_clauses(header, &mut Vec::new(), &mut Vec::new())
             })?;
@@ -181,22 +317,111 @@ impl FnCtxt<'_, '_> {
         let index_ty = Type::UInt(self.target().pointer_width().max(32));
         let zero = self.int_literal(BigInt::ZERO, index_ty.clone(), span)?;
         let index = self.let_temp(zero, out);
-        let len = self.int_literal(BigInt::from(len), index_ty, span)?;
-        let condition = binary(BinOp::Lt, Type::Bool, self.read(index, span), len, span);
+        let len = match (len, &array.kind) {
+            (Some(len), _) => self.int_literal(BigInt::from(len), index_ty, span)?,
+            (None, ExprKind::Deref(view)) => {
+                let length = Expr {
+                    kind: ExprKind::Cast {
+                        kind: CastKind::SliceLength,
+                        operand: view.clone(),
+                    },
+                    ty: Type::USize,
+                    span,
+                };
+                let length = Expr {
+                    kind: ExprKind::Cast {
+                        kind: CastKind::IntToInt,
+                        operand: Box::new(length),
+                    },
+                    ty: index_ty,
+                    span,
+                };
+                let length = self.let_temp(length, out);
+                self.read(length, span)
+            }
+            (None, _) => unreachable!("a slice is read through its copy"),
+        };
+        // A walk visits `(len - 1) / step + 1` elements, none of none, the
+        // `k`-th at `k * step` from its first: up from the start, or down
+        // from the end. No sum can overflow, whatever the step.
+        let (step, descending) = match walk {
+            Some((Some(step), descending)) => (Some(*step), descending),
+            Some((None, descending)) => (None, descending),
+            None => (None, false),
+        };
+        let step = step.map(|step| widen_to_index(step, &len.ty));
+        let count = match &step {
+            Some(step) => {
+                let ty = len.ty.clone();
+                let zero = self.int_literal(BigInt::from(0), ty.clone(), span)?;
+                let one = self.int_literal(BigInt::from(1), ty.clone(), span)?;
+                let before = binary(BinOp::Sub, ty.clone(), len.clone(), one.clone(), span);
+                let quotient = binary(BinOp::Div, ty.clone(), before, step.clone(), span);
+                let some = binary(BinOp::Add, ty.clone(), quotient, one, span);
+                let empty = binary(BinOp::Eq, Type::Bool, len.clone(), zero.clone(), span);
+                Expr {
+                    kind: ExprKind::If {
+                        condition: Box::new(empty),
+                        then_expr: Box::new(zero),
+                        else_expr: Box::new(some),
+                    },
+                    ty,
+                    span,
+                }
+            }
+            None => len.clone(),
+        };
+        let position = |this: &mut Self, k: Expr| -> SemanticResult<Expr> {
+            let offset = match &step {
+                Some(step) => binary(BinOp::Mul, k.ty.clone(), k, step.clone(), span),
+                None => k,
+            };
+            if !descending {
+                return Ok(offset);
+            }
+            let one = this.int_literal(BigInt::from(1), len.ty.clone(), span)?;
+            let last = binary(BinOp::Sub, len.ty.clone(), len.clone(), one, span);
+            Ok(binary(BinOp::Sub, len.ty.clone(), last, offset, span))
+        };
+        let condition = binary(BinOp::Lt, Type::Bool, self.read(index, span), count, span);
         let increment = vec![self.advance(index, &BigInt::from(1), false, span)];
         // The element is read where the array is named: the loop's use of
         // its reference to the array.
         let array_span = value.span;
         let stmt = self.counted_loop(label, condition, increment, body, span, |this, stmts| {
+            let at = position(this, this.read(index, header.name_span))?;
             let element = Expr {
                 kind: ExprKind::Index {
                     base: Box::new(array),
-                    index: Box::new(this.read(index, header.name_span)),
+                    index: Box::new(at),
                 },
                 ty: elem.clone(),
                 span: array_span,
             };
-            this.declare_loop_variable(header, elem, element, stmts)?;
+            match reference {
+                // Each iteration's variable reborrows its element through
+                // the loop's reference to the array.
+                Some(mutability) => {
+                    let ty = Type::Reference(Box::new(elem), mutability);
+                    let element = Expr {
+                        ty: ty.clone(),
+                        span: array_span,
+                        kind: ExprKind::AddressOf {
+                            kind: IndirectionKind::Reference,
+                            place: Box::new(element),
+                            two_phase: false,
+                        },
+                    };
+                    this.declare_loop_variable(header, ty, element, stmts)?;
+                }
+                None => {
+                    if let Some(binding) =
+                        this.declare_loop_variable(header, elem, element, stmts)?
+                    {
+                        this.element_copies.insert(binding);
+                    }
+                }
+            }
             this.check_clauses(header, out, stmts)
         })?;
         out.push(stmt);
@@ -336,9 +561,9 @@ impl FnCtxt<'_, '_> {
         ty: Type,
         init: Expr,
         stmts: &mut Vec<Stmt>,
-    ) -> SemanticResult<()> {
+    ) -> SemanticResult<Option<BindingId>> {
         if header.name.is_none() {
-            return Ok(());
+            return Ok(None);
         }
         let span = header.name_span;
         let binding = self.declare_named(header.name.clone(), ty, BindingKind::LoopName, span)?;
@@ -349,7 +574,7 @@ impl FnCtxt<'_, '_> {
             },
             span,
         });
-        Ok(())
+        Ok(Some(binding))
     }
 
     /// Checks the `with`, `where` and `while` clauses of `header`, in order.
@@ -621,24 +846,36 @@ pub(super) struct Direction {
 
 /// The direction of `range`, which is always known at compile time.
 ///
-/// A written `by` gives it. Without one the range counts by one: down when
-/// both bounds are literals and the start is past the end, up otherwise.
+/// Two literal bounds give it: down when the start is past the end. A
+/// written `by` must agree with them, and gives it when they cannot. Without
+/// either the range counts up.
 pub(super) fn range_direction(range: &ast::RangeExpr) -> SemanticResult<Direction> {
+    let bounds = match (literal_value(&range.start), literal_value(&range.end)) {
+        (Some(start), Some(end)) if start != end => Some(start > end),
+        _ => None,
+    };
     if let Some(step) = &range.step {
         if step.magnitude == BigInt::ZERO {
             return Err(SemanticError::ZeroRangeStep { span: step.span });
+        }
+        // A step against the bounds would make the range empty: a
+        // mistaken sign.
+        if let Some(descending) = bounds
+            && descending != step.negative
+        {
+            return Err(SemanticError::RangeStepDirection {
+                step: step.magnitude.clone(),
+                descending,
+                span: step.span,
+            });
         }
         return Ok(Direction {
             descending: step.negative,
             magnitude: step.magnitude.clone(),
         });
     }
-    let descending = match (literal_value(&range.start), literal_value(&range.end)) {
-        (Some(start), Some(end)) => start > end,
-        _ => false,
-    };
     Ok(Direction {
-        descending,
+        descending: bounds.unwrap_or(false),
         magnitude: BigInt::from(1),
     })
 }
@@ -679,5 +916,30 @@ fn break_if(condition: Expr, span: Span) -> Stmt {
             else_block: None,
         },
         span,
+    }
+}
+
+/// The step of a walk, a `usize` constant, as a value of the loop's index
+/// type.
+fn widen_to_index(step: Expr, ty: &Type) -> Expr {
+    match step.kind {
+        ExprKind::Literal(Literal::Int(value)) => Expr {
+            kind: ExprKind::Literal(Literal::Int(value)),
+            ty: ty.clone(),
+            span: step.span,
+        },
+        _ => step,
+    }
+}
+
+/// What owns the elements of `sequence`: itself, or what a range of it,
+/// an element or a field of it is taken of, down to a dereference.
+fn owner_of(sequence: &Expr) -> &Expr {
+    match &sequence.kind {
+        ExprKind::Range { base, .. }
+        | ExprKind::Index { base, .. }
+        | ExprKind::Field { base, .. } => owner_of(base),
+        ExprKind::Walk { hull, .. } => owner_of(hull),
+        _ => sequence,
     }
 }

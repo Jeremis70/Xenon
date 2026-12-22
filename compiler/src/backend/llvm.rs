@@ -32,8 +32,8 @@ use crate::middle::ids::DefId;
 use crate::middle::mir::typing;
 use crate::middle::mir::verify::verify_program;
 use crate::middle::mir::{
-    BasicBlock, BinOp, Body, CastKind, ConstValue, Constant, FnSig, Local, MirPhase, MirProgram,
-    Operand, Place, ProjectionElem, RETURN_PLACE, Rvalue, StatementKind, SwitchTargets,
+    BasicBlock, BinOp, Body, CastKind, ConstValue, Constant, CopyElements, FnSig, Local, MirPhase,
+    MirProgram, Operand, Place, ProjectionElem, RETURN_PLACE, Rvalue, StatementKind, SwitchTargets,
     TerminatorKind, UnOp,
 };
 use crate::middle::target::TargetSpec;
@@ -183,6 +183,8 @@ struct MirCodegen<'ctx, 'a> {
     struct_types: HashMap<StructId, StructType<'ctx>>,
     /// The stack slots of the body being compiled.
     local_slots: HashMap<Local, PointerValue<'ctx>>,
+    /// The global holding each distinct byte string of the program.
+    byte_strings: std::cell::RefCell<HashMap<Arc<[u8]>, PointerValue<'ctx>>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -291,6 +293,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             structs: program.structs().clone(),
             struct_types: HashMap::new(),
             local_slots: HashMap::new(),
+            byte_strings: std::cell::RefCell::default(),
         };
         this.declare_structs()?;
         this.declare_functions(program)?;
@@ -416,6 +419,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                             .build_store(destination, value)
                             .map_err(llvm_error("store assignment"))?;
                     }
+                    StatementKind::CopyElements(copy) => self.copy_elements(copy, body)?,
                     // Every local has a slot for the whole function.
                     StatementKind::StorageLive(_)
                     | StatementKind::StorageDead(_)
@@ -577,7 +581,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             Rvalue::UnaryOp(op, operand) => {
                 let value = self.operand(operand, body)?;
                 let ty = operand_type(operand, body, &self.structs)?;
-                self.unary(*op, value, ty)
+                self.unary(*op, value, &ty)
             }
             Rvalue::BinaryOp(op, operands) => {
                 let (lhs, rhs) = &**operands;
@@ -587,8 +591,8 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     *op,
                     self.operand(lhs, body)?,
                     self.operand(rhs, body)?,
-                    ty,
-                    rhs_ty,
+                    &ty,
+                    &rhs_ty,
                 )
             }
             Rvalue::Overflows(op, operands) => {
@@ -596,14 +600,14 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 let ty = operand_type(lhs, body, &self.structs)?;
                 let lhs = self.operand(lhs, body)?.into_int_value();
                 let rhs = self.operand(rhs, body)?.into_int_value();
-                self.overflows(*op, lhs, rhs, ty).map(Into::into)
+                self.overflows(*op, lhs, rhs, &ty).map(Into::into)
             }
             Rvalue::Cast(kind, operand, target) => {
                 let value = self.operand(operand, body)?;
                 self.cast(
                     *kind,
                     value,
-                    operand_type(operand, body, &self.structs)?,
+                    &*operand_type(operand, body, &self.structs)?,
                     target,
                 )
             }
@@ -612,12 +616,19 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 self.cast_loses(
                     *kind,
                     value,
-                    operand_type(operand, body, &self.structs)?,
+                    &*operand_type(operand, body, &self.structs)?,
                     target,
                 )
                 .map(Into::into)
             }
-            Rvalue::AddressOf(_, _, place) => Ok(self.place_ptr(place, body)?.into()),
+            Rvalue::AddressOf(_, _, place) => match self.place_address(place, body)? {
+                (pointer, None) => Ok(pointer.into()),
+                // A slice: the first element and the length.
+                (pointer, Some(len)) => self.tuple(
+                    &Type::slice(Type::Bool, crate::types::Mutability::Not),
+                    vec![pointer.into(), len.into()],
+                ),
+            },
             Rvalue::Aggregate(_, operands) => {
                 let ty = typing::rvalue_ty(rvalue, body, &self.structs)
                     .map_err(|error| invalid_mir(error.to_string()))?;
@@ -889,6 +900,12 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     "inttoptr",
                 )
                 .map(Into::into),
+            CastKind::SliceLength => {
+                builder.build_extract_value(value.into_struct_value(), 1, "slice.length")
+            }
+            CastKind::SlicePointer => {
+                builder.build_extract_value(value.into_struct_value(), 0, "slice.pointer")
+            }
         };
         value.map_err(llvm_error("cast"))
     }
@@ -908,9 +925,11 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         let bool_type = self.context.bool_type();
         let error = || llvm_error("cast check");
         match kind {
-            CastKind::PtrToPtr | CastKind::PtrToInt | CastKind::IntToPtr => {
-                Ok(bool_type.const_zero())
-            }
+            CastKind::PtrToPtr
+            | CastKind::PtrToInt
+            | CastKind::IntToPtr
+            | CastKind::SliceLength
+            | CastKind::SlicePointer => Ok(bool_type.const_zero()),
             // Compare in a signed type one bit wider than both, which holds
             // every value of either.
             CastKind::IntToInt => {
@@ -1157,7 +1176,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 let ty = typing::place_ty(place, body, &self.structs)
                     .map_err(|error| invalid_mir(error.to_string()))?;
                 self.builder
-                    .build_load(self.llvm_type(ty)?, self.place_ptr(place, body)?, "load")
+                    .build_load(self.llvm_type(&ty)?, self.place_ptr(place, body)?, "load")
                     .map_err(llvm_error("load operand"))
             }
             Operand::Constant(constant) => self.constant(constant),
@@ -1182,6 +1201,14 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     .into()
             }
             ConstValue::ZeroSized | ConstValue::ArrayZero => ty.const_zero(),
+            ConstValue::Bytes(bytes) => {
+                let length = self
+                    .int_type(self.target.pointer_width())?
+                    .const_int(bytes.len() as u64, false);
+                self.slice_type()
+                    .const_named_struct(&[self.byte_string(bytes).into(), length.into()])
+                    .into()
+            }
             ConstValue::Tuple(_) => {
                 let elems = constant
                     .elems(&self.structs)
@@ -1194,29 +1221,112 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         })
     }
 
+    /// The address of a private, read-only global holding `bytes`, one per
+    /// distinct byte string.
+    fn byte_string(&self, bytes: &Arc<[u8]>) -> PointerValue<'ctx> {
+        let mut strings = self.byte_strings.borrow_mut();
+        if let Some(&pointer) = strings.get(bytes) {
+            return pointer;
+        }
+        let value = self.context.const_string(bytes, false);
+        let global = self.module.add_global(value.get_type(), None, "str");
+        global.set_initializer(&value);
+        global.set_constant(true);
+        global.set_linkage(inkwell::module::Linkage::Private);
+        global.set_unnamed_addr(true);
+        global.set_alignment(1);
+        let pointer = global.as_pointer_value();
+        strings.insert(bytes.clone(), pointer);
+        pointer
+    }
+
+    /// Copies the elements of `copy.src` over those of `copy.dst`, as many,
+    /// with `llvm.memmove` when they may overlap and `llvm.memcpy`
+    /// otherwise.
+    fn copy_elements(&self, copy: &CopyElements, body: &Body) -> Result<(), BackendError> {
+        let (dst, len) = self.place_address(&copy.dst, body)?;
+        let (src, _) = self.place_address(&copy.src, body)?;
+        let elem = typing::place_ty(&copy.dst, body, &self.structs)
+            .map_err(|error| invalid_mir(format!("copied elements: {error:?}")))?
+            .elem_ty()
+            .cloned()
+            .ok_or_else(|| invalid_mir("copied places hold no elements".to_owned()))?;
+        let len = len.ok_or_else(|| invalid_mir("copied elements have no length".to_owned()))?;
+        let usize_type = len.get_type();
+        let llvm_elem = self.llvm_type(&elem)?;
+        let size = llvm_elem
+            .size_of()
+            .ok_or_else(|| invalid_mir(format!("`{elem}` has no size")))?;
+        // Both places hold elements of this type, so their addresses have
+        // its alignment.
+        let layout = self.module.get_data_layout();
+        let align = inkwell::targets::TargetData::create(&layout.as_str().to_string_lossy())
+            .get_abi_alignment(&llvm_elem);
+        let size = self
+            .builder
+            .build_int_cast_sign_flag(size, usize_type, false, "element.size")
+            .map_err(llvm_error("element size"))?;
+        let bytes = self
+            .builder
+            .build_int_nuw_mul(len, size, "copy.bytes")
+            .map_err(llvm_error("copy size"))?;
+        if copy.may_overlap {
+            self.builder.build_memmove(dst, align, src, align, bytes)
+        } else {
+            self.builder.build_memcpy(dst, align, src, align, bytes)
+        }
+        .map_err(llvm_error("copy elements"))?;
+        Ok(())
+    }
+
     /// The address of `place`, loading every pointer it dereferences.
     fn place_ptr(&self, place: &Place, body: &Body) -> Result<PointerValue<'ctx>, BackendError> {
+        Ok(self.place_address(place, body)?.0)
+    }
+
+    /// The address of `place`, and for elements, their number as a
+    /// `usize`.
+    fn place_address(
+        &self,
+        place: &Place,
+        body: &Body,
+    ) -> Result<(PointerValue<'ctx>, Option<IntValue<'ctx>>), BackendError> {
         let mut pointer = *self
             .local_slots
             .get(&place.local)
             .ok_or_else(|| invalid_mir(format!("missing stack slot for {}", place.local)))?;
-        let mut ty = &body.local_decls()[place.local].ty;
+        let mut len = None;
+        let mut ty = std::borrow::Cow::Borrowed(&body.local_decls()[place.local].ty);
+        let usize_type = self.int_type(self.target.pointer_width())?;
         for elem in &place.projection {
-            match elem {
+            let next = match elem {
+                ProjectionElem::Deref if ty.is_view() => {
+                    let slice = self
+                        .builder
+                        .build_load(self.slice_type(), pointer, "slice")
+                        .map_err(llvm_error("load slice"))?
+                        .into_struct_value();
+                    let extract = |index, name| {
+                        self.builder
+                            .build_extract_value(slice, index, name)
+                            .map_err(llvm_error("slice part"))
+                    };
+                    pointer = extract(0, "slice.pointer")?.into_pointer_value();
+                    len = Some(extract(1, "slice.length")?.into_int_value());
+                    ty.pointee().cloned()
+                }
                 ProjectionElem::Deref => {
                     pointer = self
                         .builder
-                        .build_load(self.llvm_type(ty)?, pointer, "deref")
+                        .build_load(self.llvm_type(&ty)?, pointer, "deref")
                         .map_err(llvm_error("load pointer"))?
                         .into_pointer_value();
-                    ty = ty
-                        .pointee()
-                        .ok_or_else(|| invalid_mir("dereference of non-pointer".to_owned()))?;
+                    ty.pointee().cloned()
                 }
                 ProjectionElem::Field(index) => {
                     // A field of a struct without data has no data either:
                     // any address will do, and the struct has none to offer.
-                    let llvm_ty = self.llvm_type(ty)?;
+                    let llvm_ty = self.llvm_type(&ty)?;
                     if !(llvm_ty.is_struct_type() && llvm_ty.into_struct_type().count_fields() == 0)
                     {
                         pointer = self
@@ -1224,32 +1334,60 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                             .build_struct_gep(llvm_ty, pointer, *index, "field")
                             .map_err(llvm_error("tuple element address"))?;
                     }
-                    ty = self
-                        .structs
-                        .field_ty(ty, *index)
-                        .ok_or_else(|| invalid_mir(format!("no element {index} in `{ty}`")))?;
+                    self.structs.field_ty(&ty, *index).cloned()
                 }
-                ProjectionElem::Index(index) => {
-                    let value = self
-                        .operand(&Operand::Copy((*index).into()), body)?
-                        .into_int_value();
-                    pointer = self.array_element_ptr(pointer, ty, value)?;
-                    ty = match ty {
-                        Type::Array(elem, _) => elem,
-                        _ => return Err(invalid_mir(format!("cannot index `{ty}`"))),
-                    };
+                ProjectionElem::Index(_) | ProjectionElem::ConstantIndex(_) => {
+                    let index = self.projection_index(elem, body, 0)?;
+                    pointer = self.element_ptr(pointer, &ty, index)?;
+                    len = None;
+                    ty.elem_ty().cloned()
                 }
-                ProjectionElem::ConstantIndex(index) => {
-                    let value = self.context.i64_type().const_int(u64::from(*index), false);
-                    pointer = self.array_element_ptr(pointer, ty, value)?;
-                    ty = match ty {
-                        Type::Array(elem, _) => elem,
-                        _ => return Err(invalid_mir(format!("cannot index `{ty}`"))),
-                    };
+                ProjectionElem::Subrange { .. } | ProjectionElem::ConstantSubrange { .. } => {
+                    let start = self.projection_index(elem, body, 0)?;
+                    let end = self.projection_index(elem, body, 1)?;
+                    pointer = self.element_ptr(pointer, &ty, start)?;
+                    // Construction checked that `start <= end`.
+                    let count = self
+                        .builder
+                        .build_int_sub(end, start, "range.length")
+                        .map_err(llvm_error("range length"))?;
+                    len = Some(
+                        self.builder
+                            .build_int_cast_sign_flag(count, usize_type, false, "range.length")
+                            .map_err(llvm_error("range length width"))?,
+                    );
+                    ty.subrange_ty()
                 }
-            }
+            };
+            ty = std::borrow::Cow::Owned(
+                next.ok_or_else(|| invalid_mir(format!("cannot apply {elem:?} to `{ty}`")))?,
+            );
         }
-        Ok(pointer)
+        Ok((pointer, len))
+    }
+
+    /// The index `which`, 0 or 1, that `elem` reads: an index, or the
+    /// start or end of a range.
+    fn projection_index(
+        &self,
+        elem: &ProjectionElem,
+        body: &Body,
+        which: usize,
+    ) -> Result<IntValue<'ctx>, BackendError> {
+        let constant = |value: u32| self.context.i64_type().const_int(u64::from(value), false);
+        Ok(match (elem, which) {
+            (ProjectionElem::ConstantIndex(index), _)
+            | (ProjectionElem::ConstantSubrange { start: index, .. }, 0)
+            | (ProjectionElem::ConstantSubrange { end: index, .. }, _) => constant(*index),
+            _ => {
+                let local = elem
+                    .index_locals()
+                    .nth(which)
+                    .ok_or_else(|| invalid_mir(format!("{elem:?} has no index {which}")))?;
+                self.operand(&Operand::Copy(local.into()), body)?
+                    .into_int_value()
+            }
+        })
     }
 
     fn function(&self, def_id: DefId) -> Result<FunctionValue<'ctx>, BackendError> {
@@ -1259,7 +1397,9 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             .ok_or_else(|| invalid_mir(format!("unknown function {def_id}")))
     }
 
-    fn array_element_ptr(
+    /// The address of element `index` of the array or elements of type
+    /// `ty` at `pointer`.
+    fn element_ptr(
         &self,
         pointer: PointerValue<'ctx>,
         ty: &Type,
@@ -1278,14 +1418,40 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             .map_err(llvm_error("array index width conversion"))?;
         // Construction guards dynamic indices and verification checks constant ones.
         unsafe {
-            self.builder.build_in_bounds_gep(
-                self.llvm_type(ty)?,
-                pointer,
-                &[self.context.i32_type().const_zero(), index],
-                "element",
-            )
+            match ty {
+                Type::Array(..) => self.builder.build_in_bounds_gep(
+                    self.llvm_type(ty)?,
+                    pointer,
+                    &[self.context.i32_type().const_zero(), index],
+                    "element",
+                ),
+                Type::Elements(_) | Type::Text => self.builder.build_in_bounds_gep(
+                    self.llvm_type(ty.elem_ty().expect("runs have elements"))?,
+                    pointer,
+                    &[index],
+                    "element",
+                ),
+                _ => return Err(invalid_mir(format!("cannot index `{ty}`"))),
+            }
         }
         .map_err(llvm_error("array element address"))
+    }
+
+    /// The layout of a slice, `{ ptr, usize }`.
+    fn slice_type(&self) -> inkwell::types::StructType<'ctx> {
+        let usize_type = self
+            .context
+            .custom_width_int_type(
+                NonZero::new(self.target.pointer_width()).expect("pointers have a width"),
+            )
+            .expect("pointer widths are valid integer widths");
+        self.context.struct_type(
+            &[
+                self.context.ptr_type(AddressSpace::default()).into(),
+                usize_type.into(),
+            ],
+            false,
+        )
     }
 
     fn int_type(&self, width: u32) -> Result<IntType<'ctx>, BackendError> {
@@ -1309,10 +1475,15 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             Type::Float32 => self.context.f32_type().into(),
             Type::Float64 => self.context.f64_type().into(),
             Type::Float128 => self.context.f128_type().into(),
+            // A slice: the address of its first element and its length.
+            Type::Reference(inner, _) if inner.is_unsized() => self.slice_type().into(),
             Type::Pointer(..) | Type::Reference(..) => {
                 self.context.ptr_type(AddressSpace::default()).into()
             }
             Type::Array(elem, len) => self.llvm_type(elem)?.array_type(*len).into(),
+            Type::Elements(_) | Type::Text => {
+                return Err(invalid_mir(format!("`{ty}` has no size to hold")));
+            }
             Type::Tuple(elems) => {
                 let fields = elems
                     .iter()
@@ -1388,7 +1559,7 @@ fn operand_type<'a>(
     operand: &'a Operand,
     body: &'a Body,
     structs: &'a StructTable,
-) -> Result<&'a Type, BackendError> {
+) -> Result<std::borrow::Cow<'a, Type>, BackendError> {
     typing::operand_ty(operand, body, structs).map_err(|error| invalid_mir(error.to_string()))
 }
 

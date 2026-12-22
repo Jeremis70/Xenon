@@ -35,6 +35,71 @@ fn arrays_report_propagated_and_computed_out_of_bounds_indices() {
     ).is_empty());
 }
 
+#[test]
+fn ranges_report_constant_bounds_outside_the_array() {
+    for range in ["2 until 5", "4 to 4", "1 to 4", "3 until 2"] {
+        let src = format!(
+            "fn f()->u8 {{ let [4]u8 a = [1, 2, 3, 4]; let usize i = 0; \
+             let []u8 s = @a[{range} as usize + i]; return 0; }}"
+        );
+        assert_eq!(known_panics(&src), vec![AssertKind::RangeCheck], "{src}");
+    }
+    for range in ["0 until 4", "4 until 4", "1 to 3", "2 to last"] {
+        let src = format!(
+            "fn f()->u8 {{ let [4]u8 a = [1, 2, 3, 4]; let []u8 s = @a[{range}]; return 0; }}"
+        );
+        assert!(known_panics(&src).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn range_places_report_constant_bounds_and_lengths() {
+    // Down, the bounds are checked as the mirror of up.
+    for range in ["4 to 0", "5 until 0", "last to 5", "4 to 0 by -5"] {
+        let src = format!(
+            "fn f()->u8 {{ var [4]u8 a = [1, 2, 3, 4]; for u8 x in a[{range}] {{ }} return 0; }}"
+        );
+        assert_eq!(known_panics(&src), vec![AssertKind::RangeCheck], "{src}");
+    }
+    for range in [
+        "3 to 0",
+        "3 until 0",
+        "last to 4",
+        "3 until 3 by -1",
+        "last to 0 by -3",
+        "3 to 0 by -5",
+    ] {
+        let src = format!(
+            "fn f()->u8 {{ var [4]u8 a = [1, 2, 3, 4]; for u8 x in a[{range}] {{ }} return 0; }}"
+        );
+        assert!(known_panics(&src).is_empty(), "{src}");
+    }
+}
+
+#[test]
+fn cuts_of_a_known_literal_inside_a_character_are_known() {
+    // `é` is the bytes 1 and 2 of `héllo`.
+    for (range, known) in [
+        ("0 until 2", true),
+        ("2 to last", true),
+        ("1 to 1", true),
+        ("0 until 1", false),
+        ("1 to 2", false),
+        ("3 to last", false),
+        ("6 until 6", false),
+    ] {
+        let src = format!(
+            "fn f() -> usize {{ let str s = \"h\\u{{e9}}llo\"; let str t = @s[{range}]; return t.length; }}"
+        );
+        let expected = if known {
+            vec![AssertKind::CharBoundary]
+        } else {
+            Vec::new()
+        };
+        assert_eq!(known_panics(&src), expected, "{range}");
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Constant evaluation
 // ---------------------------------------------------------------------------

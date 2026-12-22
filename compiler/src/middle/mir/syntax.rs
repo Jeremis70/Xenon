@@ -8,6 +8,7 @@
 //! module is reserved for genuinely new runtime capabilities.
 
 use std::fmt;
+use std::sync::Arc;
 
 use num_bigint::BigInt;
 
@@ -50,9 +51,44 @@ pub enum StatementKind {
     StorageLive(Local),
     /// Marks the end of the local's live range; its value becomes invalid.
     StorageDead(Local),
+    /// Copies the elements of `src` over those of `dst`, first to first:
+    /// two places of as many contiguous elements of one type, which holds
+    /// no reference. With `may_overlap` they may share elements, and the
+    /// copy reads each before storing over it (`memmove`); without, they
+    /// share none (`memcpy`).
+    CopyElements(Box<CopyElements>),
     /// Does nothing. Passes replace statements with `Nop` instead of
     /// removing them so that [`Location`](super::Location)s stay stable.
     Nop,
+}
+
+/// The parts of a [`StatementKind::CopyElements`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CopyElements {
+    pub dst: Place,
+    pub src: Place,
+    pub may_overlap: bool,
+}
+
+impl StatementKind {
+    /// The statement as a store of a value into a place, for analyses that
+    /// only see what is read and what is written: an assignment, or a copy
+    /// of elements, which writes `dst` with a copy of `src`. A copy moves
+    /// no reference, so nothing else about it matters to them.
+    pub fn assignment(&self) -> Option<(&Place, std::borrow::Cow<'_, Rvalue>)> {
+        match self {
+            StatementKind::Assign(assign) => {
+                Some((&assign.0, std::borrow::Cow::Borrowed(&assign.1)))
+            }
+            StatementKind::CopyElements(copy) => Some((
+                &copy.dst,
+                std::borrow::Cow::Owned(Rvalue::Use(Operand::Copy(copy.src.clone()))),
+            )),
+            StatementKind::StorageLive(_) | StatementKind::StorageDead(_) | StatementKind::Nop => {
+                None
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -224,6 +260,15 @@ pub enum AssertKind {
     LossyCast,
     /// An array index is negative or not smaller than its length.
     BoundsCheck,
+    /// A range of elements does not lie within its array or slice, or
+    /// ends before it starts.
+    RangeCheck,
+    /// `last` of something with no elements.
+    LastOfEmpty,
+    /// A range of a `str` cuts through a character.
+    CharBoundary,
+    /// A copy between range places of different lengths.
+    LengthMismatch,
 }
 
 impl AssertKind {
@@ -231,6 +276,11 @@ impl AssertKind {
     pub fn description(&self) -> &'static str {
         match self {
             AssertKind::BoundsCheck => "array index out of bounds",
+            AssertKind::RangeCheck => "range out of bounds",
+            AssertKind::LastOfEmpty => "`last` of an empty slice",
+            AssertKind::CharBoundary => "range of a `str` cuts through a character",
+            AssertKind::LengthMismatch => "ranges of different lengths",
+
             AssertKind::Overflow(BinOp::Add) => "attempt to add with overflow",
             AssertKind::Overflow(BinOp::Sub) => "attempt to subtract with overflow",
             AssertKind::Overflow(BinOp::Mul) => "attempt to multiply with overflow",
@@ -323,6 +373,24 @@ pub enum ProjectionElem {
     Index(Local),
     /// Selects an array element with a compile-time index.
     ConstantIndex(u32),
+    /// Selects the elements from `start` up to `end`, exclusive, of an
+    /// array or of elements, as elements; construction must guard the
+    /// bounds. Both locals hold integers of one type.
+    Subrange { start: Local, end: Local },
+    /// [`ProjectionElem::Subrange`] with bounds known at compile time.
+    ConstantSubrange { start: u32, end: u32 },
+}
+
+impl ProjectionElem {
+    /// The locals the projection reads: an index or the bounds of a range.
+    pub fn index_locals(&self) -> impl Iterator<Item = Local> {
+        let (first, second) = match *self {
+            ProjectionElem::Index(index) => (Some(index), None),
+            ProjectionElem::Subrange { start, end } => (Some(start), Some(end)),
+            _ => (None, None),
+        };
+        first.into_iter().chain(second)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -494,6 +562,9 @@ pub enum ConstValue {
     ZeroSized,
     /// An all-zero array, without expanding its elements.
     ArrayZero,
+    /// The bytes a `str` or `[]u8` constant refers to: static data, which
+    /// lives as long as the program.
+    Bytes(Arc<[u8]>),
 }
 
 // ---------------------------------------------------------------------------
@@ -569,6 +640,10 @@ impl fmt::Display for Place {
                 ProjectionElem::Field(index) => format!("{text}.{index}"),
                 ProjectionElem::Index(index) => format!("{text}[{index}]"),
                 ProjectionElem::ConstantIndex(index) => format!("{text}[{index}]"),
+                ProjectionElem::Subrange { start, end } => format!("{text}[{start}..{end}]"),
+                ProjectionElem::ConstantSubrange { start, end } => {
+                    format!("{text}[{start}..{end}]")
+                }
             };
         }
         f.write_str(&text)
@@ -591,6 +666,7 @@ fn write_const_value(f: &mut fmt::Formatter<'_>, value: &ConstValue, ty: &Type) 
         ConstValue::Address(value) => write!(f, "@{value:#x}: {ty}"),
         ConstValue::ZeroSized => write!(f, "{ty}()"),
         ConstValue::ArrayZero => write!(f, "zero::<{ty}>"),
+        ConstValue::Bytes(bytes) => write!(f, "{}: {ty}", BytesText(bytes)),
         ConstValue::Tuple(values) => {
             if let Type::Array(elem, _) = ty {
                 f.write_str("[")?;
@@ -633,6 +709,7 @@ fn write_untyped_value(f: &mut fmt::Formatter<'_>, value: &ConstValue) -> fmt::R
         ConstValue::Address(value) => write!(f, "@{value:#x}"),
         ConstValue::ZeroSized => f.write_str("()"),
         ConstValue::ArrayZero => f.write_str("zero_array"),
+        ConstValue::Bytes(bytes) => write!(f, "{}", BytesText(bytes)),
         ConstValue::Tuple(values) => {
             f.write_str("(")?;
             for (index, value) in values.iter().enumerate() {
@@ -708,6 +785,17 @@ impl fmt::Display for StatementKind {
             StatementKind::Assign(assign) => write!(f, "{} = {}", assign.0, assign.1),
             StatementKind::StorageLive(local) => write!(f, "StorageLive({local})"),
             StatementKind::StorageDead(local) => write!(f, "StorageDead({local})"),
+            StatementKind::CopyElements(copy) => write!(
+                f,
+                "{}({}, {})",
+                if copy.may_overlap {
+                    "move_elements"
+                } else {
+                    "copy_elements"
+                },
+                copy.dst,
+                copy.src
+            ),
             StatementKind::Nop => f.write_str("nop"),
         }
     }
@@ -771,5 +859,24 @@ pub(super) fn write_call(
     match target {
         Some(target) => write!(out, ") -> {target}"),
         None => out.write_str(") -> !"),
+    }
+}
+
+/// Bytes written as a string literal: printable ASCII as is, the rest
+/// escaped.
+struct BytesText<'a>(&'a [u8]);
+
+impl fmt::Display for BytesText<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("\"")?;
+        for &byte in self.0 {
+            match byte {
+                b'"' | b'\\' | b'{' => write!(f, "\\{}", byte as char)?,
+                b'\n' => f.write_str("\\n")?,
+                0x20..=0x7e => write!(f, "{}", byte as char)?,
+                _ => write!(f, "\\x{byte:02X}")?,
+            }
+        }
+        f.write_str("\"")
     }
 }

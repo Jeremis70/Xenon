@@ -43,7 +43,9 @@ mod for_loop;
 mod items;
 mod literal;
 mod operator;
+mod overload;
 mod place;
+mod range_place;
 mod resolve;
 mod scope;
 mod stmt;
@@ -73,6 +75,7 @@ use scope::Scopes;
 /// `target` resolves the width of `usize`, `isize`, and pointers, which
 /// literal range checks depend on.
 pub fn check_program(program: &ast::Program, target: &TargetSpec) -> SemanticResult<ThirProgram> {
+    EXPRESSION_CHECKS.set(0);
     if let Some(import) = program.imports.first() {
         return Err(SemanticError::ImportsInSingleFile { span: import.span });
     }
@@ -116,6 +119,31 @@ pub fn check_modules(
 /// `self` as a variable of this name, which no declaration can use.
 const SELF_NAME: &str = "self";
 
+/// What `last` refers to in the innermost `[]` around it.
+#[derive(Debug, Clone)]
+pub(super) enum LastOf {
+    /// An array of this type and length: `last` is a constant.
+    Array(Type, u32),
+    /// Elements whose length is known at runtime.
+    Elements,
+    /// Elements whose length is known at runtime, read by this `usize`
+    /// expression wherever `last` is used: an index of an index list is
+    /// evaluated outside its brackets.
+    Length(crate::middle::thir::Expr),
+}
+
+thread_local! {
+    static EXPRESSION_CHECKS: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+/// How many expressions the last [`check_program`] on this thread typed:
+/// tests use it to show that the work grows with the size of the program,
+/// whatever overload resolution tries.
+#[doc(hidden)]
+pub fn expression_checks() -> u64 {
+    EXPRESSION_CHECKS.get()
+}
+
 /// The attribute marking the program entry point.
 const ENTRY_ATTRIBUTE: &str = "entry";
 
@@ -134,6 +162,9 @@ fn validate_extern_type(ty: &Type, is_result: bool, span: Span) -> SemanticResul
     let hint = match ty {
         Type::Int(width) => format!("no C equivalent; use i{} and `as`", c_integer_width(*width)),
         Type::UInt(width) => format!("no C equivalent; use u{} and `as`", c_integer_width(*width)),
+        Type::Reference(..) if ty.is_view() => {
+            "pass `s.pointer` and `s.length` as separate arguments".to_owned()
+        }
         Type::Reference(..) => "use `*T` and pass `@x`".to_owned(),
         Type::Array(..) => "pass a raw pointer and an explicit count".to_owned(),
         Type::Tuple(_) if is_result => {
@@ -164,6 +195,137 @@ fn c_integer_width(width: u32) -> u32 {
         .into_iter()
         .find(|&candidate| width <= candidate)
         .unwrap_or(64)
+}
+
+/// Checks that the functions of every overload set take different
+/// parameter types, and gives each Xenon function of a set of two or more
+/// its parameter types as a suffix of its symbol: `xe.std.io.print(i128)`.
+/// An `extern fn` keeps its C name. Methods are keyed and named by their
+/// parameters after the receiver: a call `x.f(..)` cannot tell `self` from
+/// `&self`.
+fn name_overloads(
+    resolver: &Resolver<'_>,
+    structs: &StructItems<'_>,
+    items: &mut IndexVec<DefId, FnItem<'_>>,
+    signatures: &IndexVec<DefId, Signature>,
+) -> SemanticResult<()> {
+    let free = resolver
+        .namespaces
+        .iter()
+        .flat_map(|names| names.values())
+        .filter_map(|entry| match &entry.decl {
+            Decl::Fn(set) => Some(set),
+            _ => None,
+        });
+    let members = structs
+        .members
+        .iter()
+        .flat_map(|members| members.values())
+        .filter_map(|entry| match &entry.member {
+            items::Member::Functions(set) => Some(set),
+            _ => None,
+        });
+    for set in free.chain(members) {
+        if set.len() < 2 {
+            continue;
+        }
+        let keys: Vec<&[Type]> = set
+            .iter()
+            .map(|&def| {
+                let receiver = usize::from(items[def].receiver.is_some());
+                &signatures[def].params[receiver..]
+            })
+            .collect();
+        for (index, &def) in set.iter().enumerate() {
+            if let Some(first) = keys[..index].iter().position(|key| *key == keys[index]) {
+                let item = &items[def];
+                return Err(SemanticError::DuplicateOverload {
+                    name: item.symbol.clone(),
+                    params: keys[index]
+                        .iter()
+                        .map(Type::to_string)
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    first_span: items[set[first]].span,
+                    span: item.span,
+                });
+            }
+        }
+        // A `&mut T`, `[]mut T` or `*mut T` argument passes where the
+        // shared one is expected: overloads differing only there could not
+        // be told apart by any call.
+        let shared = |key: &[Type]| key.iter().map(shared_top).collect::<Vec<_>>();
+        for (index, &def) in set.iter().enumerate() {
+            if let Some(first) = keys[..index]
+                .iter()
+                .position(|key| shared(key) == shared(keys[index]))
+            {
+                let signature = |def: DefId, key: &[Type]| {
+                    let params: Vec<String> = key.iter().map(Type::to_string).collect();
+                    format!("{}({})", items[def].name, params.join(", "))
+                };
+                return Err(SemanticError::OverloadsDifferInMut {
+                    name: items[def].name.to_string(),
+                    first: signature(set[first], keys[first]),
+                    second: signature(def, keys[index]),
+                    first_span: items[set[first]].span,
+                    span: items[def].span,
+                });
+            }
+        }
+        for (&def, key) in set.iter().zip(&keys) {
+            if items[def].is_extern {
+                continue;
+            }
+            let suffix = key
+                .iter()
+                .map(|ty| mangled_type(ty, structs, resolver))
+                .collect::<Vec<_>>()
+                .join(",");
+            let item = &mut items[def];
+            item.link_name = format!("{}({suffix})", item.link_name);
+        }
+    }
+    Ok(())
+}
+
+/// A type as an overload suffix writes it: as in source, without spaces
+/// (`&mut_i32`, `(i32,u8)`), and a struct by its full module path
+/// (`xe.app.geo.Rect`).
+fn mangled_type(ty: &Type, structs: &StructItems<'_>, resolver: &Resolver<'_>) -> String {
+    let inner = |ty: &Type| mangled_type(ty, structs, resolver);
+    match ty {
+        Type::Pointer(pointee, mutability) => {
+            format!("*{}{}", mutability_prefix(*mutability), inner(pointee))
+        }
+        Type::Reference(referent, mutability) => match &**referent {
+            Type::Elements(elem) => format!("[]{}{}", mutability_prefix(*mutability), inner(elem)),
+            Type::Text => "str".to_owned(),
+            _ => format!("&{}{}", mutability_prefix(*mutability), inner(referent)),
+        },
+        Type::Array(elem, len) => format!("[{len}]{}", inner(elem)),
+        Type::Tuple(elems) if elems.len() == 1 => format!("({},)", inner(&elems[0])),
+        Type::Tuple(elems) => format!(
+            "({})",
+            elems.iter().map(inner).collect::<Vec<_>>().join(",")
+        ),
+        Type::Struct(struct_ty) => {
+            let module = structs.modules[struct_ty.id];
+            let name = &structs
+                .table
+                .get(struct_ty.id)
+                .expect("a declared struct")
+                .name;
+            let bare = name.rsplit('.').next().unwrap_or(name);
+            format!("{}.{bare}", resolver.path(module).symbol_prefix())
+        }
+        other => other.to_string(),
+    }
+}
+
+/// `mut_` for a mutable pointer or reference in a symbol, else nothing.
+fn mutability_prefix(mutability: Mutability) -> &'static str {
+    if mutability.is_mut() { "mut_" } else { "" }
 }
 
 /// The signature of a function, as seen by callers.
@@ -212,22 +374,6 @@ impl<'a> GlobalCtxt<'a> {
         resolver.build_scopes()?;
         structs.define_all(&resolver)?;
         structs.collect_members(&resolver, &mut items)?;
-        // Symbols are module paths and names joined by `.`, so two
-        // spellings can meet: a property `g` of the struct `main` in the
-        // entry file, also the module `main`, and a function `get` of
-        // `main/g.xe` are both `xe.app.main.g.get`.
-        let mut symbols: std::collections::HashMap<&str, DefId> = Default::default();
-        for (def, item) in items.iter_enumerated() {
-            if let Some(&first) = symbols.get(item.link_name.as_str()) {
-                return Err(SemanticError::SymbolClash {
-                    symbol: item.link_name.clone(),
-                    first_span: items[first].span,
-                    span: item.span,
-                });
-            }
-            symbols.insert(&item.link_name, def);
-        }
-
         let mut signatures: IndexVec<DefId, Signature> = IndexVec::with_capacity(items.len());
         let mut entry: Option<DefId> = None;
         for function in items.iter() {
@@ -295,6 +441,23 @@ impl<'a> GlobalCtxt<'a> {
                 entry = Some(def_id);
             }
         }
+        name_overloads(&resolver, &structs, &mut items, &signatures)?;
+        // Symbols are module paths and names joined by `.`, so two
+        // spellings can meet: a property `g` of the struct `main` in the
+        // entry file, also the module `main`, and a function `get` of
+        // `main/g.xe` are both `xe.app.main.g.get`.
+        let mut symbols: std::collections::HashMap<&str, DefId> = Default::default();
+        for (def, item) in items.iter_enumerated() {
+            if let Some(&first) = symbols.get(item.link_name.as_str()) {
+                return Err(SemanticError::SymbolClash {
+                    symbol: item.link_name.clone(),
+                    first_span: items[first].span,
+                    span: item.span,
+                });
+            }
+            symbols.insert(&item.link_name, def);
+        }
+
         // A C symbol declared again: its types, resolved in the scope of
         // its own file, must be those of the first declaration.
         for repeat in &repeats {
@@ -422,6 +585,22 @@ struct FnCtxt<'g, 'a> {
     bindings: IndexVec<BindingId, thir::Binding>,
     scopes: Scopes,
     loops: Vec<LoopFrame>,
+    /// The types of the bases of the `[]` being checked, innermost last,
+    /// with their lengths: what `last` is the last index of.
+    lasts: Vec<LastOf>,
+    /// The loop variables that hold a copy of an array's element.
+    element_copies: std::collections::BTreeSet<BindingId>,
+    /// Whether an overload candidate is being tried: a string literal then
+    /// fits `str` whatever its bytes, so that their validity never picks a
+    /// candidate.
+    speculating: bool,
+    /// Whether the indices of an index list are being checked: `last` in
+    /// them reads the length of their base again, see [`LastOf::Length`].
+    index_list: bool,
+    /// The parts of the arguments of the calls being resolved that have a
+    /// type of their own, typed once: by the address of their syntax, and
+    /// whether they were checked as a place (the operand of `@`).
+    typed_once: std::collections::HashMap<(usize, bool), crate::middle::thir::Expr>,
 }
 
 impl<'g, 'a> FnCtxt<'g, 'a> {
@@ -435,6 +614,11 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             bindings: IndexVec::new(),
             scopes: Scopes::default(),
             loops: Vec::new(),
+            lasts: Vec::new(),
+            element_copies: std::collections::BTreeSet::new(),
+            speculating: false,
+            index_list: false,
+            typed_once: std::collections::HashMap::new(),
         }
     }
 
@@ -595,5 +779,14 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             (Some(first), Some(last)) => first.span.to(last.span),
             _ => fallback,
         }
+    }
+}
+
+/// `ty` with its outer reference or pointer, if any, made shared.
+fn shared_top(ty: &Type) -> Type {
+    match ty {
+        Type::Reference(inner, _) => Type::Reference(inner.clone(), Mutability::Not),
+        Type::Pointer(inner, _) => Type::Pointer(inner.clone(), Mutability::Not),
+        other => other.clone(),
     }
 }

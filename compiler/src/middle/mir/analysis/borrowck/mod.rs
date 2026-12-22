@@ -819,18 +819,24 @@ impl Checker<'_, '_> {
             ),
             Some(LaterUse::At(span, _)) if !self.stored_in_caller(loan_id, holds) => {
                 site = loan.location;
+                let temporary = self.body().local_decls()[local].debug_name.is_none();
                 (
-                    AnalysisErrorKind::BorrowedStorageEnds {
-                        name: self.namer.local_name(local),
+                    if temporary {
+                        AnalysisErrorKind::BorrowedTemporaryEnds
+                    } else {
+                        AnalysisErrorKind::BorrowedStorageEnds {
+                            name: self.namer.local_name(local),
+                        }
                     },
                     vec![
                         borrowed,
                         ErrorLabel {
                             span: self.span(location),
-                            message: format!(
-                                "`{}` ends with this block",
-                                self.namer.local_name(local)
-                            ),
+                            message: if temporary {
+                                "the temporary value ends here".to_owned()
+                            } else {
+                                format!("`{}` ends with this block", self.namer.local_name(local))
+                            },
                         },
                         ErrorLabel {
                             span,
@@ -908,6 +914,7 @@ impl Checker<'_, '_> {
             if !reported.insert(loan.location) {
                 continue;
             }
+            // A prefix of a folded place, folded too; only named.
             let prefix = |len: usize| LoanPlace {
                 local: loan.place.local,
                 elems: loan.place.elems[..len].to_vec(),
@@ -951,7 +958,9 @@ impl Checker<'_, '_> {
                 }
                 (Elem::Deref, Type::Reference(inner, _)) => *inner,
                 (Elem::Field(field), ty) => structs.field_tys(&ty)?.get(*field as usize)?.clone(),
-                (Elem::AnyIndex | Elem::Index(_), Type::Array(inner, _)) => *inner,
+                (elem, ty) if elem.is_index() || elem.is_range() => {
+                    places::path_ty(&ty, &[*elem], structs)?
+                }
                 _ => return None,
             };
         }

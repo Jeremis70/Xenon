@@ -5,10 +5,11 @@ use crate::frontend::ast::{self, BinOp as AstOp};
 use crate::middle::ops::{BinOp, CastKind};
 use crate::middle::thir::{Expr, ExprKind, LogicalOp};
 use crate::source::Span;
-use crate::types::{MAX_INT_WIDTH, Type};
+use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 
 use super::FnCtxt;
 use super::literal::literal_class;
+use super::place::convert;
 
 /// What an operator does to its operands, for typing purposes.
 enum OpClass {
@@ -79,8 +80,21 @@ impl FnCtxt<'_, '_> {
                 require_power_operands(&lhs.ty, &rhs.ty, span)?;
                 Ok(binary(BinOp::Pow, lhs.ty.clone(), lhs, rhs, span))
             }
+            OpClass::Comparison(bin_op)
+                if super::range_place::is_range_place(lhs)
+                    || super::range_place::is_range_place(rhs) =>
+            {
+                let (lhs, rhs) = self.check_sequence_pair(lhs, rhs)?;
+                self.sequence_comparison(op, bin_op, lhs, rhs, span)
+            }
             OpClass::Comparison(bin_op) => {
-                let (lhs, rhs) = self.check_pair(lhs, rhs, None)?;
+                // Comparing reads: `s == @a` borrows `a` shared even when
+                // `s` is a `[]mut T`.
+                let shared = |ty: &Type| match ty.as_slice() {
+                    Some((elem, _)) => Type::slice(elem.clone(), Mutability::Not),
+                    None => ty.clone(),
+                };
+                let (lhs, rhs) = self.check_pair_with(lhs, rhs, None, shared)?;
                 self.comparison(op, bin_op, lhs, rhs, span)
             }
             OpClass::Logical(logical_op) => {
@@ -162,6 +176,41 @@ impl FnCtxt<'_, '_> {
     /// [`Self::common_int_type`]).
     /// Floats of different widths compare at the wider width. Pointers only
     /// support `==` and `!=` between identical types.
+    /// Checks `lhs == rhs` or `lhs != rhs` between sequences, one of them
+    /// a range place: as many elements, pairwise equal.
+    fn sequence_comparison(
+        &self,
+        op: &AstOp,
+        bin_op: BinOp,
+        lhs: Expr,
+        rhs: Expr,
+        span: Span,
+    ) -> SemanticResult<Expr> {
+        let invalid = |detail: String| SemanticError::InvalidOperands {
+            op: format!("{op:?}"),
+            detail,
+            span,
+        };
+        if lhs.ty != rhs.ty {
+            return Err(invalid(format!(
+                "incompatible types `{}` and `{}`",
+                lhs.ty, rhs.ty
+            )));
+        }
+        if !matches!(bin_op, BinOp::Eq | BinOp::Ne) {
+            return Err(invalid(format!(
+                "ranges only support `==` and `!=`, not `{op:?}`"
+            )));
+        }
+        if lhs.ty.contains_reference(&self.globals.structs.table) {
+            return Err(invalid(format!(
+                "ranges of references cannot be compared: `{}`",
+                lhs.ty
+            )));
+        }
+        Ok(binary(bin_op, Type::Bool, lhs, rhs, span))
+    }
+
     fn comparison(
         &self,
         op: &AstOp,
@@ -203,6 +252,59 @@ impl FnCtxt<'_, '_> {
                     "{kinds} containing references cannot be compared: `{l}`"
                 )));
             }
+            return Ok(binary(bin_op, Type::Bool, lhs, rhs, span));
+        }
+
+        // Texts compare as their bytes: UTF-8 has one encoding per text.
+        let bytes = Type::slice(Type::UInt(8), Mutability::Not);
+        if l.is_str() && r.is_str() {
+            if !matches!(bin_op, BinOp::Eq | BinOp::Ne) {
+                return Err(invalid(format!(
+                    "`str` only supports `==` and `!=`, not `{op:?}`"
+                )));
+            }
+            let as_bytes = |expr: Expr| Expr {
+                span: expr.span,
+                kind: ExprKind::Cast {
+                    kind: CastKind::PtrToPtr,
+                    operand: Box::new(expr),
+                },
+                ty: bytes.clone(),
+            };
+            return Ok(binary(
+                bin_op,
+                Type::Bool,
+                as_bytes(lhs),
+                as_bytes(rhs),
+                span,
+            ));
+        }
+        if (l.is_str() && r.is_slice()) || (l.is_slice() && r.is_str()) {
+            return Err(invalid(format!(
+                "`{l}` and `{r}` are different types; compare the bytes of the `str` with \
+                 `.bytes()`"
+            )));
+        }
+
+        // Slices compare their lengths, then their elements, with `==` and
+        // `!=` only: a `[]mut T` as a `[]T`.
+        if let (Some((l_elem, _)), Some((r_elem, _))) = (l.as_slice(), r.as_slice()) {
+            if l_elem != r_elem {
+                return Err(invalid(format!("incompatible types `{l}` and `{r}`")));
+            }
+            if !matches!(bin_op, BinOp::Eq | BinOp::Ne) {
+                return Err(invalid(format!(
+                    "slices only support `==` and `!=`, not `{op:?}`"
+                )));
+            }
+            if l_elem.contains_reference(&self.globals.structs.table) {
+                return Err(invalid(format!(
+                    "slices of references cannot be compared: `{l}`"
+                )));
+            }
+            let shared = Type::slice(l_elem.clone(), Mutability::Not);
+            let lhs = convert(lhs, &shared);
+            let rhs = convert(rhs, &shared);
             return Ok(binary(bin_op, Type::Bool, lhs, rhs, span));
         }
 
@@ -319,6 +421,11 @@ fn require_same_type(
     let numeric = |ty: &Type| ty.is_integer() || (allow_float && ty.is_float());
     let detail = if lhs == rhs && numeric(lhs) {
         return Ok(());
+    } else if lhs.is_str() || rhs.is_str() {
+        // A `str` refers to text it does not own: there is nowhere to put
+        // a joined one.
+        "a `str` refers to text it does not own, so `str`s cannot be joined or computed on"
+            .to_owned()
     } else if lhs.is_indirect() || rhs.is_indirect() {
         format!("operator not supported for `{lhs}` and `{rhs}`")
     } else if numeric(lhs) && numeric(rhs) && lhs.is_float() == rhs.is_float() {

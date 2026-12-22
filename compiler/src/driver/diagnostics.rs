@@ -139,7 +139,7 @@ impl<'a> Emitter<'a> {
             severity: Severity::Error,
             code: "lex",
             kind: "lexing error",
-            message: "invalid token".to_owned(),
+            message: err.message.clone(),
             span: Some(err.span),
             labels: Vec::new(),
             color: Color::Red,

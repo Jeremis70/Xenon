@@ -4,15 +4,15 @@ use num_bigint::BigInt;
 
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast::{self, ExprKind as Ast};
-use crate::middle::ops::{CastKind, IndirectionKind};
-use crate::middle::thir::{Expr, ExprKind, Literal, Stmt, StmtKind};
+use crate::middle::ops::{BinOp, CastKind, IndirectionKind};
+use crate::middle::thir::{EmptyWalk, Expr, ExprKind, Literal, RangeEnd, Stmt, StmtKind};
 use crate::source::Span;
-use crate::types::{Mutability, Type};
+use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 
-use super::FnCtxt;
 use super::expr::needs_context;
-use super::place::{deref_all, deref_n, levels};
+use super::place::{deref_n, deref_to_elements, levels};
 use super::tuple::binding_expr;
+use super::{FnCtxt, LastOf};
 
 impl FnCtxt<'_, '_> {
     pub(super) fn check_array(
@@ -66,18 +66,30 @@ impl FnCtxt<'_, '_> {
         })
     }
 
+    /// Checks `base[index]`: an element of an array or of elements, or a
+    /// range of them.
     pub(super) fn check_index(
         &mut self,
         base: Expr,
         index: &ast::Expr,
         span: Span,
     ) -> SemanticResult<Expr> {
-        let base = deref_all(base);
-        let Type::Array(elem, len) = &base.ty else {
-            return Err(SemanticError::IndexOfNonArray { ty: base.ty, span });
+        let base = deref_to_elements(base);
+        // Elements are numbered as they lie, not as a walk visits them.
+        if let ExprKind::Walk { range_span, .. } = base.kind {
+            return Err(SemanticError::WalkIndexed { span: range_span });
+        }
+        let (ty, len) = match &base.ty {
+            Type::Array(elem, len) => ((**elem).clone(), Some(*len)),
+            Type::Elements(elem) => ((**elem).clone(), None),
+            Type::Text if matches!(index.kind, Ast::Range(_)) => (Type::Text, None),
+            Type::Text => return Err(SemanticError::StrIndex { span }),
+            _ => return Err(SemanticError::IndexOfNonArray { ty: base.ty, span }),
         };
-        let ty = (**elem).clone();
-        let index = self.check_expr(index, Some(&Type::ISize))?;
+        if let Ast::Range(range) = &index.kind {
+            return self.check_range(base, range, index.span, span);
+        }
+        let index = self.within_brackets(&base, |cx| cx.check_expr(index, Some(&Type::ISize)))?;
         if !index.ty.is_integer() {
             return Err(SemanticError::InvalidArrayIndex {
                 ty: index.ty,
@@ -85,54 +97,301 @@ impl FnCtxt<'_, '_> {
             });
         }
         let value = match &index.kind {
-            ExprKind::Literal(Literal::Int(value)) => Some(value.clone()),
             ExprKind::Unary {
                 op: crate::middle::ops::UnOp::Neg,
                 operand,
-            } => match &operand.kind {
-                ExprKind::Literal(Literal::Int(value)) => Some(-value),
-                _ => None,
-            },
-            _ => None,
+            } => operand.as_int().map(|value| -value),
+            _ => index.as_int().cloned(),
         };
-        if let Some(value) = value
-            && (value < BigInt::from(0) || value >= BigInt::from(*len))
+        if let (Some(value), Some(len)) = (value, len)
+            && (value < BigInt::from(0) || value >= BigInt::from(len))
         {
             return Err(SemanticError::ArrayIndexOutOfBounds {
                 index: value,
-                len: *len,
+                len,
                 span: index.span,
             });
         }
         // Widen before comparing with the length, even for narrow integer indices.
-        let width =
-            self.target()
-                .int_width(&index.ty)
-                .ok_or_else(|| SemanticError::InvalidArrayIndex {
-                    ty: index.ty.clone(),
-                    span: index.span,
-                })?;
-        let wide = if index.ty.is_signed_integer() {
-            Type::Int(width.max(33))
-        } else {
-            Type::UInt(width.max(32))
-        };
-        let index = if index.ty == wide {
-            index
-        } else {
-            Expr {
-                span: index.span,
-                ty: wide,
-                kind: ExprKind::Cast {
-                    kind: CastKind::IntToInt,
-                    operand: Box::new(index),
-                },
-            }
-        };
+        let wide = self.index_type(&[&index], len.is_some(), false)?;
+        let index = widen_to(index, &wide);
         Ok(Expr {
             kind: ExprKind::Index {
                 base: Box::new(base),
                 index: Box::new(index),
+            },
+            ty,
+            span,
+        })
+    }
+
+    /// Checks `f` inside the `[]` of `base`, where `last` is its last index.
+    fn within_brackets<T>(
+        &mut self,
+        base: &Expr,
+        f: impl FnOnce(&mut Self) -> SemanticResult<T>,
+    ) -> SemanticResult<T> {
+        self.lasts.push(match (&base.ty, &base.kind) {
+            (Type::Array(_, len), _) => LastOf::Array(base.ty.clone(), *len),
+            // The elements of a slice: its length is the slice's.
+            (_, ExprKind::Deref(slice)) if self.index_list && slice.ty.is_view() => {
+                LastOf::Length(Expr {
+                    kind: ExprKind::Cast {
+                        kind: CastKind::SliceLength,
+                        operand: slice.clone(),
+                    },
+                    ty: Type::USize,
+                    span: base.span,
+                })
+            }
+            _ => LastOf::Elements,
+        });
+        // Brackets inside an index are no index list.
+        let index_list = std::mem::replace(&mut self.index_list, false);
+        let result = f(self);
+        self.index_list = index_list;
+        self.lasts.pop();
+        result
+    }
+
+    /// `bound` as a value of `ty` when it is a literal that fits the
+    /// unsigned `ty`; `bound` otherwise.
+    fn literal_like(&self, bound: Expr, ty: &Type) -> Expr {
+        match (&bound.kind, ty) {
+            (ExprKind::Literal(Literal::Int(value)), Type::UInt(_) | Type::USize)
+                if bound.ty != *ty
+                    && self
+                        .int_literal(value.clone(), ty.clone(), bound.span)
+                        .is_ok() =>
+            {
+                Expr {
+                    ty: ty.clone(),
+                    ..bound
+                }
+            }
+            _ => bound,
+        }
+    }
+
+    /// The integer type indices of `indices`' types are compared with a
+    /// length in: wide enough to hold all of them and every length, an
+    /// array's (`u32`) or any (`usize`). With `plus_one`, one more than any
+    /// of them too. An error if no supported integer is that wide.
+    fn index_type(&self, indices: &[&Expr], array: bool, plus_one: bool) -> SemanticResult<Type> {
+        let signed = indices.iter().any(|index| index.ty.is_signed_integer());
+        let mut width = if array {
+            32
+        } else {
+            self.target().pointer_width()
+        } + u32::from(signed)
+            + u32::from(plus_one);
+        for index in indices {
+            let bits = self.target().int_width(&index.ty).ok_or_else(|| {
+                SemanticError::InvalidArrayIndex {
+                    ty: index.ty.clone(),
+                    span: index.span,
+                }
+            })?;
+            let bits =
+                bits + u32::from(signed && !index.ty.is_signed_integer()) + u32::from(plus_one);
+            if bits > MAX_INT_WIDTH {
+                return Err(SemanticError::IndexTooWide {
+                    ty: index.ty.clone(),
+                    span: index.span,
+                });
+            }
+            width = width.max(bits);
+        }
+        Ok(if signed {
+            Type::Int(width)
+        } else {
+            Type::UInt(width)
+        })
+    }
+
+    /// Checks `base[range]`, a range of elements.
+    ///
+    /// A range that runs up one element at a time is an
+    /// [`ExprKind::Range`]: a place that can be sliced. Any other is an
+    /// [`ExprKind::Walk`] of the ascending range it lies in. A written `by`
+    /// gives the direction by its sign, as in a `for` range. Without one a
+    /// range runs down when its start alone mentions `last`, or when both
+    /// bounds are constants and the start is past the end.
+    fn check_range(
+        &mut self,
+        base: Expr,
+        range: &ast::RangeExpr,
+        range_span: Span,
+        span: Span,
+    ) -> SemanticResult<Expr> {
+        let ty = base.ty.subrange_ty().expect("checked by the caller");
+        let step = match &range.step {
+            Some(_) => Some(super::for_loop::range_direction(range)?),
+            None => None,
+        };
+        let by_last = mentions_last(&range.start) && !mentions_last(&range.end);
+        // Down from a bare `last`: the hull runs to the end, and no `last`
+        // is computed, so a walk of no elements is empty.
+        let from_last = matches!(range.start.kind, Ast::Last);
+        let to_end = range.inclusive && matches!(range.end.kind, Ast::Last);
+        let check_bound = |cx: &mut Self, bound: &ast::Expr| {
+            // A bare `last` bound computes no `last` of no elements: the
+            // range is empty there.
+            if matches!(bound.kind, Ast::Last) {
+                match cx.lasts.last() {
+                    Some(LastOf::Array(_, 0)) => {
+                        return cx.int_literal(BigInt::from(0), Type::USize, bound.span);
+                    }
+                    Some(LastOf::Elements) => {
+                        return Ok(Expr {
+                            kind: ExprKind::LastIndex { or_zero: true },
+                            ty: Type::USize,
+                            span: bound.span,
+                        });
+                    }
+                    _ => {}
+                }
+            }
+            let bound = cx.check_expr(bound, Some(&Type::ISize))?;
+            if bound.ty.is_integer() {
+                Ok(bound)
+            } else {
+                Err(SemanticError::InvalidArrayIndex {
+                    ty: bound.ty,
+                    span: bound.span,
+                })
+            }
+        };
+        let (start, end) = self.within_brackets(&base, |cx| {
+            let start = check_bound(cx, &range.start)?;
+            let end = if to_end {
+                None
+            } else {
+                Some(check_bound(cx, &range.end)?)
+            };
+            Ok((start, end))
+        })?;
+        // A literal bound takes the type of an unsigned other one: `last to
+        // 0` compares two `usize`s.
+        let (start, end) = match end {
+            Some(end) => {
+                let start = self.literal_like(start, &end.ty);
+                let end = self.literal_like(end, &start.ty);
+                (start, Some(end))
+            }
+            None => (start, None),
+        };
+        let constants = (
+            start.as_int().cloned(),
+            end.as_ref().and_then(Expr::as_int).cloned(),
+        );
+        let runs_down = by_last || matches!(&constants, (Some(first), Some(last)) if first > last);
+        let runs_up = matches!(&constants, (Some(first), Some(last)) if first < last)
+            || (to_end && !matches!(range.start.kind, Ast::Last));
+        let descending = match &step {
+            // A step against the way the bounds run would make the range
+            // empty, or a trap: it is a mistaken sign.
+            Some(direction)
+                if (runs_down && !direction.descending) || (runs_up && direction.descending) =>
+            {
+                return Err(SemanticError::RangeStepDirection {
+                    step: direction.magnitude.clone(),
+                    descending: runs_down,
+                    span: range.step.as_ref().map_or(range_span, |step| step.span),
+                });
+            }
+            Some(direction) => direction.descending,
+            None => runs_down,
+        };
+        // `last until -1`, as a loop over numbers would be written.
+        if descending
+            && !range.inclusive
+            && let Some(bound) = &constants.1
+            && *bound < BigInt::ZERO
+        {
+            return Err(SemanticError::NegativeUntil {
+                bound: bound.clone(),
+                span: range.end.span,
+            });
+        }
+        // A range up from past its end is empty or a trap: never a walk
+        // down.
+        if !descending
+            && let (Some(first), Some(last)) = &constants
+            && first > last
+        {
+            return Err(SemanticError::SliceNotAscending { span: range_span });
+        }
+        let bounds: Vec<&Expr> = std::iter::once(&start).chain(&end).collect();
+        // `s until e` down starts at `e + 1`: one more bit holds it for any
+        // `e`, which must fail the bounds check, not wrap to 0 before it.
+        let wide = self.index_type(
+            &bounds,
+            matches!(base.ty, Type::Array(..)),
+            descending && !range.inclusive,
+        )?;
+        let one = |span| Expr {
+            kind: ExprKind::Literal(Literal::Int(BigInt::from(1))),
+            ty: wide.clone(),
+            span,
+        };
+        let start = widen_to(start, &wide);
+        let end = end.map(|end| widen_to(end, &wide));
+        // The ascending range the elements lie in.
+        let (hull_start, hull_end) = match (descending, end) {
+            (false, None) => (start, RangeEnd::Length),
+            (false, Some(end)) if range.inclusive => (start, RangeEnd::Inclusive(Box::new(end))),
+            (false, Some(end)) => (start, RangeEnd::Exclusive(Box::new(end))),
+            // `s to e` down: `e to s` up; `s until e` down: past `e` to `s`.
+            // `last to last` down: the last element, or none of none.
+            (true, None) if from_last => (start, RangeEnd::Length),
+            (true, None) => return Err(SemanticError::SliceNotAscending { span: range_span }),
+            (true, Some(end)) => {
+                let low = if range.inclusive {
+                    end
+                } else {
+                    let span = end.span;
+                    super::operator::binary(BinOp::Add, wide.clone(), end, one(span), span)
+                };
+                let high = if from_last {
+                    RangeEnd::Length
+                } else {
+                    RangeEnd::Inclusive(Box::new(start))
+                };
+                (low, high)
+            }
+        };
+        let hull = Expr {
+            kind: ExprKind::Range {
+                base: Box::new(base),
+                start: Box::new(hull_start),
+                // Down, the written start is the hull's end.
+                end_first: descending && matches!(hull_end, RangeEnd::Inclusive(_)),
+                end: hull_end,
+            },
+            ty: ty.clone(),
+            span,
+        };
+        let step = step
+            .map(|direction| direction.magnitude)
+            .filter(|magnitude| *magnitude != BigInt::from(1));
+        if !descending && step.is_none() {
+            return Ok(hull);
+        }
+        let step = step
+            .map(|magnitude| self.int_literal(magnitude, Type::USize, range_span))
+            .transpose()?;
+        Ok(Expr {
+            kind: ExprKind::Walk {
+                hull: Box::new(hull),
+                step: step.map(Box::new),
+                descending,
+                empty: if descending && !range.inclusive {
+                    EmptyWalk::Until
+                } else {
+                    EmptyWalk::Hull
+                },
+                range_span,
             },
             ty,
             span,
@@ -149,7 +408,19 @@ impl FnCtxt<'_, '_> {
         let Ast::Index { base, indices } = &target.kind else {
             return Err(SemanticError::NotAPlaceExpression { span });
         };
-        let base = deref_all(self.check_place(base)?);
+        if let Some(range) = indices
+            .iter()
+            .find(|index| matches!(index.kind, Ast::Range(_)))
+            .filter(|_| indices.len() > 1)
+        {
+            return Err(SemanticError::NotSupportedYet {
+                what: "a range in an index list",
+                span: range.span,
+            });
+        }
+        // Of a slice, its elements: the reference to them saved below is the
+        // slice as it is now, even if the value assigns the slice anew.
+        let base = deref_to_elements(self.check_place(base)?);
         let first = indices
             .first()
             .ok_or(SemanticError::NotAPlaceExpression { span })?;
@@ -190,7 +461,10 @@ impl FnCtxt<'_, '_> {
         };
         let mut places = Vec::with_capacity(indices.len());
         for index in indices {
-            let element = self.check_index(base.clone(), index, span)?;
+            self.index_list = true;
+            let element = self.check_index(base.clone(), index, span);
+            self.index_list = false;
+            let element = element?;
             let ExprKind::Index { base, index } = element.kind else {
                 return Err(SemanticError::NotAPlaceExpression { span });
             };
@@ -241,5 +515,62 @@ impl FnCtxt<'_, '_> {
             span,
         });
         value
+    }
+}
+
+/// Whether `expr` mentions `last` of the brackets it is in, not of
+/// brackets inside it: anywhere but in the indices of a nested `[]`.
+///
+/// Every kind is listed, with no catch-all, so that a new one that holds
+/// expressions does not compile until it is searched too.
+fn mentions_last(expr: &ast::Expr) -> bool {
+    let any = |exprs: &[ast::Expr]| exprs.iter().any(mentions_last);
+    match &expr.kind {
+        Ast::Last => true,
+        Ast::Group(inner)
+        | Ast::AddressOf(inner)
+        | Ast::Deref(inner)
+        | Ast::UnaryOp { operand: inner, .. }
+        | Ast::Cast { operand: inner, .. }
+        | Ast::Field { base: inner, .. }
+        | Ast::Member { base: inner, .. } => mentions_last(inner),
+        // The base is outside the nested brackets; the indices are theirs.
+        Ast::Index { base, .. } => mentions_last(base),
+        Ast::Range(range) => mentions_last(&range.start) || mentions_last(&range.end),
+        Ast::BinOp { lhs, rhs, .. } => mentions_last(lhs) || mentions_last(rhs),
+        Ast::IfElse {
+            condition,
+            then_branch,
+            else_branch,
+        } => mentions_last(condition) || mentions_last(then_branch) || mentions_last(else_branch),
+        Ast::Tuple(elems) | Ast::Array(elems) | Ast::Call { args: elems, .. } => any(elems),
+        Ast::NamedCall { args, .. } => args.iter().any(|arg| mentions_last(&arg.value)),
+        Ast::MethodCall(call) => {
+            mentions_last(&call.receiver)
+                || any(&call.args)
+                || call.named.iter().any(|arg| mentions_last(&arg.value))
+        }
+        Ast::Int(_)
+        | Ast::Bool(_)
+        | Ast::Str(_)
+        | Ast::Float(_)
+        | Ast::Address(_)
+        | Ast::Ident(_)
+        | Ast::Wildcard => false,
+    }
+}
+
+/// `expr` converted to the integer type `ty`, which holds all its values.
+fn widen_to(expr: Expr, ty: &Type) -> Expr {
+    if expr.ty == *ty {
+        return expr;
+    }
+    Expr {
+        span: expr.span,
+        ty: ty.clone(),
+        kind: ExprKind::Cast {
+            kind: CastKind::IntToInt,
+            operand: Box::new(expr),
+        },
     }
 }

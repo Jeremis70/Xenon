@@ -207,6 +207,829 @@ fn arrays_trap_on_runtime_bounds_failures() {
     }
 }
 
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn strings_run() {
+    let source = r#"from std import print;
+        // stdout: héllo, wörld 😀
+        // stdout: héllo,
+        // stdout: wörld 😀
+        // stdout: 1
+        // stdout: 1
+        // stdout: RIFF
+        // stdout: 0IFF
+        // stdout: 3
+        // stdout: tab	"quoted" {braces} \
+        fn first_word(str s) -> str {
+            for u8 b in s.bytes() with i {
+                if b == 32 { return @s[0 until i]; }
+            }
+            return s;
+        }
+        // A literal is static data: it outlives the function.
+        fn greeting() -> str { return "héllo, wörld 😀"; }
+        fn show([4]u8 tag) -> str {
+            return "RIFF" if tag[0] == 82 else "0IFF";
+        }
+        #[entry]
+        fn main() {
+            let str text = greeting();
+            print(text);
+            print(first_word(text));
+            print(@text[first_word(text).length + 1 to last]);
+            print(1 if first_word(text) == "héllo," and text != "héllo" else 0);
+            // Each `[4]u8` gets its own copy of the bytes.
+            var [4]u8 tag = "RIFF";
+            tag[0] = 48;
+            let [4]u8 again = "RIFF";
+            let []u8 seen = @again;
+            print(1 if seen == "RIFF" else 0);
+            print(show(again));
+            print(show(tag));
+            print((tag.length - 1) as i128);
+            print("tab\t\"quoted\" \{braces} \\");
+        }"#;
+    assert_eq!(compile_and_run(source), 0);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn str_cuts_trap_inside_a_character() {
+    // `é` is two bytes: 1 and 2 cut it, 0, 3 and the end do not.
+    for (start, end, trap) in [
+        ("0", "1", false),
+        ("1", "3", false),
+        ("0", "2", true),
+        ("2", "6", true),
+        ("3", "6", false),
+    ] {
+        let source = format!(
+            "fn cut(str s, usize i, usize j) -> u8 {{ let str t = @s[i until j]; return t.length as u8; }}
+             #[entry] fn main() -> u8 {{ return cut(\"h\u{e9}llo\", {start}, {end}); }}"
+        );
+        let status = run_status(&source);
+        assert_eq!(trapped(&status), trap, "{start} until {end}: {status:?}");
+    }
+}
+
+/// The Windows console's UTF-16 encoder from std, run on any host.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn std_utf16_encoder_never_splits_a_character() {
+    let main = r#"
+        // stdout: 2 2 97 98
+        // stdout: 2 1 233
+        // stdout: 4 2 55357 56832
+        // stdout: 1 1 97
+        // stdout: 0 0
+        // stdout: 1 1 97
+        // stdout: 0 0
+        // stdout: 0 0
+        // stdout: 0 0
+        // stdout: 0 0
+        // stdout: 6 4 104 55357 56832 33
+        fn show([]u8 text, usize room) {
+            var [4]u16 units = [0, 0, 0, 0];
+            let (usize, usize) step = encode_utf16(text, @units[0 until room]);
+            print(step.0 as i128);
+            print(step.1 as i128);
+            let []u16 encoded = @units[0 until step.1];
+            for u16 unit in encoded { print(unit as i128); }
+        }
+        #[entry]
+        fn main() {
+            show("ab", 4);
+            show("é", 4);
+            show("\u{1F600}", 4);
+            show("a\u{1F600}", 2);
+            show("\u{1F600}", 1);
+            show("a\xFFb", 4);
+            show("\xE2\x82", 4);
+            show("\xC0\x80", 4);
+            show("\xED\xA0\x80", 4);
+            show("\xF4\x90\x80\x80", 4);
+            show("h\u{1F600}!", 4);
+        }
+    "#;
+    let source = format!(
+        "from std import print;\n{}\n{main}",
+        include_str!("../../library/std/io/utf16.xe")
+    );
+    let output = run_output_with(&source, &[]);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    // One number per line: compare them as the lines above group them.
+    let numbers = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
+    let expected = expected_stdout(main).expect("the test has stdout lines");
+    assert_eq!(numbers(&stdout), numbers(&expected), "{stdout}");
+}
+
+/// std's Windows `write_buffer`, run on any host with stand-ins for
+/// kernel32: a missing standard handle fails, a file gets the bytes, a
+/// console gets the valid UTF-8 and fails at the rest.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn std_windows_write_buffer_with_stand_ins() {
+    let windows = include_str!("../../library/std/io/platform_windows.xe")
+        .replace("from std.io.utf16 import encode_utf16;", "");
+    // The externs, by their first words, and the stand-ins for them. The
+    // handle tells the stand-ins what to be: 0x1 a file, 0x2 a console.
+    let stand_ins = [
+        (
+            "extern fn GetStdHandle(",
+            "fn GetStdHandle(u32 which) -> *u8 { return handle(which); }",
+        ),
+        (
+            "extern fn GetConsoleMode(",
+            "fn GetConsoleMode(*u8 console, *mut u32 mode) -> i32 { \
+             return 1 if console as usize == 2 else 0; }",
+        ),
+        (
+            "extern fn WriteFile(",
+            "fn WriteFile(*u8 file, *u8 buffer, u32 count, *mut u32 written, *u8 overlapped) \
+             -> i32 { *written = count; return 1; }",
+        ),
+        (
+            "extern fn WriteConsoleW(",
+            "fn WriteConsoleW(*u8 console, *u16 buffer, u32 count, *mut u32 written, \
+             *u8 reserved) -> i32 { *written = 1 if count > 1 else count; return 1; }",
+        ),
+    ];
+    let mut windows: Vec<String> = windows.lines().map(str::to_owned).collect();
+    for (start, stand_in) in stand_ins {
+        let line = windows
+            .iter_mut()
+            .find(|line| line.starts_with(start))
+            .unwrap_or_else(|| panic!("no `{start}` in the Windows file"));
+        *line = stand_in.to_owned();
+    }
+    let main = r#"
+        // The handle `which` asks for: -11 is standard output.
+        fn handle(u32 which) -> *u8 {
+            if which == 4294967285 { return @0x0; }
+            if which == 4294967284 { return @0xFFFFFFFFFFFFFFFF; }
+            if which == 1 { return @0x1; }
+            return @0x2;
+        }
+        #[entry]
+        fn main() {
+            print(write_buffer(1, "abc") as i128);
+            print(write_buffer(2, "abc") as i128);
+        }
+    "#;
+    // Standard output and error both fail: null, then every bit set.
+    let source = format!(
+        "from std import print;\n{}\n{}\n{main}",
+        include_str!("../../library/std/io/utf16.xe"),
+        windows.join("\n")
+    );
+    let output = run_output_with(&source, &[]);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert_eq!(
+        stdout.split_whitespace().collect::<Vec<_>>(),
+        ["-1", "-1"],
+        "{stdout}"
+    );
+    // A file, then a console: written a unit at a time, then refused at
+    // the byte that is not UTF-8.
+    let source = source
+        .replace("return @0x0; }", "return @0x1; }")
+        .replace("return @0xFFFFFFFFFFFFFFFF; }", "return @0x2; }")
+        .replace(
+            "print(write_buffer(2, \"abc\") as i128);",
+            "print(write_buffer(2, \"h\u{e9}llo\") as i128); \
+             print(write_buffer(2, \"a\\xFFb\") as i128);",
+        );
+    let output = run_output_with(&source, &[]);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert_eq!(
+        stdout.split_whitespace().collect::<Vec<_>>(),
+        ["3", "6", "-1"],
+        "{stdout}"
+    );
+    // A console chunk ends before a character, never inside one: with a
+    // cap of 4 bytes, "abc\u{e9}" is written 3 bytes, then 2, rather than
+    // failing at the cut `\u{e9}`. Bytes that cannot start a character are
+    // not UTF-8, and refused. A file takes any bytes, 4 at a time.
+    let source = source
+        .replace("2147483647", "4")
+        .replace(
+            "print(write_buffer(1, \"abc\") as i128);",
+            "print(write_buffer(1, \"\\x80\\x80\\x80\\x80\\x80\\x80\") as i128);",
+        )
+        .replace(
+            "print(write_buffer(2, \"h\u{e9}llo\") as i128);",
+            "print(write_buffer(2, \"abc\u{e9}\") as i128); \
+             print(write_buffer(2, \"\u{e9}\") as i128); \
+             print(write_buffer(2, \"\\x80\\x80\\x80\\x80\\x80\\x80\") as i128);",
+        );
+    let output = run_output_with(&source, &[]);
+    let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
+    assert_eq!(
+        stdout.split_whitespace().collect::<Vec<_>>(),
+        ["4", "3", "2", "-1", "-1"],
+        "{stdout}"
+    );
+}
+
+/// Whether a program ended by LLVM's trap.
+#[cfg(feature = "llvm-backend")]
+fn trapped(status: &std::process::ExitStatus) -> bool {
+    if cfg!(windows) {
+        // Windows reports LLVM's trap as STATUS_ILLEGAL_INSTRUCTION.
+        status.code() == Some(0xC000_001D_u32 as i32)
+    } else {
+        status.code().is_none()
+    }
+}
+
+/// `s until e` down starts at `e + 1`, which must not wrap to 0 for the
+/// largest `e`: the bounds check fails with or without overflow checks.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn walks_down_until_the_largest_index_trap_when_arithmetic_wraps() {
+    for (sequence, ty, stop) in [
+        ("s[last until stop]", "usize", "18446744073709551615"),
+        ("s[2 until stop by -1]", "usize", "18446744073709551615"),
+        ("a[2 until stop by -1]", "u32", "4294967295"),
+    ] {
+        let source = format!(
+            "fn f([]i32 s, [3]i32 a, {ty} stop) -> u8 {{ \
+             var u8 n = 0; for i32 x in {sequence} {{ n += 1; }} return n; }}\n\
+             #[entry] fn main() -> u8 {{ let [3]i32 a = [1, 2, 3]; return f(@a, a, {stop}); }}"
+        );
+        for opt in ["0", "1", "3"] {
+            let status = run_status_with(&source, &["-O", opt]);
+            assert!(trapped(&status), "-O{opt}: {sequence}: {status:?}");
+        }
+    }
+}
+
+/// An index list of a slice stores into the slice as it was before the
+/// value was evaluated, as a single index does, even if the value assigns
+/// the slice anew: here to a shorter one, whose bounds do not matter.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn an_index_list_keeps_the_slice_it_was_taken_of() {
+    let source = "from std import print;
+        // stdout: 8
+        // stdout: 8
+        // stdout: 3
+        // stdout: 5
+        fn replace(*mut []mut i32 slot, []mut i32 other) -> i32 { *slot = other; return 8; }
+        fn store(*mut []mut i32 slot, []mut i32 other) { (*slot)[0, last] = replace(slot, other); }
+        #[entry] fn main() {
+            var [2]i32 a = [1, 2];
+            var [1]i32 b = [3];
+            var []mut i32 s = @a;
+            store(@s, @b);
+            print(a[0] as i128);
+            print(a[1] as i128);
+            print(b[0] as i128);
+            // The value may still read the slice.
+            var [3]i32 c = [1, 5, 2];
+            let []mut i32 t = @c;
+            t[0, last] = t[1];
+            print(t[last] as i128);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+/// A bound inside `[]` is never negative, even the `-1` that a loop over
+/// numbers counts down to: it traps, in a loop, a copy or a comparison.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn walks_down_until_a_negative_bound_trap() {
+    let run = |body: &str, k: i32, opt: &str| {
+        let source = format!(
+            "fn f([]mut i32 s, [3]i32 a, i64 i, i64 k) -> u8 {{ var u8 n = 0; {body} return n; }}\n\
+             #[entry] fn main() -> u8 {{ \
+             var [3]i32 a = [1, 2, 3]; let [3]i32 b = a; return f(@a, b, 2, {k}); }}"
+        );
+        run_status_with(&source, &["-O", opt])
+    };
+    for opt in ["0", "3"] {
+        for base in ["s", "a"] {
+            for range in ["last until k", "i until k by -1"] {
+                let body = format!("for i32 x in {base}[{range}] {{ n += 1; }}");
+                for k in [-1, -2] {
+                    let status = run(&body, k, opt);
+                    assert!(trapped(&status), "-O{opt}: {body} k={k}: {status:?}");
+                }
+                // From 0 to the length, as before.
+                assert_eq!(run(&body, 0, opt).code(), Some(2), "-O{opt}: {body}");
+                assert_eq!(run(&body, 2, opt).code(), Some(0), "-O{opt}: {body}");
+            }
+            assert_eq!(
+                run(
+                    &format!("for i32 x in {base}[last until k] {{ n += 1; }}"),
+                    3,
+                    opt
+                )
+                .code(),
+                Some(0)
+            );
+            for body in [
+                format!("var [3]i32 c = a; c[0 to last] = {base}[last until k];"),
+                format!("if {base}[last until k] == a {{ n = 1; }}"),
+            ] {
+                let status = run(&body, -1, opt);
+                assert!(trapped(&status), "-O{opt}: {body}: {status:?}");
+            }
+        }
+        // Until 0 of no elements is still empty.
+        let none = "let []i32 e = @s[0 until 0]; for i32 x in e[last until k] { n += 1; }";
+        assert_eq!(run(none, 0, opt).code(), Some(0), "-O{opt}");
+        assert!(trapped(&run(none, -1, opt)), "-O{opt}");
+        // A loop over numbers has no elements to stay within.
+        let numbers = "for i64 x in i until k by -1 { n += 1; }";
+        assert_eq!(run(numbers, -1, opt).code(), Some(3), "-O{opt}");
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn slices_trap_on_runtime_bounds_failures() {
+    // `n` is 4 at runtime, out of sight of the compiler.
+    for operation in [
+        "return s[n];",
+        "s[n] = 1; return 0;",
+        "let []u8 t = @s[0 until n + 1]; return 0;",
+        "let []u8 t = @s[1 to n]; return 0;",
+        "let []u8 t = @s[n - 1 until n - 2]; return 0;",
+        "let []u8 t = @s[n + 1 to last]; return 0;",
+        "let []u8 t = @s[(n as i64) - 5 to 2]; return 0;",
+        "let []u8 e = @s[0 until 0]; return e[last];",
+        "let []u8 e = @s[n until n]; return e[0];",
+    ] {
+        let source = format!(
+            "fn access([]mut u8 s, usize n) -> u8 {{ {operation} }}
+             #[entry] fn main() -> u8 {{ var [4]u8 a = [1, 2, 3, 4]; return access(@a, a.length); }}"
+        );
+        let status = run_status(&source);
+        assert!(trapped(&status), "{operation} should trap: {status:?}");
+    }
+    // At the edges, nothing traps: an empty range at the end, `to last` of
+    // an empty slice.
+    let source = "fn edges([]u8 s, usize n) -> u8 {
+             let []u8 end = @s[n until n];
+             let []u8 none = @end[0 to last];
+             let []u8 all = @s[0 to n - 1];
+             return all[last] + (none.length as u8) + (end.length as u8);
+         }
+         #[entry] fn main() -> u8 { let [4]u8 a = [1, 2, 3, 4]; return edges(@a, 4); }";
+    assert_eq!(compile_and_run(source), 4);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn slices_run() {
+    let source = "from std import print;
+        // stdout: 10
+        // stdout: 5
+        // stdout: 9
+        // stdout: 12
+        // stdout: 1
+        // stdout: 0
+        // stdout: 1
+        fn sum([]i32 s) -> i32 { var i32 t = 0; for i32 x in s { t += x; } return t; }
+        fn double([]mut i32 s) { for &mut i32 x in s { x *= 2; } }
+        fn first(&mut [4]i32 a) -> []mut i32 { return @a[0 until 2]; }
+        #[entry] fn main() {
+            var [4]i32 a = [1, 2, 3, 4];
+            print(sum(@a) as i128);
+            print(sum(@a[1 to 2]) as i128);
+            double(@a[2 to last]);
+            let []i32 tail = @a[3 to last];
+            print(sum(@a[2 until 3]) as i128 + tail[last] as i128 - 5);
+            let []i32 whole = @a;
+            print((tail.pointer as usize - whole.pointer as usize) as i128);
+            let []mut i32 head = first(@a);
+            head[last] = 0;
+            let [2]i32 copy = [1, 0];
+            print(1 if head == @copy and head != @copy[0 until 1] else 0);
+            print(a[1] as i128);
+            let []i32 none = @a[0 until 0];
+            print(1 if none == @a[4 until 4] else 0);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn range_places_run() {
+    let source = "from std import print;
+        // stdout: 654321
+        // stdout: 135321
+        // stdout: 345656
+        // stdout: 345345
+        // stdout: 534
+        // stdout: 45045
+        // stdout: palindrome
+        // stdout: not a palindrome
+        // stdout: empty
+        fn show([]i32 s) {
+            var i128 line = 0;
+            for i32 x in s { line = line * 10 + x as i128; }
+            print(line);
+        }
+        fn shift([]mut i32 s, usize k) { s[0 until s.length - k] = s[k until s.length]; }
+        fn unshift([]mut i32 s, usize k) { s[k to last] = s[0 until s.length - k]; }
+        fn palindrome([]i32 s) -> bool { return s == s[last to 0]; }
+        #[entry] fn main() {
+            var [6]i32 a = [1, 2, 3, 4, 5, 6];
+            var [6]i32 b = [0, 0, 0, 0, 0, 0];
+            b[0 to last] = a[last to 0];
+            show(@b);
+            b[0 until 3] = a[0 until 6 by 2];
+            show(@b);
+            shift(@a, 2);
+            show(@a);
+            unshift(@a, 3);
+            show(@a);
+            var [3]i32 d = [0, 0, 0];
+            for i32 x in a[last to 1 by -2] { d[0 to last] = [d[1], d[2], x]; }
+            show(@d);
+            for &mut i32 x in a[0 to last by 3] { x = 0; }
+            show(@a);
+            let [5]i32 p = [1, 2, 3, 2, 1];
+            if palindrome(@p) and p[0 until 2] == p[last to 3] { print(\"palindrome\"); }
+            if not palindrome(@a) { print(\"not a palindrome\"); }
+            let []i32 e = @a[0 until 0];
+            var [0]i32 none = [];
+            none[0 until 0] = e[last to 0];
+            for i32 x in e[last to 0] { print(x as i128); }
+            if palindrome(e) { print(\"empty\"); }
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn copies_between_ranges_whose_overlap_is_unknown_move_memory() {
+    // Through two pointers to one array, and through a range of a range,
+    // where the ranges lie is not compared: `memmove` finds the direction.
+    let source = "from std import print;
+        // stdout: 10012345
+        // stdout: 10123455
+        // stdout: 10101255
+        // stdout: 10101012
+        fn show([7]i32 a) {
+            var i128 line = 1;
+            for i32 x in a { line = line * 10 + x as i128; }
+            print(line);
+        }
+        #[entry] fn main() {
+            var [7]i32 a = [0, 1, 2, 3, 4, 5, 6];
+            let *mut [7]i32 p = @a;
+            let *mut [7]i32 q = @a;
+            (*p)[1 until 7] = (*q)[0 until 6];
+            show(a);
+            (*q)[0 until 6] = (*p)[1 until 7];
+            show(a);
+            a[2 until 5][0 until 3] = a[0 until 3];
+            show(a);
+            a[last to 4] = a[0 until 5][last to 2];
+            show(a);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn range_places_of_different_lengths_compare_unequal() {
+    // As for slices, a comparison checks the lengths first: different
+    // lengths are unequal, never a trap. `n` is 4 at runtime.
+    let source = "fn compare([]u8 s, usize n) -> u8 {
+             var u8 seen = 0;
+             if s[0 until n - 1] == s[last to 0] { seen += 1; }
+             if s[0 until n - 1] != s[last to 0] { seen += 2; }
+             if s[0 until n by 2] == s[0 until 1] { seen += 4; }
+             if s[0 until n by 2] != s[1 to 1] { seen += 8; }
+             if s[0 until 0] == s[last to n] { seen += 16; }
+             return seen;
+         }
+         #[entry] fn main() -> u8 { let [4]u8 b = [1, 2, 2, 1]; return compare(@b, b.length); }";
+    assert_eq!(compile_and_run(source), 2 + 8 + 16);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn range_places_trap_on_runtime_failures() {
+    // `n` is 4 at runtime, out of sight of the compiler. A range that runs
+    // down is checked as the mirror of one that runs up.
+    for operation in [
+        // Lengths differ.
+        "s[0 until n - 1] = t[last to 0];",
+        "s[0 until 2] = t[0 until n by 4];",
+        "if s[0 until 1] == t[n until n] { } let u8 z = s[n];",
+        // `last to i` mirrors `i to last`: `i` at most the length.
+        "for u8 x in t[last to n + 1] { }",
+        // `j to i by -1` mirrors `i to j`: `j` below the length.
+        "for u8 x in t[n to 0 by -1] { }",
+        "for u8 x in t[n - 1 to n + 1 by -1] { }",
+        // `last - 1` of nothing is no index.
+        "let []u8 e = @t[0 until 0]; for u8 x in e[last - 1 to 0] { }",
+    ] {
+        let source = format!(
+            "fn access([]mut u8 s, []u8 t, usize n) {{ {operation} }}
+             #[entry] fn main() -> u8 {{
+                 var [4]u8 a = [1, 2, 3, 4]; let [4]u8 b = a;
+                 access(@a, @b, b.length); return 0;
+             }}"
+        );
+        let status = run_status(&source);
+        assert!(trapped(&status), "{operation} should trap: {status:?}");
+    }
+    // At the edges, nothing traps: down from `last` of nothing to 0, down
+    // to the length, `j until i` down to one past the start.
+    let source = "fn edges([]u8 t, usize n) -> u8 {
+             let []u8 e = @t[0 until 0];
+             var u8 seen = 0;
+             for u8 x in e[last to 0] { seen += 1; }
+             for u8 x in t[last to n] { seen += 1; }
+             for u8 x in t[n - 1 until n - 1 by -1] { seen += 1; }
+             for u8 x in t[n - 1 to n by -1] { seen += 1; }
+             for u8 x in t[n - 1 until 0 by -1] { seen += x; }
+             return seen;
+         }
+         #[entry] fn main() -> u8 { let [4]u8 b = [1, 2, 3, 4]; return edges(@b, b.length); }";
+    assert_eq!(compile_and_run(source), 9);
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn empty_ranges_are_valid_within_the_elements_or_at_their_end() {
+    // Lengths 0 and 3 at runtime. A bare `last` bound computes no `last`:
+    // on no elements the range is empty. `j until j` is empty in both
+    // directions, `j` at the length included.
+    let source = "from std import print;
+        // stdout: 0
+        // stdout: 1
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        // stdout: 321
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        // stdout: 0
+        fn count([]i32 s) -> i128 { var i128 n = 0; for &i32 x in s { n += 1; } return n; }
+        fn down(&[]i32 s, usize j) -> i128 {
+            var i128 n = 0; for &i32 x in s[j until j by -1] { n += 1; } return n;
+        }
+        fn back(&[]i32 s) -> i128 {
+            var i128 t = 0; for &i32 x in s[last to 0] { t = t * 10 + x as i128; } return t;
+        }
+        #[entry] fn main() {
+            var [3]i32 a = [1, 2, 3];
+            let []i32 none = @a[0 until 0];
+            let []i32 all = @a;
+            print(count(@none[last to last]));
+            print(count(@all[last to last]));
+            print(count(@none[0 to last]));
+            print(count(@none[last until last]));
+            for &i32 x in none[last to 0] { print(9); }
+            for &i32 x in none[last to last] { print(9); }
+            for &i32 x in none[last until 0] { print(9); }
+            for &i32 x in all[last until 3] { print(9); }
+            print(back(@none));
+            print(back(@all));
+            print(down(@all, 3));
+            print(down(@none, 0));
+            print(count(@all[3 until 3]));
+            print(count(@none[0 until 0]));
+            // On arrays, with constant bounds.
+            var i128 n = 0;
+            for &i32 x in a[3 until 3 by -1] { n += 1; }
+            print(n);
+            let [0]i32 z = [];
+            for &i32 x in z[last to last] { n += 1; }
+            for &i32 x in z[last to 0] { n += 1; }
+            print(n);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+    // Past the end, or with elements at the end: traps. `last` alone and
+    // arithmetic on it still need elements.
+    for operation in [
+        "for u8 x in t[n until n - 1 by -1] { }",
+        "for u8 x in t[n + 1 until n + 1 by -1] { }",
+        "for u8 x in t[n + 1 until n + 1] { }",
+        "let []u8 e = @t[0 until 0]; let u8 x = e[last];",
+        "let []u8 e = @t[0 until 0]; for u8 x in e[last - 1 to last] { }",
+        // A bare `last` bound never traps by itself; the other bound is
+        // still checked, as in `5 to last`.
+        "let []u8 e = @t[0 until 0]; for u8 x in e[last to 5] { }",
+        "let []u8 e = @t[0 until 0]; for u8 x in e[5 to last] { }",
+        "let []u8 three = @t[0 until 3]; for u8 x in three[last to 5] { }",
+        "let []u8 three = @t[0 until 3]; for u8 x in three[last until 4] { }",
+    ] {
+        let source = format!(
+            "fn access([]u8 t, usize n) {{ {operation} }}
+             #[entry] fn main() -> u8 {{
+                 let [4]u8 b = [1, 2, 3, 4];
+                 access(@b, b.length); return 0;
+             }}"
+        );
+        let status = run_status(&source);
+        assert!(trapped(&status), "{operation} should trap: {status:?}");
+    }
+}
+
+/// The base of an index, a range or the left side of `==` is the one from
+/// before the index, the bounds or the right side run: here they re-point
+/// `p` to `b`, and `a` is still read.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn bases_are_kept_before_operands_that_change_them() {
+    let source = "from std import print;
+        // stdout: 1
+        // stdout: 1
+        // stdout: 1
+        fn retarget(&mut &[2]i32 p, &[2]i32 other) -> usize { p = other; return 0; }
+        fn swap(&mut &[2]i32 p, &[2]i32 other) -> [1]i32 { p = other; return [1]; }
+        #[entry] fn main() {
+            let [2]i32 a = [1, 1];
+            let [2]i32 b = [7, 7];
+            var &[2]i32 p = @a;
+            print(p[retarget(@p, @b)] as i128);
+            p = @a;
+            let []i32 s = @p[retarget(@p, @b) until 2];
+            print(s[0] as i128);
+            p = @a;
+            if p[0 until 1] == swap(@p, @b) { print(1); } else { print(0); }
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+/// Bounds are evaluated in the order written, also when the range runs
+/// down; a huge step visits the first element once; `last to last` down
+/// visits the last element, or none of none; `last` in a conditional
+/// bound makes the range run down.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn walks_evaluate_and_count_as_written() {
+    let source = "from std import print;
+        // stdout: 12
+        // stdout: 12
+        // stdout: 5
+        // stdout: 145
+        // stdout: 0
+        // stdout: 7
+        // stdout: 0
+        // stdout: 4321
+        // stdout: 4321
+        fn hi(&mut i32 t) -> usize { t = t * 10 + 1; return 2; }
+        fn lo(&mut i32 t) -> usize { t = t * 10 + 2; return 0; }
+        fn sum([]i32 s) -> i32 {
+            var i32 t = 0;
+            for &i32 x in s[0 to last by 18446744073709551615] { t += x; }
+            for &i32 x in s[last to 0 by -2] { t += x * 10; }
+            return t;
+        }
+        fn tail([]i32 s) -> i32 {
+            var i32 t = 0;
+            for &i32 x in s[last to last by -1] { t += x; }
+            return t;
+        }
+        fn back(bool flag) -> i32 {
+            let [4]i32 a = [1, 2, 3, 4];
+            var i32 t = 0;
+            for &i32 x in a[(last if flag else 0) to 0] { t = t * 10 + x; }
+            return t;
+        }
+        fn id(usize x) -> usize { return x; }
+        // `last` in a call's argument is still this range's: it runs down.
+        fn called() -> i32 {
+            let [4]i32 a = [1, 2, 3, 4];
+            var i32 t = 0;
+            for &i32 x in a[id(last) to 0] { t = t * 10 + x; }
+            return t;
+        }
+        #[entry] fn main() {
+            var [4]i32 a = [5, 6, 7, 8];
+            var i32 trace = 0;
+            for &i32 x in a[hi(@trace) to lo(@trace) by -1] { }
+            print(trace as i128);
+            trace = 0;
+            for &i32 x in a[hi(@trace) until lo(@trace) by -1] { }
+            print(trace as i128);
+            var i32 once = 0;
+            for &i32 x in a[0 to last by 18446744073709551615] { once += x; }
+            print(once as i128);
+            print(sum(@a) as i128);
+            print(sum(@a[0 until 0]) as i128);
+            print(tail(@a[0 until 3]) as i128);
+            print(tail(@a[0 until 0]) as i128);
+            print(back(true) as i128);
+            print(called() as i128);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+}
+
+/// `.length` of an array still evaluates what it is the length of: a call
+/// runs, an index is checked. `last` in an index list of a slice is its
+/// last index, and traps on no elements.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn lengths_and_index_lists_evaluate_their_bases() {
+    let source = "from std import print;
+        // stdout: 1
+        // stdout: 3
+        // stdout: 9
+        fn make(&mut i32 c) -> [3]i32 { c += 1; return [1, 2, 3]; }
+        fn inner([2][3]i32 a, usize i) -> usize { return a[i].length; }
+        fn mark([]mut u8 s) { s[0, last] = 9; }
+        #[entry] fn main() {
+            var i32 c = 0;
+            let usize n = make(@c).length;
+            print(c as i128);
+            let [2][3]i32 a = [[1, 2, 3], [4, 5, 6]];
+            print(inner(a, 1) as i128);
+            var [3]u8 b = [1, 2, 3];
+            mark(@b);
+            print(b[2] as i128);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+    for operation in [
+        "let [2][3]i32 a = [[1, 2, 3], [4, 5, 6]]; let usize k = a[n].length;",
+        "var [0]u8 e = []; let []mut u8 s = @e; s[0, last] = 9;",
+    ] {
+        let source = format!(
+            "fn access(usize n) {{ {operation} }}
+             #[entry] fn main() -> u8 {{ access(5); return 0; }}"
+        );
+        let status = run_status(&source);
+        assert!(trapped(&status), "{operation} should trap: {status:?}");
+    }
+}
+
+/// Literals beside a range place have their own length: compared, a
+/// different length is unequal; copied, a runtime length is checked when
+/// the program runs.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn literals_beside_range_places_keep_their_length() {
+    let source = "from std import print;
+        // stdout: 0
+        // stdout: 1
+        // stdout: 2
+        fn put([]mut i32 s) { s[0 to last] = [1, 2]; }
+        #[entry] fn main() {
+            var [3]i32 a = [1, 2, 3];
+            print(1 if a[0 until 2] == [1] else 0);
+            print(1 if [1, 2] == a[0 until 2] else 0);
+            put(@a[1 to last]);
+            print(a[2] as i128);
+        }";
+    assert_eq!(compile_and_run(source), 0);
+    let status = run_status(
+        "fn put([]mut i32 s) { s[0 to last] = [1, 2]; }
+         #[entry] fn main() -> u8 { var [3]i32 a = [1, 2, 3]; put(@a); return 0; }",
+    );
+    assert!(
+        trapped(&status),
+        "a copy of 2 into 3 should trap: {status:?}"
+    );
+}
+
+/// Borrow-check cases that used to panic the compiler: a constant index
+/// past `u32` inside a range, and a range of `&mut` slots indexed again.
+#[test]
+fn ranges_of_ranges_do_not_crash_the_borrow_check() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for (name, source, expected) in [
+        (
+            "huge.xe",
+            "fn f([]i32 s) -> i32 { return s[2 until 4][4294967294]; }\n#[entry] fn main() {}\n",
+            Some("array index out of bounds"),
+        ),
+        (
+            "slots.xe",
+            "fn f([2]&mut i32 refs) { refs[0 until 2][0] = 1; }\n#[entry] fn main() {}\n",
+            None,
+        ),
+    ] {
+        let path = dir.path().join(name);
+        std::fs::write(&path, source).expect("write source");
+        let assert = xenonc()
+            .args(["check", path.to_str().expect("utf8 path")])
+            .assert()
+            .stderr(predicates::prelude::PredicateBooleanExt::not(
+                predicates::str::contains("panicked"),
+            ));
+        match expected {
+            Some(message) => {
+                assert.failure().stderr(predicates::str::contains(message));
+            }
+            None => {
+                assert.success();
+            }
+        }
+    }
+}
+
 #[test]
 fn arrays_require_initialization_and_report_bounds_in_json() {
     for target in ["a[0]", "a[0, 1]"] {
@@ -530,8 +1353,8 @@ fn compile_and_run(src: &str) -> i32 {
 #[cfg(feature = "llvm-backend")]
 fn compile_and_run_with(src: &str, args: &[&str]) -> i32 {
     let output = run_output_with(src, args);
+    // Byte for byte, on Windows too: std writes the bytes it is given.
     let stdout = String::from_utf8(output.stdout).expect("stdout is UTF-8");
-    let stdout = normalize_stdout(&stdout);
     if let Some(expected) = expected_stdout(src) {
         assert_eq!(
             stdout, expected,
@@ -539,11 +1362,6 @@ fn compile_and_run_with(src: &str, args: &[&str]) -> i32 {
         );
     }
     output.status.code().expect("process exited with a code")
-}
-
-#[cfg(feature = "llvm-backend")]
-fn normalize_stdout(stdout: &str) -> String {
-    stdout.replace("\r\n", "\n")
 }
 
 #[cfg(feature = "llvm-backend")]
@@ -561,13 +1379,6 @@ fn expected_stdout(src: &str) -> Option<String> {
 
 #[cfg(feature = "llvm-backend")]
 #[test]
-fn stdout_expectations_accept_windows_line_endings() {
-    let expected = expected_stdout("// stdout: first\n// stdout: second\n").unwrap();
-    assert_eq!(normalize_stdout("first\r\nsecond\r\n"), expected);
-}
-
-#[cfg(feature = "llvm-backend")]
-#[test]
 fn stdout_expectations_preserve_leading_whitespace() {
     assert_eq!(
         expected_stdout("// stdout:  leading space\n// stdout:\ttab\n"),
@@ -575,13 +1386,11 @@ fn stdout_expectations_preserve_leading_whitespace() {
     );
 }
 
-#[cfg(feature = "llvm-backend")]
+/// std's `write` extern, on hosts where std declares one: Windows std
+/// writes with kernel32 instead.
+#[cfg(all(feature = "llvm-backend", not(windows)))]
 fn std_write_declaration() -> &'static str {
-    if cfg!(target_os = "windows") {
-        "extern fn write(i32 fd, *u8 buffer, u32 count) -> i32;\n"
-    } else {
-        "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;\n"
-    }
+    "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;\n"
 }
 
 /// Compiles `src` and runs the resulting binary, returning how it ended.
@@ -704,7 +1513,7 @@ fn nm_symbol_checks_accept_macos_leading_underscores() {
     assert!(nm_has_symbol(symbols, "T", "main"));
 }
 
-#[cfg(feature = "llvm-backend")]
+#[cfg(all(feature = "llvm-backend", not(windows)))]
 #[test]
 fn matching_user_write_extern_is_shared_with_print() {
     let source = format!(
@@ -716,6 +1525,7 @@ fn matching_user_write_extern_is_shared_with_print() {
     }
 }
 
+#[cfg(not(windows))]
 #[test]
 fn conflicting_user_write_extern_reports_both_signatures() {
     let dir = tempfile::tempdir().expect("tempdir");
@@ -726,11 +1536,7 @@ fn conflicting_user_write_extern_reports_both_signatures() {
          #[entry] fn main() { print(1); }\n",
     )
     .expect("write source");
-    let std_signature = if cfg!(target_os = "windows") {
-        "fn(i32, *u8, u32) -> i32"
-    } else {
-        "fn(i32, *u8, usize) -> isize"
-    };
+    let std_signature = "fn(i32, *u8, usize) -> isize";
     xenonc()
         .args(["check", source.to_str().expect("utf8 path")])
         .assert()
@@ -741,6 +1547,40 @@ fn conflicting_user_write_extern_reports_both_signatures() {
             "{}:2:8",
             source.display()
         )));
+}
+
+#[test]
+fn a_source_file_must_be_utf8() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("latin1.xe");
+    std::fs::write(&source, b"#[entry] fn main() {} // caf\xe9\n").expect("write source");
+    xenonc()
+        .args(["check", source.to_str().expect("utf8 path")])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "it is not valid UTF-8, and Xenon source files are UTF-8 text",
+        ));
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn a_byte_order_mark_is_skipped_only_at_the_start_of_a_file() {
+    // At the start, it is skipped; inside a literal, it is a character:
+    // three bytes.
+    let source = "\u{FEFF}from std import print;
+        // stdout: 3
+        #[entry] fn main() { let str s = \"\u{FEFF}\"; print(s.length as i128); }";
+    assert_eq!(compile_and_run(source), 0);
+    // Elsewhere outside a literal, it is no token.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let source = dir.path().join("bom.xe");
+    std::fs::write(&source, "#[entry] fn main() {}\n\u{FEFF}\n").expect("write source");
+    xenonc()
+        .args(["check", source.to_str().expect("utf8 path")])
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("invalid token"));
 }
 
 #[test]
@@ -846,10 +1686,14 @@ fn dotted_symbols_survive_object_emission_and_linking() {
             "    i32 doubled { return self.width * 2; }\n",
             "}\n",
             "fn helper() -> i32 { return 1; }\n",
+            "fn over(i32 x, &mut u8 y) -> i32 { return x; }\n",
+            "fn over((bool, u8) t, *Rect r) -> i32 { return 3; }\n",
             "#[entry] fn main() -> u8 {\n",
             "    let Rect rect = Rect(width = 4);\n",
             "    if rect.area() != 4 or Rect.square() != 9 or rect.doubled != 8 { return 1; }\n",
             "    if helper() != 1 { return 2; }\n",
+            "    var u8 y = 0;\n",
+            "    if over(2, @y) != 2 or over((true, 1), @rect) != 3 { return 3; }\n",
             "    print(1);\n",
             "    return 0;\n",
             "}\n",
@@ -881,16 +1725,22 @@ fn dotted_symbols_survive_object_emission_and_linking() {
         "xe.app.Rect.area",
         "xe.app.Rect.square",
         "xe.app.Rect.doubled.get",
-        "xe.std.io.print",
+        "xe.std.io.print(i128)",
+        "xe.std.io.print(str)",
+        // Overloads carry their parameter types.
+        "xe.app.over(i32,&mut_u8)",
+        "xe.app.over((bool,u8),*xe.app.Rect)",
     ] {
         assert!(
             symbols.contains(symbol),
             "{symbol} not found in:\n{symbols}"
         );
     }
+    // std writes with `write`, or on Windows with kernel32's `WriteFile`.
+    let write = if cfg!(windows) { "WriteFile" } else { "write" };
     assert!(
-        nm_has_symbol(&symbols, "U", "write"),
-        "unmangled extern symbol `write` not found in:\n{symbols}"
+        nm_has_symbol(&symbols, "U", write),
+        "unmangled extern symbol `{write}` not found in:\n{symbols}"
     );
     assert!(
         nm_has_symbol(&symbols, "T", "main"),
@@ -1453,8 +2303,8 @@ fn backend_runs_structs() {
         "    bump(@l.from);\n",
         "    total += 4 if l.from.x == 15 and l.end.0.y == 5 and l.end.1 == 8 and p.x == 1;\n",
         "    // A struct may point to its own type.\n",
-        "    let Node last = Node(value = 30, next = @0x0);\n",
-        "    let Node first = Node(value = 12, next = @last);\n",
+        "    let Node tail = Node(value = 30, next = @0x0);\n",
+        "    let Node first = Node(value = 12, next = @tail);\n",
         "    total += 8 if (*first.next).value + first.value == 42;\n",
         "    // Values are computed in the order they are written.\n",
         "    var i32 trace = 0;\n",
@@ -1608,8 +2458,8 @@ fn backend_runs_shared_type_declarations() {
         "    total += 1 if a + b == 3;\n",
         "    var i32 x, y = pair();\n",
         "    total += 2 if x == 3 and y == 4;\n",
-        "    var u8 small, (i64 big, wide), _, last = 1, (2, 3), 9, 4;\n",
-        "    total += 4 if small + last == 5 and big + wide == 5;\n",
+        "    var u8 small, (i64 big, wide), _, fourth = 1, (2, 3), 9, 4;\n",
+        "    total += 4 if small + fourth == 5 and big + wide == 5;\n",
         "    var [2]u8 row, copy = [1, 2], [3, 4];\n",
         "    row[0] = 9;\n",
         "    total += 8 if row == [9, 2] and copy == [3, 4];\n",

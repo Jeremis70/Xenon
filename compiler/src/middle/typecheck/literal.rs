@@ -48,6 +48,7 @@ impl LiteralClass {
 /// Returns the class of `expr` if it is an untyped literal expression.
 pub(super) fn literal_class(expr: &Expr) -> Option<LiteralClass> {
     match &expr.kind {
+        // `last` in the `[]` of an array is a constant index.
         ExprKind::Int(_) => Some(LiteralClass::Int),
         ExprKind::Float(_) => Some(LiteralClass::Float),
         ExprKind::UnaryOp {

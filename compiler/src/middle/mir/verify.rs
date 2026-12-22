@@ -57,6 +57,11 @@ impl fmt::Display for ErrorSite {
 /// A single violated MIR invariant.
 #[derive(Debug, Clone, PartialEq, Error)]
 pub enum VerifyErrorKind {
+    #[error(
+        "elements of `{src}` copied over elements of `{dst}`: a copy needs ranges of one element type without references"
+    )]
+    CopiedElementsMismatch { dst: Type, src: Type },
+
     #[error("function has no declaration in the program")]
     MissingDecl,
 
@@ -262,7 +267,7 @@ impl Checker<'_> {
     /// Types an operand, reporting failures not already reported elsewhere.
     fn operand_ty(&mut self, operand: &Operand) -> Option<Type> {
         match typing::operand_ty(operand, self.body, self.program.structs()) {
-            Ok(ty) => Some(ty.clone()),
+            Ok(ty) => Some(ty.into_owned()),
             Err(error) => {
                 self.report_typing(error);
                 None
@@ -272,7 +277,7 @@ impl Checker<'_> {
 
     fn place_ty(&mut self, place: &Place) -> Option<Type> {
         match typing::place_ty(place, self.body, self.program.structs()) {
-            Ok(ty) => Some(ty.clone()),
+            Ok(ty) => Some(ty.into_owned()),
             Err(error) => {
                 self.report_typing(error);
                 None
@@ -447,13 +452,22 @@ impl Checker<'_> {
                 return;
             }
             ConstValue::Int(value) => self.target.int_bounds(ty).map(|bounds| (value, bounds)),
-            ConstValue::Address(value) => ty
-                .is_indirect()
-                .then(|| (value, self.target.address_bounds())),
+            // A view is an address and a length: an address alone is not one.
+            ConstValue::Address(value) => {
+                (ty.is_indirect() && !ty.is_view()).then(|| (value, self.target.address_bounds()))
+            }
             ConstValue::ZeroSized => {
                 if !(matches!(ty, Type::Struct(_) | Type::Array(..))
                     && ty.is_zero_sized(self.program.structs()))
                 {
+                    self.report(VerifyErrorKind::ConstantKindMismatch(ty.clone()));
+                }
+                return;
+            }
+            ConstValue::Bytes(bytes) => {
+                let fits = ty.is_str() && std::str::from_utf8(bytes).is_ok()
+                    || ty.as_slice() == Some((&Type::UInt(8), crate::types::Mutability::Not));
+                if !fits {
                     self.report(VerifyErrorKind::ConstantKindMismatch(ty.clone()));
                 }
                 return;
@@ -505,6 +519,14 @@ impl Visitor for Checker<'_> {
         {
             self.report(VerifyErrorKind::StorageMarkerOnFixedLocal(local));
         }
+        if let StatementKind::CopyElements(copy) = &statement.kind
+            && let (Some(dst), Some(src)) = (self.place_ty(&copy.dst), self.place_ty(&copy.src))
+            && !(dst == src
+                && matches!(dst, Type::Elements(_))
+                && !dst.contains_reference(self.program.structs()))
+        {
+            self.report(VerifyErrorKind::CopiedElementsMismatch { dst, src });
+        }
         self.super_statement(statement, location);
     }
 
@@ -522,7 +544,7 @@ impl Visitor for Checker<'_> {
             && *place_ty != rvalue_ty
         {
             self.report(VerifyErrorKind::AssignTypeMismatch {
-                place: place_ty.clone(),
+                place: place_ty.into_owned(),
                 rvalue: rvalue_ty,
             });
         }

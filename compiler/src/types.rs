@@ -50,6 +50,15 @@ pub enum Type {
     Tuple(Vec<Type>),
     /// A fixed-size homogeneous array, written `[N]T`.
     Array(Box<Type>, u32),
+    /// A run of `T` whose length is known only at runtime: what a slice
+    /// refers to. A slice `[]T` is a `&` to it, `[]mut T` a `&mut`.
+    /// Elements are only ever reached through a slice or as a range of an
+    /// array, never held in a variable: they are no type of the source.
+    Elements(Box<Type>),
+    /// Bytes of valid UTF-8 whose length is known only at runtime: what a
+    /// `str` refers to (`str` is a `&` to it). Like [`Type::Elements`] of
+    /// `u8`, but cut only between characters and never indexed.
+    Text,
 
     /// A user-defined `struct`. Its fields live in the program's
     /// [`StructTable`].
@@ -230,6 +239,70 @@ impl Type {
         }
     }
 
+    /// The slice `[]elem`, or `[]mut elem` for [`Mutability::Mut`].
+    pub fn slice(elem: Type, mutability: Mutability) -> Self {
+        Type::Reference(Box::new(Type::Elements(Box::new(elem))), mutability)
+    }
+
+    /// The element type and mutability of a slice `[]T` or `[]mut T`.
+    pub fn as_slice(&self) -> Option<(&Type, Mutability)> {
+        match self {
+            Type::Reference(inner, mutability) => match &**inner {
+                Type::Elements(elem) => Some((elem, *mutability)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The text type `str`.
+    pub fn str() -> Self {
+        Type::Reference(Box::new(Type::Text), Mutability::Not)
+    }
+
+    /// Whether this is `str`.
+    pub fn is_str(&self) -> bool {
+        matches!(self, Type::Reference(inner, _) if **inner == Type::Text)
+    }
+
+    /// Whether this is a slice, `[]T` or `[]mut T`.
+    pub fn is_slice(&self) -> bool {
+        self.as_slice().is_some()
+    }
+
+    /// The element type of an array `[N]T` or of elements `[_]T`; `u8`
+    /// for the bytes of a `str`.
+    pub fn elem_ty(&self) -> Option<&Type> {
+        static BYTE: Type = Type::UInt(8);
+        match self {
+            Type::Array(elem, _) | Type::Elements(elem) => Some(elem),
+            Type::Text => Some(&BYTE),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a reference to a run known at runtime: a slice or
+    /// `str`, held as an address and a length.
+    pub fn is_view(&self) -> bool {
+        matches!(self, Type::Reference(inner, _) if inner.is_unsized())
+    }
+
+    /// The type of a range of this array or run: `[_]T` for `[N]T` and
+    /// `[_]T`, the bytes of a `str` for those bytes.
+    pub fn subrange_ty(&self) -> Option<Type> {
+        match self {
+            Type::Array(elem, _) | Type::Elements(elem) => Some(Type::Elements(elem.clone())),
+            Type::Text => Some(Type::Text),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a run of elements known at runtime: `[_]T` or the
+    /// bytes of a `str`.
+    pub fn is_unsized(&self) -> bool {
+        matches!(self, Type::Elements(_) | Type::Text)
+    }
+
     /// Returns `true` for pointer and reference types.
     pub fn is_indirect(&self) -> bool {
         matches!(self, Type::Pointer(..) | Type::Reference(..))
@@ -242,7 +315,19 @@ impl Type {
         match (self, target) {
             (Type::Reference(inner, Mutability::Mut), Type::Reference(other, Mutability::Not))
             | (Type::Pointer(inner, Mutability::Mut), Type::Pointer(other, Mutability::Not)) => {
-                inner == other
+                inner == other || self.unsizes_to(target)
+            }
+            _ => self.unsizes_to(target),
+        }
+    }
+
+    /// Whether this `&[N]T` or `&mut [N]T` converts to the slice `target`,
+    /// `[]T`, or `[]mut T` from a `&mut`.
+    pub fn unsizes_to(&self, target: &Type) -> bool {
+        match (self, target.as_slice()) {
+            (Type::Reference(array, mutability), Some((elem, slice_mut))) => {
+                matches!(&**array, Type::Array(inner, _) if **inner == *elem)
+                    && (mutability.is_mut() || !slice_mut.is_mut())
             }
             _ => false,
         }
@@ -322,7 +407,9 @@ impl Type {
     ) -> bool {
         match self {
             Type::Reference(_, mutability) => !mut_only || mutability.is_mut(),
-            Type::Array(elem, _) => elem.contains_reference_memo(structs, mut_only, memo),
+            Type::Array(elem, _) | Type::Elements(elem) => {
+                elem.contains_reference_memo(structs, mut_only, memo)
+            }
             Type::Tuple(elems) => elems
                 .iter()
                 .any(|elem| elem.contains_reference_memo(structs, mut_only, memo)),
@@ -447,6 +534,7 @@ impl FromStr for Type {
             "usize" => return Ok(Type::USize),
             "isize" => return Ok(Type::ISize),
             "bool" => return Ok(Type::Bool),
+            "str" => return Ok(Type::str()),
             "f16" => return Ok(Type::Float16),
             "bf16" => return Ok(Type::BFloat16),
             "f32" => return Ok(Type::Float32),
@@ -504,10 +592,14 @@ impl std::fmt::Display for Type {
             Type::Float128 => write!(f, "f128"),
             Type::Bool => write!(f, "bool"),
             Type::Pointer(inner, mutability) => write!(f, "*{}{inner}", mutability.prefix_str()),
-            Type::Reference(inner, mutability) => {
-                write!(f, "&{}{inner}", mutability.prefix_str())
-            }
+            Type::Reference(inner, mutability) => match &**inner {
+                Type::Elements(elem) => write!(f, "[]{}{elem}", mutability.prefix_str()),
+                Type::Text => f.write_str("str"),
+                _ => write!(f, "&{}{inner}", mutability.prefix_str()),
+            },
             Type::Array(elem, len) => write!(f, "[{len}]{elem}"),
+            Type::Elements(elem) => write!(f, "[_]{elem}"),
+            Type::Text => f.write_str("[_]str"),
             Type::Tuple(elems) => {
                 f.write_str("(")?;
                 for (index, elem) in elems.iter().enumerate() {

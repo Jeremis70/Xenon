@@ -56,6 +56,24 @@ fn built(src: &str) -> MirProgram {
 /// named by its file name. Any other difference between the two modes
 /// fails a test.
 const NEWLY_ACCEPTED: &[(&str, &str)] = &[
+    (
+        "index_into_a_view_of_a_range",
+        "`s[0][0]` of `@a[1 until 2]` is `a[1][0]`, which holds a constant address, not \
+         `@local`",
+    ),
+    // Slices: a range with constant bounds borrows those elements only.
+    (
+        "element_beside_a_mut_slice",
+        "`a[2]` and `a[3]` are outside `@a[0 until 2]`",
+    ),
+    (
+        "index_inside_a_range",
+        "`@a[1 until 3][1]` is `a[2]`, not `a[1]`",
+    ),
+    (
+        "slice_of_a_slice_beside_an_element",
+        "`t` reborrows `s[0 until 2]`; `s[3]` is outside it",
+    ),
     // Per-field loans: a loan carried by a part of a view that is not
     // read again is not live, and assigning a part drops what it carried.
     (
@@ -474,14 +492,6 @@ fn a_shared_reference_read_through_a_reference_keeps_only_its_own_loans() {
     // reference stored in `t`, which points into the caller's memory.
     accepts("fn f(([1]&i32,) t) -> &i32 { for &i32 x in t.0 { return x; } return t.0[0]; }");
     accepts("fn f([1]&i32 t) -> &i32 { let &[1]&i32 r = @t; return r[0]; }");
-    // A `&mut` cannot be read the same way: through a `&`, it would be a
-    // second way to write what it refers to.
-    rejects(
-        "fn f(([1]&mut i32,) t) -> &mut i32 { for &mut i32 x in t.0 { return x; } \
-         return t.0[0]; }",
-        "cannot copy the `&mut` in `t.0[0]`: it is reached through a `&`, which is read-only",
-        &["copied here"],
-    );
 }
 
 #[test]
@@ -517,15 +527,6 @@ fn a_mut_reference_may_not_be_copied_out_through_a_shared_one() {
              let &mut i32 q = t.r; p = 2; q = 3; return p; }}"
         ),
         "cannot copy the `&mut` in `s.r`: it is reached through `s`, which is read-only (`&`)",
-        &["copied here"],
-    );
-    // Two loops over one array would do the same.
-    rejects(
-        &main_with(
-            "var [1]&mut i32 refs = [@x]; \
-             for &mut i32 v in refs { for &mut i32 w in refs { v = 1; w = 2; } }",
-        ),
-        "cannot copy the `&mut` in `refs[_]`: it is reached through a `&`, which is read-only",
         &["copied here"],
     );
 }
@@ -706,20 +707,24 @@ fn indexing_through_a_reference_borrows_only_the_array() {
         &format!(
             "{s}fn f(&mut S s, u32 i) -> i32 {{ let &i32 r = @s.right[i]; s.right[0] = 1; return r; }}"
         ),
-        "cannot borrow `s.right[0]` exclusively (`&mut`) while `s.right[_]` is borrowed",
+        "cannot write `s.right[0]` while `s.right[_]` is borrowed",
         &[
             "`s.right[_]` is borrowed here",
-            "so `s.right[0]` can't be borrowed exclusively here",
+            "so `s.right[0]` can't be written here",
             USED_AGAIN,
         ],
     );
-    // A borrow through the reference still reborrows the whole array.
-    rejects(
+    // Through the reference, constant indices are disjoint too.
+    accepts(
         "fn f(&mut [3]i32 a) -> i32 { let &mut i32 m = @a[1]; let i32 v = a[0]; m = 2; return v; }",
-        "cannot borrow `a[0]` while `a` is borrowed exclusively (`&mut`)",
+    );
+    rejects(
+        "fn f(&mut [3]i32 a, u32 i) -> i32 { let &mut i32 m = @a[1]; let i32 v = a[i]; m = 2; \
+         return v; }",
+        "cannot read `a[_]` while `a[1]` is borrowed exclusively (`&mut`)",
         &[
-            "`a` is borrowed exclusively (`&mut`) here",
-            "so `a[0]` can't be borrowed here",
+            "`a[1]` is borrowed exclusively (`&mut`) here",
+            "so `a[_]` can't be read here",
             USED_AGAIN,
         ],
     );
@@ -814,15 +819,15 @@ fn borrows_are_tracked_across_branches() {
 
 #[test]
 fn a_loan_may_live_into_the_next_iteration() {
-    // `last` is set again before it is used: the old loan is dead.
+    // `prev` is set again before it is used: the old loan is dead.
     accepts(&main_with(
-        "var &mut i32 last = @y; var u32 k = 0; \
-         while k < 2 { x = 1; last = @x; last = 2; k++; } last = 3;",
+        "var &mut i32 prev = @y; var u32 k = 0; \
+         while k < 2 { x = 1; prev = @x; prev = 2; k++; } prev = 3;",
     ));
     rejects(
         &main_with(
-            "var &mut i32 last = @y; var u32 k = 0; \
-             while k < 2 { x = 1; last = 3; last = @x; k++; }",
+            "var &mut i32 prev = @y; var u32 k = 0; \
+             while k < 2 { x = 1; prev = 3; prev = @x; k++; }",
         ),
         "cannot write `x` while it is borrowed exclusively (`&mut`)",
         &[BORROWED_MUT_HERE, "so it can't be written here", USED_AGAIN],
@@ -2261,4 +2266,507 @@ fn probes_only_gain_in_precision() {
             );
         }
     }
+}
+
+// ── Reference loop variables ────────────────────────────────────────────────
+//
+// A `for` over a named array borrows it until the loop's last use of it:
+// `&mut` when the loop variable gives mutable access to something in the
+// array (a `&mut` to each element, or a copy of an element holding a
+// `&mut`), `&` otherwise. Each iteration's reference variable reborrows its
+// element through that borrow.
+
+#[test]
+fn a_mut_loop_variable_writes_the_array() {
+    accepts(&main_with(
+        "for &mut i32 e in a { e = 0 if e > 2; } x = a[0];",
+    ));
+    accepts(&main_with(
+        "for &mut i32 e in a with k where e > 1 { e = k as i32; } a[0] = 1;",
+    ));
+}
+
+#[test]
+fn a_mut_loop_excludes_other_paths_to_the_array() {
+    // Reading the array another way inside the loop.
+    rejects(
+        &main_with("for &mut i32 e in a { e = a[0]; }"),
+        "cannot read `a[0]` while `a` is borrowed exclusively (`&mut`)",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here, for the whole loop",
+            "so `a[0]` can't be read here",
+        ],
+    );
+    // Writing it.
+    rejects(
+        &main_with("for &mut i32 e in a { a[1] = e; }"),
+        "cannot write `a[1]` while `a` is borrowed exclusively (`&mut`)",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here, for the whole loop",
+            "so `a[1]` can't be written here",
+        ],
+    );
+    // Through a reference made before the loop and used in it.
+    rejects(
+        &main_with("let &[4]i32 r = @a; for &mut i32 e in a { e = r[0]; }"),
+        "cannot borrow `a` exclusively (`&mut`) while it is borrowed",
+        &[
+            "`a` is borrowed here",
+            "so it can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_shared_loop_lets_the_body_read_the_array() {
+    accepts(&main_with(
+        "var i32 s = 0; for &i32 e in a { s += e + a[0]; }",
+    ));
+    rejects(
+        &main_with("for &i32 e in a { a[0] = e; }"),
+        "cannot write `a[0]` while `a` is borrowed",
+        &[
+            "`a` is borrowed here, for the whole loop",
+            "so `a[0]` can't be written here",
+        ],
+    );
+}
+
+#[test]
+fn nested_mut_loops_over_one_array_conflict() {
+    rejects(
+        &main_with("for &mut i32 e in a { for &mut i32 f in a { e = f + 1; } }"),
+        "cannot borrow `a` exclusively (`&mut`) while it is already borrowed exclusively",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here, for the whole loop",
+            "so it can't be borrowed exclusively here",
+        ],
+    );
+    // Copies of `&mut` elements borrow the array `&mut` as well.
+    rejects(
+        &main_with(
+            "var [1]&mut i32 refs = [@x]; \
+             for &mut i32 v in refs { for &mut i32 w in refs { v = 1; w = 2; } }",
+        ),
+        "cannot borrow `refs` exclusively (`&mut`) while it is already borrowed exclusively",
+        &[
+            "`refs` is borrowed exclusively (`&mut`) here, for the whole loop",
+            "so it can't be borrowed exclusively here",
+        ],
+    );
+    accepts(&main_with(
+        "for &i32 e in a { for &i32 f in a { x = e + f; } }",
+    ));
+}
+
+#[test]
+fn a_mut_loop_variable_cannot_outlive_its_array() {
+    // Returned from a function whose parameter is the array: it points
+    // into the caller's array.
+    accepts(
+        "fn first(&mut [4]i32 a) -> &mut i32 { for &mut i32 e in a { return e; } return @a[0]; }",
+    );
+    // Stored somewhere that outlives a local array.
+    rejects(
+        "fn f() -> &mut i32 { var [2]i32 a = [1, 2]; for &mut i32 e in a { return e; } \
+         return @a[0]; }",
+        "cannot return a reference to `a`: it is a local variable and ends with the function; \
+         return its value instead",
+        &["`a` is borrowed here", "and returned here"],
+    );
+    rejects(
+        &main_with(
+            "var &mut i32 keep = @x; if c { var [2]i32 b = [1, 2]; \
+             for &mut i32 e in b { keep = e; } } keep = 1;",
+        ),
+        "a reference to `b` is used after its block ends; declare `b` outside the block to keep it",
+        &[
+            "`b` is borrowed here",
+            "`b` ends with this block",
+            "but the reference is used again here",
+        ],
+    );
+}
+
+#[test]
+fn copies_of_mut_elements_reborrow_through_the_loop() {
+    // A single loop over an array of `&mut` writes what they refer to.
+    accepts(&main_with(
+        "var [2]&mut i32 refs = [@x, @y]; for &mut i32 v in refs { v = 3; }",
+    ));
+    accepts("fn bump([2]&mut i32 refs) { for &mut i32 v in refs { v += 1; } }");
+    // A reference to each slot reseats it.
+    accepts(
+        "fn reseat(&mut [1]&mut i32 refs, &mut i32 other) { \
+         for &mut &mut i32 s in refs { s = other; break; } }",
+    );
+    // Known false positive: a reborrow through the loop's `&mut` to a
+    // by-value parameter carries the loan on the parameter, though it
+    // points into the caller's memory. Returning `t.0[0]` itself works.
+    rejects(
+        "fn f(([1]&mut i32,) t) -> &mut i32 { for &mut i32 v in t.0 { return v; } \
+         return t.0[0]; }",
+        "cannot return a reference to parameter `t`: it is passed by value and ends with the \
+         function; take the parameter by reference",
+        &["`t.0` is borrowed here", "and returned here"],
+    );
+    accepts("fn f(([1]&mut i32,) t) -> &mut i32 { return t.0[0]; }");
+}
+
+// ── Slices ──────────────────────────────────────────────────────────────────
+//
+// A slice is a reference to elements: `@a[2 until 4]` borrows `a[2]` and
+// `a[3]`, and only those when the bounds are constants.
+
+#[test]
+fn constant_ranges_are_disjoint() {
+    accepts(&main_with(
+        "let []mut i32 p = @a[0 until 2]; let []mut i32 q = @a[2 to last]; \
+             p[0] = q[0]; q[1] = p[1];",
+    ));
+    accepts(&main_with(
+        "let []mut i32 p = @a[0 until 2]; a[3] = 1; p[0] = a[2];",
+    ));
+    // An index in a range counts from its start: `a[1 until 3][1]` is `a[2]`.
+    accepts(&main_with(
+        "let &mut i32 m = @a[1 until 3][1]; a[1] = 5; m = 2;",
+    ));
+    rejects(
+        &main_with("let []mut i32 p = @a[0 until 3]; let []mut i32 q = @a[2 to last]; p[0] = 1;"),
+        "cannot borrow `a[2 until 4]` exclusively (`&mut`) while `a[0 until 3]` is already \
+         borrowed exclusively",
+        &[
+            "`a[0 until 3]` is borrowed exclusively (`&mut`) here",
+            "so `a[2 until 4]` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+    rejects(
+        &main_with("let &mut i32 m = @a[1 until 3][1]; a[2] = 5; m = 2;"),
+        "cannot write `a[2]` while it is borrowed exclusively (`&mut`)",
+        &[
+            "`a[2]` is borrowed exclusively (`&mut`) here",
+            "so it can't be written here",
+            USED_AGAIN,
+        ],
+    );
+    // A runtime bound may be anywhere.
+    rejects(
+        &main_with("let []mut i32 p = @a[0 until i]; let []mut i32 q = @a[2 to last]; p[0] = 1;"),
+        "cannot borrow `a[2 until 4]` exclusively (`&mut`) while `a[_ until _]` is already \
+         borrowed exclusively",
+        &[
+            "`a[_ until _]` is borrowed exclusively (`&mut`) here",
+            "so `a[2 until 4]` can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_slice_of_a_slice_reborrows_it() {
+    accepts("fn f([]mut i32 s) { let []mut i32 t = @s[0 until 2]; s[3] = 1; t[0] = 2; }");
+    rejects(
+        "fn f([]mut i32 s) { let []mut i32 t = @s[0 until 2]; s[1] = 1; t[0] = 2; }",
+        "cannot write `s[1]` while `s[0 until 2]` is borrowed exclusively (`&mut`)",
+        &[
+            "`s[0 until 2]` is borrowed exclusively (`&mut`) here",
+            "so `s[1]` can't be written here",
+            USED_AGAIN,
+        ],
+    );
+    // The length is in the slice, not in its elements: reading it while
+    // they are reborrowed is fine, and so is a bounds check.
+    accepts("fn f([]mut i32 s) { let []mut i32 t = s; let usize n = s.length; t[0] = 2; }");
+    rejects(
+        "fn f([]mut i32 s) { let []mut i32 t = s; let i32 v = s[0]; t[0] = 2; }",
+        "cannot read `s[0]` while `s` is borrowed exclusively (`&mut`)",
+        &[
+            "`s` is borrowed exclusively (`&mut`) here",
+            "so `s[0]` can't be read here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_slice_cannot_outlive_its_elements() {
+    rejects(
+        "fn f() -> []i32 { var [2]i32 a = [1, 2]; return @a; }",
+        "cannot return a reference to `a`: it is a local variable and ends with the function; \
+         return its value instead",
+        &["`a` is borrowed here", "and returned here"],
+    );
+    accepts("fn f(&[4]i32 a) -> []i32 { return @a[1 until 3]; }");
+    accepts("fn f([]i32 s) -> []i32 { return @s[1 to last]; }");
+}
+
+#[test]
+fn a_mut_slice_is_not_copied_through_a_shared_reference() {
+    rejects(
+        "struct Buf { []mut u8 bytes; }\n\
+         fn f(&Buf b) -> []mut u8 { return b.bytes; }",
+        "cannot copy the `&mut` in `b.bytes`: it is reached through `b`, which is read-only (`&`)",
+        &["copied here"],
+    );
+    accepts(
+        "struct Buf { []mut u8 bytes; }\n\
+         fn f(&Buf b) -> []u8 { return b.bytes; }\n\
+         fn g(&Buf b) -> usize { return b.bytes.length; }",
+    );
+}
+
+#[test]
+fn a_returned_slice_borrows_the_whole_parameter() {
+    // Known false positive: a summary keeps the range as `[_]`, so the
+    // caller sees all of `a` borrowed, though only `a[0 until 2]` is.
+    rejects(
+        "fn head(&mut [4]i32 a) -> []mut i32 { return @a[0 until 2]; }\n\
+         fn f() { var [4]i32 a = [1, 2, 3, 4]; let []mut i32 h = head(@a); a[3] = 0; h[0] = 1; }",
+        "cannot write `a[3]` while `a[_ until _]` is borrowed exclusively (`&mut`)",
+        &[
+            "`a[_ until _]` is borrowed exclusively (`&mut`) here",
+            "so `a[3]` can't be written here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn slice_element_writes_read_the_slice_before_storing() {
+    // The write of `s[0]` is reserved while the value is computed, as for
+    // an element behind a `&mut [N]T`: the value may read the slice.
+    let helpers = "fn id(i32 x) -> i32 { return x; }\n\
+                   fn n(usize x) -> usize { return x; }\n\
+                   fn put([]mut i32 t) -> i32 { t[0] = 9; return 1; }\n";
+    for body in [
+        "s[0] = id(s[1]);",
+        "s[0] = s[n(0)];",
+        "s[n(1)] = s[n(1)] + 0;",
+        "s[0] = id(5) + s[1];",
+        "s[n(1) until n(6)] = s[n(0) until n(5)];",
+        "var [2]i32 b = [0, 1]; let []mut i32 u = @b; u[0] = id(u[1]);",
+    ] {
+        accepts(&format!("{helpers}fn f([]mut i32 s) {{ {body} }}"));
+    }
+    // A value that changes the slice still conflicts with the write.
+    rejects(
+        &format!("{helpers}fn f([]mut i32 s) {{ s[0] = put(s); }}"),
+        "cannot borrow `s` exclusively (`&mut`) while `s[0]` is borrowed",
+        &[
+            "`s[0]` is reserved here for an assignment through it",
+            "so `s` can't be borrowed exclusively here: `put` writes `s[_]`",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn a_temporary_walked_by_reference_is_named_as_such() {
+    rejects(
+        "fn mk(i32 v) -> [3]i32 { return [v, v, v]; }\n\
+         fn f(bool c) -> i32 { var i32 z = 0; var &i32 keep = @z; \
+         if c { for &i32 x in mk(7) { keep = x; } } return keep; }",
+        "a reference into a temporary value is used after the value ends; store the value in \
+         a variable declared where the reference is used",
+        &[
+            "a temporary value is borrowed here",
+            "the temporary value ends here",
+            "but the reference is used again here",
+        ],
+    );
+}
+
+#[test]
+fn known_false_positive_a_loop_reference_stored_into_the_caller() {
+    // Each iteration borrows `a[_]` with a runtime index, and the
+    // reference stored through `out` stays live in the caller: the next
+    // iteration's borrow conflicts with it, though they are different
+    // elements. With a local, the store is dead by the next iteration.
+    rejects(
+        "fn stash(&mut &mut i32 out, []mut i32 a) { for &mut i32 x in a { out = x; } }",
+        "cannot borrow `a[_]` exclusively (`&mut`) while it is already borrowed exclusively",
+        &[
+            "`a[_]` is borrowed exclusively (`&mut`) here",
+            "so it can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+    accepts(
+        "fn f([]mut i32 a) { var i32 z = 0; var &mut i32 keep = @z; \
+         for &mut i32 x in a { keep = x; } keep = 7; }",
+    );
+}
+
+// ── Range places ────────────────────────────────────────────────────────────
+//
+// A copy, a comparison or a loop over a range reads and writes its elements
+// one by one: it conflicts with loans of them, and of nothing else.
+
+#[test]
+fn copies_write_the_target_and_read_the_value() {
+    accepts(&main_with(
+        "var [4]i32 b = a; b[0 to last] = a[last to 0]; a[0 until 2] = a[2 until 4]; \
+         let []mut i32 s = @a; s[0 until 3] = s[1 to last];",
+    ));
+    // A view of other elements stays usable.
+    accepts(&main_with(
+        "let []i32 p = @a[0 until 2]; var [2]i32 b = [0, 0]; b[0 to last] = a[2 to last]; \
+         let i32 v = p[0];",
+    ));
+    rejects(
+        &main_with(
+            "let []i32 p = @a; var [4]i32 b = a; a[0 to last] = b[last to 0]; let i32 v = p[0];",
+        ),
+        "cannot write `a[_]` while `a` is borrowed",
+        &[
+            "`a` is borrowed here",
+            "so `a[_]` can't be written here",
+            USED_AGAIN,
+        ],
+    );
+    rejects(
+        &main_with(
+            "var [4]i32 b = a; let []mut i32 p = @a; b[0 to last] = a[last to 0]; p[0] = 1;",
+        ),
+        "cannot read `a[_]` while `a` is borrowed exclusively (`&mut`)",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here",
+            "so `a[_]` can't be read here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn comparisons_and_loops_over_ranges_read_their_elements() {
+    accepts(&main_with(
+        "let []i32 p = @a; if a[0 until 2] == p[last to 2] { x = 2; } \
+         for i32 v in a[last to 0] { x = v; } let i32 w = p[0];",
+    ));
+    rejects(
+        &main_with("let []mut i32 p = @a; if a[0 until 2] == a[last to 2] { x = 2; } p[0] = 1;"),
+        "cannot read `a[_]` while `a` is borrowed exclusively (`&mut`)",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here",
+            "so `a[_]` can't be read here",
+            USED_AGAIN,
+        ],
+    );
+    // A loop over a range borrows the range for the whole loop.
+    rejects(
+        &main_with("for &mut i32 v in a[last to 0] { a[0] = 1; v = 2; }"),
+        "cannot write `a[0]` while `a` is borrowed exclusively (`&mut`)",
+        &[
+            "`a` is borrowed exclusively (`&mut`) here, for the whole loop",
+            "so `a[0]` can't be written here",
+        ],
+    );
+}
+
+// ── Strings ─────────────────────────────────────────────────────────────────
+//
+// A string literal is static data: no loan, so it outlives everything. A
+// cut of a `str` reborrows the text the `str` refers to.
+
+#[test]
+fn literals_are_static_and_cuts_borrow_their_text() {
+    accepts("fn f() -> str { return \"static\"; }");
+    accepts("fn f() -> []u8 { let []u8 b = \"bytes\"; return b; }");
+    accepts("fn f(str s) -> str { return @s[1 to last]; }");
+    accepts(
+        "fn first(str s) -> str { return @s[0 until 1]; }\n\
+         fn f() -> str { return first(\"text\"); }",
+    );
+    // A `[N]u8` from a literal is a local copy: returning a view of it
+    // returns a view of the local.
+    rejects(
+        "fn f() -> []u8 { let [4]u8 tag = \"RIFF\"; return @tag; }",
+        "cannot return a reference to `tag`: it is a local variable and ends with the \
+         function; return its value instead",
+        &["`tag` is borrowed here", "and returned here"],
+    );
+}
+
+/// A copy reads its source while it writes its destination: a view of the
+/// destination that ends at the copy still conflicts, rather than letting
+/// the two ranges overlap in one `memcpy`.
+#[test]
+fn a_copy_conflicts_with_a_view_of_its_destination_ending_there() {
+    rejects(
+        "fn f() { var [5]i32 a = [1, 2, 3, 4, 5]; let []i32 p = @a; \
+         a[1 until 4] = p[0 until 3]; }",
+        "cannot write `a[1 until 4]` while `a` is borrowed",
+        &[
+            "`a` is borrowed here",
+            "so `a[1 until 4]` can't be written here",
+        ],
+    );
+    rejects(
+        "fn f() { var [5]i32 a = [1, 2, 3, 4, 5]; let []i32 p = @a[1 to last]; \
+         a[0 until 3] = p[0 until 3]; }",
+        "cannot write `a[0 until 3]` while `a[1 until 5]` is borrowed",
+        &[
+            "`a[1 until 5]` is borrowed here",
+            "so `a[0 until 3]` can't be written here",
+        ],
+    );
+    // A view of another array is no conflict.
+    accepts(
+        "fn f() { var [5]i32 a = [1, 2, 3, 4, 5]; let [5]i32 b = a; let []i32 p = @b; \
+         a[1 until 4] = p[0 until 3]; }",
+    );
+}
+
+/// An index into a view of a range counts from the range's start, also
+/// when the loan of the view and the index are put together: `s[0][1]` of
+/// `@a[1 until 2]` is `a[1][1]`, not `a[0][1]`.
+#[test]
+fn an_index_into_a_view_of_a_range_counts_from_its_start() {
+    let array = "let i32 local = 5; \
+                 let [2][2]&i32 a = [[@0x10, @0x10], [@0x10, @local]]; \
+                 let [][2]&i32 s = @a[1 until 2];";
+    rejects(
+        &format!("fn f() -> &i32 {{ {array} return s[0][1]; }}"),
+        "cannot return a reference to `local`: it is a local variable and ends with the \
+         function; return its value instead",
+        &["`local` is borrowed here", "and returned here"],
+    );
+    accepts_newly(
+        "index_into_a_view_of_a_range",
+        &format!("fn f() -> &i32 {{ {array} return s[0][0]; }}"),
+    );
+}
+
+/// The length of a view is a number: it carries no loan.
+#[test]
+fn the_length_of_a_view_carries_no_loan() {
+    accepts("fn g([3]i32 a) -> usize { let []i32 s = @a; return s.length; }");
+}
+
+/// The length of an array behind a pointer or reference is a constant,
+/// but still reads the pointer: it must be initialized.
+#[test]
+fn an_array_length_reads_the_pointer_to_the_array() {
+    for (ty, length) in [("*[3]u8", "(*p).length"), ("&[3]u8", "p.length")] {
+        let error = first_error(&format!("fn f() {{ var {ty} p; let usize n = {length}; }}"));
+        let message = error.to_string();
+        assert!(
+            message.ends_with("local `p` may be used before it is initialized"),
+            "{message}"
+        );
+    }
+    // Only the pointer: the array may be borrowed exclusively meanwhile,
+    // as for the length of a slice.
+    for ty in ["&mut [3]i32", "[]mut i32"] {
+        accepts(&format!(
+            "fn f({ty} p) -> usize {{ let &mut i32 r = @p[0]; let usize n = p.length; r = 7; return n; }}"
+        ));
+    }
+    // And still a constant bound.
+    accepts(
+        "fn f(&mut [4]i32 p) { let []mut i32 a = @p[0 until 2]; \
+         let []mut i32 b = @p[2 until p.length]; a[0] = 1; b[0] = 2; }",
+    );
 }
