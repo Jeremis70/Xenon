@@ -209,6 +209,15 @@ pub struct Expr {
 }
 
 impl Expr {
+    /// The value of an integer literal, or of an array's length.
+    pub fn as_int(&self) -> Option<&BigInt> {
+        match &self.kind {
+            ExprKind::Literal(Literal::Int(value))
+            | ExprKind::ArrayLength { length: value, .. } => Some(value),
+            _ => None,
+        }
+    }
+
     /// Returns `true` if the expression denotes a memory location rather
     /// than a value.
     pub fn is_place(&self) -> bool {
@@ -296,6 +305,11 @@ pub enum ExprKind {
     /// bare `last` bound of a range is 0 of none, so that the range is
     /// empty there rather than a trap.
     LastIndex { or_zero: bool },
+    /// The length of an array reached through `pointer`, a `usize`: a
+    /// constant ([`Expr::as_int`]), as the array's type gives it, but the
+    /// pointer is read first, so it must be initialized. What it points to
+    /// is neither read nor borrowed.
+    ArrayLength { pointer: Box<Expr>, length: BigInt },
     /// Builds a struct, the expression's type, from all of its fields.
     ///
     /// Each value is paired with the index of its field. The values are in

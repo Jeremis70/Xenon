@@ -574,12 +574,11 @@ fn static_path(place: &Expr) -> Option<(BindingId, Vec<Option<u32>>)> {
 
 fn static_index(expr: &Expr) -> Option<u32> {
     match &expr.kind {
-        ExprKind::Literal(crate::middle::thir::Literal::Int(value)) => u32::try_from(value).ok(),
         ExprKind::Cast {
             kind: crate::middle::ops::CastKind::IntToInt,
             operand,
         } => static_index(operand),
-        _ => None,
+        _ => u32::try_from(expr.as_int()?).ok(),
     }
 }
 

@@ -612,7 +612,10 @@ impl Cx<'_> {
             // Raw pointers carry no loans, nor does the length of a view.
             Rvalue::AddressOf(IndirectionKind::Pointer, ..)
             | Rvalue::Cast(_, _, Type::Pointer(..))
-            | Rvalue::Cast(crate::middle::ops::CastKind::SliceLength, ..) => Tree::new(),
+            | Rvalue::Cast(
+                crate::middle::ops::CastKind::SliceLength | crate::middle::ops::CastKind::PtrToInt,
+                ..,
+            ) => Tree::new(),
             Rvalue::Aggregate(kind, operands) => {
                 let mut value = Tree::new();
                 for (index, operand) in operands.iter().enumerate() {

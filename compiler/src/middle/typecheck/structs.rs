@@ -253,7 +253,17 @@ impl FnCtxt<'_, '_> {
                 // call, or an index with its bounds check. Then the length
                 // is read from a view of it.
                 if plain_path(&base) {
-                    return Ok(Some(self.int_literal((*len).into(), Type::USize, span)?));
+                    let Some(pointer) = pointer_followed(&base) else {
+                        return Ok(Some(self.int_literal((*len).into(), Type::USize, span)?));
+                    };
+                    return Ok(Some(Expr {
+                        kind: ExprKind::ArrayLength {
+                            pointer: Box::new(pointer.clone()),
+                            length: (*len).into(),
+                        },
+                        ty: Type::USize,
+                        span,
+                    }));
                 }
                 let elem = base.ty.elem_ty().cloned().expect("an array");
                 let view = Type::slice(elem, Mutability::Not);
@@ -592,6 +602,15 @@ fn not_called(name: &str, ty: &StructTy, span: Span) -> SemanticError {
         name: name.to_owned(),
         ty: ty.name.to_string(),
         span,
+    }
+}
+
+/// The last pointer or reference the plain path `expr` goes through.
+fn pointer_followed(expr: &Expr) -> Option<&Expr> {
+    match &expr.kind {
+        ExprKind::Deref(pointer) => Some(pointer),
+        ExprKind::Field { base, .. } => pointer_followed(base),
+        _ => None,
     }
 }
 
