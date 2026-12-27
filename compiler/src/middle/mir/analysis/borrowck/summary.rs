@@ -27,8 +27,8 @@ use crate::types::{StructTable, Type};
 use super::super::dataflow::iterate_to_fixpoint;
 use super::BorrowMode;
 use super::access::accesses;
-use super::holds::{Cx, HoldsAnalysis, LoanSet};
-use super::loans::Loans;
+use super::holds::{Cx, HoldsAnalysis};
+use super::loans::{LoanId, Loans};
 use super::places::{Depth, Elem, LoanPlace, Path, may_receive_references};
 
 /// How a function uses part of what a parameter refers to.
@@ -42,19 +42,53 @@ pub(super) enum Use {
 /// below the reference, the empty path being the whole target.
 pub(super) type Uses = BTreeMap<Vec<Elem>, Use>;
 
+/// Where a reference a callee makes or passes on comes from.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) enum Origin {
+    /// It may point into the part at this path of a reference parameter's
+    /// target: everything below that path, behind references too. The
+    /// empty path for the whole target, or for a parameter of another type,
+    /// whose loans are all carried.
+    Into(Path),
+    /// It is a copy of a shared view stored in the part at this path of a
+    /// reference parameter's target, or was made through one: it points
+    /// where that view does, not into the target.
+    Held(Path),
+}
+
+/// A reference a callee makes from, or finds in, one of its arguments.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Carried {
+    /// The parameter, by position.
+    pub param: usize,
+    pub origin: Origin,
+}
+
+impl Carried {
+    /// The part of the parameter's target it comes from.
+    pub fn path(&self) -> &Path {
+        match &self.origin {
+            Origin::Into(path) | Origin::Held(path) => path,
+        }
+    }
+
+    /// Anything the parameter `param` leads to.
+    fn whole(param: usize) -> Self {
+        Self {
+            param,
+            origin: Origin::Into(Path::new()),
+        }
+    }
+}
+
 /// A reference a function's result may hold, and where it may point.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub(super) struct Returned {
     /// The part of the result that may hold it: the empty path for a
     /// returned reference, a field's path for a returned view.
     pub result: Path,
-    /// The parameter, by position, whose loans it may carry.
-    pub param: usize,
-    /// For a reference parameter, the part of its target the reference
-    /// may point into: everything below that path, behind references too.
-    /// Empty for the whole target, or for a parameter of another type,
-    /// whose loans are all carried.
-    pub target: Path,
+    /// What it is made from.
+    pub from: Carried,
 }
 
 /// What a function may do with the references its arguments carry.
@@ -64,9 +98,9 @@ pub(in crate::middle::mir::analysis) struct FnSummary {
     /// parameters live while it is used, narrowed to the part of each
     /// target it may point into.
     pub(super) returns_from: BTreeSet<Returned>,
-    /// For each parameter, by position, the parameters whose references
-    /// the callee may store in what that parameter refers to.
-    pub(super) stores_into: Vec<BTreeSet<usize>>,
+    /// For each parameter, by position, the references the callee may store
+    /// in what that parameter refers to.
+    pub(super) stores_into: Vec<BTreeSet<Carried>>,
     /// For each parameter, by position, the parts of its target the callee
     /// may read or write: only read, for a `&T`. A call narrows a reference
     /// argument to them.
@@ -91,7 +125,8 @@ impl FnSummary {
     ///
     /// With `has_checked_body`, not of itself: the borrow check of the
     /// callee rejects storing into a parameter's target a reference that
-    /// points into that same target. A callee without a body may do it.
+    /// points into that same target. It may still move a view stored there to
+    /// another part. A callee without a body may do both.
     pub fn conservative(sig: &FnSig, structs: &StructTable, has_checked_body: bool) -> Self {
         let views: BTreeSet<usize> = sig
             .inputs
@@ -105,8 +140,7 @@ impl FnSummary {
                 .iter()
                 .map(|param| Returned {
                     result: Path::new(),
-                    param: *param,
-                    target: Path::new(),
+                    from: Carried::whole(*param),
                 })
                 .collect()
         } else {
@@ -120,8 +154,14 @@ impl FnSummary {
                 if may_receive_references(ty, structs) {
                     views
                         .iter()
-                        .copied()
-                        .filter(|other| !has_checked_body || *other != index)
+                        .map(|&other| Carried {
+                            param: other,
+                            origin: if has_checked_body && other == index {
+                                Origin::Held(Path::new())
+                            } else {
+                                Origin::Into(Path::new())
+                            },
+                        })
                         .collect()
                 } else {
                     BTreeSet::new()
@@ -140,7 +180,7 @@ impl FnSummary {
         let before = self.clone();
         self.returns_from.extend(other.returns_from.iter().cloned());
         for (into, from) in self.stores_into.iter_mut().zip(&other.stores_into) {
-            into.extend(from.iter().copied());
+            into.extend(from.iter().cloned());
         }
         for (into, from) in self.uses.iter_mut().zip(&other.uses) {
             for (path, used) in from {
@@ -221,15 +261,45 @@ fn infer(
         position(local).filter(|_| matches!(body.local_decls()[local].ty, Type::Reference(..)))
     };
     let aliases = &loans.aliases;
-    // The parameters whose memory the loans of `set` point into.
-    let params_in = |set: &LoanSet| -> Vec<usize> {
-        set.iter()
-            .filter_map(|id| {
-                let loan = &loans.loans[*id];
-                let into_target = loan.param || !loan.place.is_direct();
-                position(loan.place.local).filter(|_| into_target)
-            })
-            .collect()
+    // What a loan says a reference is made from, if it is the caller's. A
+    // loan behind a `&` says nothing: the loans of that `&` do.
+    let carried = |id: LoanId| -> Option<Carried> {
+        let loan = &loans.loans[id];
+        if loan.behind_shared {
+            return None;
+        }
+        let into_target = loan.param || !loan.place.is_direct();
+        // A loan made through an alias of a reference parameter, like the
+        // copy indexing makes, borrows its target too.
+        let alias = aliases.get(&loan.place.local);
+        let param = position(loan.place.local)
+            .filter(|_| into_target)
+            .or(alias.map(|(index, _)| *index))?;
+        // The part of a reference parameter's target the loan borrows, up
+        // to the next reference: taking `@b.items` touches `b.items`, and
+        // `@b.items[0]` its elements.
+        let base = alias.map_or(&[][..], |(_, base)| &base[..]);
+        let target = match loan.place.elems.split_first() {
+            Some((Elem::Deref, rest))
+                if ref_param(loan.place.local).is_some() || alias.is_some() =>
+            {
+                super::places::fold(
+                    base.iter()
+                        .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
+                        .copied(),
+                )
+            }
+            _ => Path::new(),
+        };
+        let target = cx.key(&target);
+        Some(Carried {
+            param,
+            origin: if loan.held {
+                Origin::Held(target)
+            } else {
+                Origin::Into(target)
+            },
+        })
     };
     let mut summary = FnSummary::empty(params.len());
     for (block, data) in body.basic_blocks().iter_enumerated() {
@@ -294,44 +364,30 @@ fn infer(
         }
         if let TerminatorKind::Return = data.terminator.kind {
             for (result, set) in state.tree(RETURN_PLACE).iter() {
-                for id in set {
-                    let loan = &loans.loans[*id];
-                    let into_target = loan.param || !loan.place.is_direct();
-                    // A loan made through an alias of a reference parameter,
-                    // like the copy indexing makes, borrows its target too.
-                    let alias = aliases.get(&loan.place.local);
-                    let Some(param) = position(loan.place.local)
-                        .filter(|_| into_target)
-                        .or(alias.map(|(index, _)| *index))
-                    else {
-                        continue;
-                    };
-                    // The part of a reference parameter's target the loan
-                    // borrows, up to the next reference: taking `@b.items`
-                    // touches `b.items`, and `@b.items[0]` its elements.
-                    let base = alias.map_or(&[][..], |(_, base)| &base[..]);
-                    let target = match loan.place.elems.split_first() {
-                        Some((Elem::Deref, rest))
-                            if ref_param(loan.place.local).is_some() || alias.is_some() =>
-                        {
-                            super::places::fold(
-                                base.iter()
-                                    .chain(rest.iter().take_while(|elem| **elem != Elem::Deref))
-                                    .copied(),
-                            )
-                        }
-                        _ => Path::new(),
-                    };
-                    summary.returns_from.insert(Returned {
-                        result: cx.key(result),
-                        param,
-                        target: cx.key(&target),
-                    });
-                }
+                let result = cx.key(result);
+                summary
+                    .returns_from
+                    .extend(
+                        set.iter()
+                            .filter_map(|id| carried(*id))
+                            .map(|from| Returned {
+                                result: result.clone(),
+                                from,
+                            }),
+                    );
             }
             for (index, param) in params.iter().enumerate() {
                 if let Some(stored) = state.callers.get(param) {
-                    summary.stores_into[index].extend(params_in(stored));
+                    summary.stores_into[index].extend(
+                        stored
+                            .iter()
+                            .filter_map(|id| carried(*id))
+                            // Stored references are not narrowed.
+                            .map(|from| match from.origin {
+                                Origin::Into(_) => Carried::whole(from.param),
+                                Origin::Held(_) => from,
+                            }),
+                    );
                 }
             }
         }

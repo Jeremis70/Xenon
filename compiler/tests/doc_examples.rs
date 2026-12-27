@@ -283,6 +283,10 @@ const NEWLY_ACCEPTED: &[(&str, &str)] = &[
         "b.items = other;   // fine: `c` only points into `b.count`",
         "`count_ref` can only return `@self.count`, disjoint from `b.items`",
     ),
+    (
+        "let str b = l.word();   // fine: `a` points into the text, not into `l`",
+        "`word` returns a copy of `l.src`: `a` borrows the text, a literal",
+    ),
 ];
 
 /// Runs `xenonc check` on `program`: `Ok` if it compiles, otherwise its

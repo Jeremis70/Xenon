@@ -36,7 +36,7 @@ use super::BorrowMode;
 use super::live::LivePaths;
 use super::loans::{LoanId, LoanKind, LoanSite, Loans, RVALUE, reborrow_plan, rvalue_operands};
 use super::places::{Elem, LoanPlace, Path, field_count, path_ty, paths_overlap};
-use super::summary::FnSummary;
+use super::summary::{Carried, FnSummary, Origin};
 
 /// A set of loans.
 pub(super) type LoanSet = BTreeSet<LoanId>;
@@ -291,6 +291,9 @@ pub(super) enum Memory {
     /// The caller's memory, reached through a parameter: for a reference
     /// parameter, the part of its target at a path.
     Caller(Local, Path),
+    /// What the shared view stored at a path of a reference parameter's
+    /// target refers to, or anything behind it: never written.
+    Viewed(Local, Path),
 }
 
 /// Where a place is.
@@ -299,7 +302,8 @@ pub(super) enum Source {
     Storage(Local, Path),
     /// Behind references.
     Through {
-        /// The loans of every reference followed to reach it.
+        /// The loans of every reference followed to reach it, from the last
+        /// `&` on: what is behind a `&` depends on that `&` alone.
         chain: LoanSet,
         /// The loans of the last reference followed: the place lies in the
         /// memory they point into.
@@ -365,7 +369,11 @@ impl Cx<'_> {
                         .take_while(|elem| **elem != Elem::Deref)
                         .copied()
                         .collect();
-                    Some(Memory::Caller(loan.place.local, self.key(&path)))
+                    Some(if loan.held {
+                        Memory::Viewed(loan.place.local, path)
+                    } else {
+                        Memory::Caller(loan.place.local, self.key(&path))
+                    })
                 } else {
                     // A loan through references lies in memory their own
                     // loans, carried along in `set`, point into.
@@ -400,7 +408,7 @@ impl Cx<'_> {
                 if deep {
                     let stored = match &memory {
                         Memory::Local(local, path) => holds.read(*local, path),
-                        Memory::Caller(param, _) => {
+                        Memory::Caller(param, _) | Memory::Viewed(param, _) => {
                             holds.callers.get(param).cloned().unwrap_or_default()
                         }
                     };
@@ -431,24 +439,44 @@ impl Cx<'_> {
                     }
                 }
                 Memory::Caller(param, path) => {
-                    // A reference loaded from the caller's memory points
-                    // into it: the parameter loan, narrowed to the part it
-                    // is loaded from, or to the longest part around it
-                    // that has a narrowed loan.
                     let full = if deep {
                         path
                     } else {
                         self.key(&[path.as_slice(), below].concat())
                     };
-                    let mut set: LoanSet = self
-                        .loans
-                        .params
-                        .get(&param)
-                        .map(|loan| self.loans.narrowest(*loan, &full))
-                        .into_iter()
-                        .collect();
-                    set.extend(holds.callers.get(&param).into_iter().flatten().copied());
-                    add_at(&mut loaded, Path::new(), set);
+                    // A shared view stored in the caller's memory is copied
+                    // as it is: its held loan. Any other reference stored
+                    // there points somewhere behind it: the deep twin of
+                    // the parameter loan, narrowed to the part it is loaded
+                    // from, or to the longest part around it that has a
+                    // narrowed loan. Deep, as a path below what it points
+                    // to is not one below that part.
+                    let mut found = false;
+                    if let Some(loan) = self.loans.params.get(&param) {
+                        let behind =
+                            |path: &[Elem]| self.loans.deep(self.loans.narrowest(*loan, path));
+                        if !deep && self.mode == BorrowMode::Places {
+                            for (rest, held) in self.loans.views_under(param, &full) {
+                                let whole = [full.as_slice(), rest].concat();
+                                let loan = held.unwrap_or_else(|| behind(&whole));
+                                add_at(&mut loaded, rest.to_vec(), [loan]);
+                                found = true;
+                            }
+                        }
+                        if !found {
+                            add_at(&mut loaded, Path::new(), [behind(&full)]);
+                        }
+                    }
+                    let stored = holds.callers.get(&param).into_iter().flatten();
+                    add_at(&mut loaded, Path::new(), stored.copied());
+                }
+                Memory::Viewed(param, path) => {
+                    // Behind a view is still behind that view.
+                    let held = self.loans.held(param, &path);
+                    let held = held.map(|loan| self.loans.deep(loan));
+                    let stored = holds.callers.get(&param).into_iter().flatten();
+                    let all = held.into_iter().chain(stored.copied());
+                    add_at(&mut loaded, Path::new(), all);
                 }
             }
         }
@@ -478,9 +506,9 @@ impl Cx<'_> {
                 local: place.local,
                 projection: place.projection[..index].to_vec(),
             };
-            if !matches!(self.place_ty(&prefix), Some(Type::Reference(..))) {
+            let Some(Type::Reference(_, mutability)) = self.place_ty(&prefix) else {
                 return Source::Raw;
-            }
+            };
             // Only the reference followed is read, not the rest of what
             // holds it.
             let between = &fold(&place.projection[start..index])[..];
@@ -488,6 +516,11 @@ impl Cx<'_> {
                 None => self.read(holds, place.local, between),
                 Some(previous) => flat(&self.load(holds, previous, between)),
             };
+            // A `&` could be copied out and followed on its own: what is
+            // behind it does not depend on how it was reached.
+            if self.mode == BorrowMode::Places && !mutability.is_mut() {
+                chain.clear();
+            }
             chain.extend(level.iter().copied());
             last = Some(level);
             start = index + 1;
@@ -568,7 +601,10 @@ impl Cx<'_> {
                 let loan = &self.loans.loans[id];
                 match &exact {
                     Some(path)
-                        if loan.param && loan.narrows.is_none() && loan.place.local == param =>
+                        if loan.param
+                            && !loan.held
+                            && loan.narrows.is_none()
+                            && loan.place.local == param =>
                     {
                         match self.loans.narrowed(id, path) {
                             Some(narrowed) if single => narrowed,
@@ -751,7 +787,7 @@ impl Cx<'_> {
                         holds.add(local, at, set.iter().copied());
                     }
                 }
-                Memory::Caller(param, _) => {
+                Memory::Caller(param, _) | Memory::Viewed(param, _) => {
                     holds.callers.entry(param).or_default().extend(flat(value))
                 }
             }
@@ -765,7 +801,9 @@ impl Cx<'_> {
     /// Not a `&T`: nothing is written through one, whatever it holds.
     fn writes_through(&self, id: LoanId) -> bool {
         let loan = &self.loans.loans[id];
-        if loan.param {
+        if loan.held {
+            false
+        } else if loan.param {
             self.body.local_decls()[loan.place.local]
                 .ty
                 .contains_mut_reference(self.structs)
@@ -802,48 +840,84 @@ impl Cx<'_> {
         let Some(summary) = self.summaries.get(&func) else {
             return;
         };
+        // What the callee stores is read before any store: a view it stored
+        // earlier is a source of its own in the summary.
+        let before = holds.clone();
         for (index, sources) in summary.stores_into.iter().enumerate() {
             let Some(into) = values.get(index) else {
                 continue;
             };
-            // The callee may store anything its arguments reach, anywhere
-            // its argument reaches: both are deep.
-            let mut stored = LoanSet::new();
-            for source in sources {
-                stored.extend(values.get(*source).into_iter().flatten().copied());
-            }
+            // The callee may store it anywhere its argument reaches.
+            let stored = self.carried_all(&before, &values, args, sources);
             let into = self.deep_set(into);
-            self.store(holds, &into, &[], &root(self.deep_set(&stored)));
+            self.store(holds, &into, &[], &root(stored));
         }
         let mut result = Tree::new();
         if self.holds_view(destination) {
             for returned in &summary.returns_from {
-                let (Some(value), Some(arg)) =
-                    (values.get(returned.param), args.get(returned.param))
-                else {
-                    continue;
-                };
-                // A loan borrowing exactly what the argument refers to is
-                // narrowed to the part the result may point into; any
-                // other, like the loans of references followed to reach
-                // it, is carried whole.
-                let pointees = self.loans.pointees(arg);
-                let target = self.key(&returned.target);
-                // Either way the result points somewhere in what the loan
-                // borrows, maybe behind a reference there: it is deep.
-                let carried = value.iter().map(|id| {
-                    let loan = &self.loans.loans[*id];
-                    let narrowed = if pointees.contains(&loan.place) && !loan.deep {
-                        self.loans.narrowed(*id, &target).unwrap_or(*id)
-                    } else {
-                        *id
-                    };
-                    self.loans.deep(narrowed)
-                });
+                let carried = self.carried(holds, &values, args, &returned.from);
                 add_at(&mut result, self.key(&returned.result), carried);
             }
         }
         self.write(holds, destination, result);
+    }
+
+    /// The loans of every reference of `sources`, see [`Self::carried`].
+    pub fn carried_all(
+        &self,
+        holds: &Holds,
+        values: &[LoanSet],
+        args: &[Operand],
+        sources: &BTreeSet<Carried>,
+    ) -> LoanSet {
+        sources
+            .iter()
+            .flat_map(|from| self.carried(holds, values, args, from))
+            .collect()
+    }
+
+    /// The loans of a reference a callee makes from its argument as `from`
+    /// says, given the values of the arguments `args`. All are deep: the
+    /// reference points somewhere in what they borrow, maybe behind a
+    /// reference there.
+    fn carried(
+        &self,
+        holds: &Holds,
+        values: &[LoanSet],
+        args: &[Operand],
+        from: &Carried,
+    ) -> LoanSet {
+        let (Some(value), Some(arg)) = (values.get(from.param), args.get(from.param)) else {
+            return LoanSet::new();
+        };
+        let mut carried = LoanSet::new();
+        let path = from.path();
+        if let Origin::Held(path) = &from.origin {
+            // A copy of a view stored there: what that view carries.
+            carried = self.deep_set(&flat(&self.load(holds, value, path)));
+            // Known only if the argument is known to point at one place.
+            // Otherwise the reference counts as one into the argument too.
+            let known = !value.iter().any(|id| self.loans.loans[*id].deep)
+                && !self.targets(value).is_empty();
+            if known {
+                return carried;
+            }
+        }
+        // A loan borrowing exactly what the argument refers to is narrowed
+        // to the part the reference may point into; any other, like the
+        // loans of references followed to reach it, is carried whole.
+        let pointees = self.loans.pointees(arg);
+        let target = self.key(path);
+        carried.extend(value.iter().map(|id| {
+            let loan = &self.loans.loans[*id];
+            let narrowed = if pointees.contains(&loan.place) && !loan.deep {
+                self.loans.narrowed(*id, &target).unwrap_or(*id)
+            } else {
+                *id
+            };
+            self.loans.deep(narrowed)
+        }));
+        carried
     }
 
     /// The loans live when the parts `live` are: what they carry, and what
@@ -877,7 +951,7 @@ impl Cx<'_> {
             for memory in pending {
                 match memory {
                     Memory::Local(local, path) => set.extend(holds.read(local, &path)),
-                    Memory::Caller(param, _) => {
+                    Memory::Caller(param, _) | Memory::Viewed(param, _) => {
                         set.extend(holds.callers.get(&param).into_iter().flatten().copied());
                     }
                 }

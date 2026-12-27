@@ -89,6 +89,23 @@
 //!   parameter's, narrowed to the exact path of a place behind that
 //!   parameter alone.
 //!
+//! - **Behind a `&`.** A reference made behind a `&` (`@(*(*p).src)[i]`)
+//!   carries the loans of that `&` only, not those of the references
+//!   followed to reach it, and its own loan conflicts with nothing. Sound
+//!   because a `&` can be copied out and followed on its own: nothing done
+//!   to the places leading to it changes or ends what it refers to, which
+//!   its own loans protect. Behind a `&mut` the whole way counts.
+//!
+//! - **Held views.** A copy of a shared view stored in a reference
+//!   parameter's target carries the parameter's *held* loan for that path
+//!   ([`loans`]), and a summary passes it on as [`summary::Origin::Held`]:
+//!   the caller replaces it by what the view carries there at the call,
+//!   and what the callee may have stored there. That is exact for a shared
+//!   view in a field (a `&`, `[]T` or `str`) that leads to no `&mut`. A
+//!   copy of any other reference, one behind another reference, or in an
+//!   array, carries the parameter loan itself, and an argument not known to
+//!   point at one place gives the result its own loans too.
+//!
 //! - **Result summaries.** [`summary::Returned`] records every reference a
 //!   result may hold, joined over every `return` of the body and every
 //!   round of the least fixed point: a loan of a parameter's target at the
@@ -658,7 +675,7 @@ impl Checker<'_, '_> {
         at: At<'_>,
     ) -> Option<(LoanPlace, bool, Option<Use>)> {
         let loan = &self.cx.loans.loans[loan_id];
-        if loan.param || access.kind == AccessKind::Activate(loan_id) {
+        if loan.never_conflicts() || access.kind == AccessKind::Activate(loan_id) {
             return None;
         }
         let exclusive = loan.kind == LoanKind::Mut && !self.is_reserved(loan_id, at);
@@ -888,7 +905,7 @@ impl Checker<'_, '_> {
             };
             let into_itself = value.iter().any(|id| {
                 let loan = &self.cx.loans.loans[*id];
-                !loan.param && loan.place.local == param && !loan.place.is_direct()
+                !loan.never_conflicts() && loan.place.local == param && !loan.place.is_direct()
             });
             if into_itself {
                 let kind = AnalysisErrorKind::SelfReference {
@@ -989,13 +1006,15 @@ impl Checker<'_, '_> {
                 let Memory::Caller(param, _) = memory else {
                     continue;
                 };
-                let into_itself = sources
+                let into_itself = self
+                    .cx
+                    .carried_all(holds, &values, args, sources)
                     .iter()
-                    .filter_map(|source| values.get(*source))
-                    .flatten()
                     .any(|id| {
                         let loan = &self.cx.loans.loans[*id];
-                        !loan.param && loan.place.local == param && !loan.place.is_direct()
+                        !loan.never_conflicts()
+                            && loan.place.local == param
+                            && !loan.place.is_direct()
                     });
                 if into_itself {
                     let kind = AnalysisErrorKind::SelfReference {
