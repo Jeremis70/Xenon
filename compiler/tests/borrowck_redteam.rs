@@ -25,6 +25,9 @@
 //! A fourth, found with the views a callee moves within one argument: the
 //! summary of an exported function said a parameter's own views come from
 //! behind it, which is false of a parameter passed by value.
+//!
+//! A fifth: a `&mut` a call had returned counted as still reserved for that
+//! call when it was only reached through a reference to it.
 
 use xenonc::middle::mir::analysis::{BorrowMode, analyze_program_with_mode};
 use xenonc::middle::mir::{MirProgram, build_mir};
@@ -488,5 +491,30 @@ fn storing_a_value_in_a_loop_ends() {
     for mode in [BorrowMode::Places, BorrowMode::Whole] {
         let checked = analyze_program_with_mode(&mut built(&src), &TARGET, mode);
         assert!(checked.is_ok(), "rejected in {mode:?}: {checked:?}");
+    }
+}
+
+// ── A `&mut` made by a call, reached through a reference to it ───────────────
+
+/// The `&mut` a call takes of its argument is reserved until the call, and
+/// allows reads until then. `w` holds that borrow after the call; found
+/// only through `@w`, it still counted as reserved, so the callee got a
+/// `&mut` and a `&` to `v` at once.
+#[test]
+fn a_mut_returned_by_a_call_is_exclusive_behind_a_reference() {
+    let items = "struct Q { i32 k; } struct W { &mut Q q; } \
+                 fn same(&mut Q p) -> &mut Q { return p; } \
+                 fn both(&mut &mut Q p, &Q o) { p.k = 9; use_i(o.k); } \
+                 fn held(&mut W p, &Q o) { p.q.k = 9; use_i(o.k); }";
+    for body in [
+        "var &mut Q w = same(@v); both(@w, @v);",
+        "var &mut Q w = same(@v); let &Q o = @v; both(@w, o);",
+        "var W w = W(q = same(@v)); held(@w, @v);",
+        "var &mut Q w = same(@v); let &mut &mut Q ww = @w; let &Q o = @v; \
+         ww.k = 9; use_i(o.k);",
+        "var &mut Q w = same(@v); let &mut &mut Q ww = @w; let i32 k = v.k; ww.k = k;",
+    ] {
+        let src = main_with(items, &format!("var Q v = Q(k = 1); {body}"));
+        rejects(&src, "borrowed exclusively (`&mut`)");
     }
 }

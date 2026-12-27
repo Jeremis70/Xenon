@@ -196,6 +196,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   view held by that argument through a `&mut` the argument also holds. The
   borrow check now assumes it does. No function std exports today takes
   such an argument.
+- The borrow check accepted a use of `v` beside a `&mut` to it that a call
+  had returned, when that `&mut` was only used through a reference: with
+  `var &mut Q w = same(@v);`, `both(@w, @v)` got `v` as `&mut` and as `&`
+  at once. Programs doing this are now rejected.
 - The borrow check followed a reference stored by a call one level short:
   after `link(@pc, @x)` where `link(&mut &mut C cc, &i32 r)` stores `r`
   in `cc.cur`, `x` was not kept borrowed by the `C` that `pc` points to.
