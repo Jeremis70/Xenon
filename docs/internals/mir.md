@@ -68,7 +68,8 @@ A `Body` is one function:
   target type cannot represent the value exactly traps (`LossyCast`). Runtime
   normalization makes that check an explicit `CastLoses` guard, a `bool`
   that never traps, after which the `Cast` is the raw conversion: truncate
-  or extend, round to nearest, or copy the bits.
+  or extend, round to nearest, or copy the bits. The exception is
+  `Truncate`, which keeps the low bits and never traps.
 - **Tuples, structs, and arrays have no operators.** `BinaryOp` is only defined on
   scalars; MIR construction expands their `==` and `!=` (see below).
 

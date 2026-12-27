@@ -1258,7 +1258,7 @@ fn a_method_conflicts_only_with_the_fields_it_reads() {
     };
     accepts(&main("b.first()"));
     rejects(
-        &main("b.read_count() as i32"),
+        &main("i32.checked(b.read_count())"),
         "cannot borrow `b` exclusively (`&mut`) while `b.count` is already borrowed exclusively",
         &[
             "`b.count` is borrowed exclusively (`&mut`) here",
@@ -2391,7 +2391,7 @@ fn a_mut_loop_variable_writes_the_array() {
         "for &mut i32 e in a { e = 0 if e > 2; } x = a[0];",
     ));
     accepts(&main_with(
-        "for &mut i32 e in a with k where e > 1 { e = k as i32; } a[0] = 1;",
+        "for &mut i32 e in a with k where e > 1 { e = i32.checked(k); } a[0] = 1;",
     ));
 }
 

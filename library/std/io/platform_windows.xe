@@ -55,10 +55,10 @@ pub fn write_buffer(i32 fd, []u8 bytes) -> i32 {
     // A file or a pipe takes any bytes.
     let []u8 chunk = @bytes[0 until count];
     var u32 written = 0;
-    if WriteFile(handle, chunk.pointer, chunk.length as u32, @written, @0x0) == 0 {
+    if WriteFile(handle, chunk.pointer, u32.checked(chunk.length), @written, @0x0) == 0 {
         return -1;
     }
-    return written as i32;
+    return i32.checked(written);
 }
 
 /// Writes `bytes`, UTF-8, to `console` as UTF-16, a chunk at a time.
@@ -79,7 +79,7 @@ fn write_console(*u8 console, []u8 bytes) -> i32 {
         while done < step.1 {
             let []u16 pending = @units[done until step.1];
             var u32 written = 0;
-            let i32 ok = WriteConsoleW(console, pending.pointer, pending.length as u32, @written, @0x0);
+            let i32 ok = WriteConsoleW(console, pending.pointer, u32.checked(pending.length), @written, @0x0);
             if ok == 0 or written == 0 {
                 return -1;
             }
@@ -87,5 +87,5 @@ fn write_console(*u8 console, []u8 bytes) -> i32 {
         }
         rest = @rest[step.0 to last];
     }
-    return bytes.length as i32;
+    return i32.checked(bytes.length);
 }

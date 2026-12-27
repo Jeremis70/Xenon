@@ -61,10 +61,15 @@ AST ──typecheck::check_program──▶ THIR ──mir::build_mir──▶ M
   pointers into pointers, and pointers to and from `usize`; any other pair
   is `InvalidCast`. An untyped literal operand takes `T` when its kind
   allows, so `300 as u8` is a range error; other operands get no
-  expectation. Whether a cast needs a runtime check is decided later, on
-  MIR, with the target's widths.
-- **Logical operators** `and`, `or`, and `xor` take `bool` operands and
-  evaluate both sides. MIR lowers them to `BitAnd`, `BitOr`, and `BitXor`.
+  expectation. Between integers, `as` must be lossless at the target's
+  widths (`cast::cannot_trap`). `T.checked(x)` is the same `IntToInt` cast
+  without that condition, and `T.truncate(x)` a `Truncate`: both parse as a
+  method call on the name `T`, which `check_method_call` finds to be a
+  built-in type. A variable or module of that name comes first. Whether a
+  cast needs a runtime check is decided later, on MIR.
+- **Logical operators** `and`, `or`, and `xor` take `bool` operands. MIR
+  lowers `xor` to `BitXor`, and `and` and `or` to branches that evaluate the
+  right side only when it decides.
 - **Places** are bindings, dereferences, and elements (`.N`) of places. A
   binding or tuple element of type `&T` is dereferenced automatically
   wherever it is used.

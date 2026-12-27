@@ -122,6 +122,47 @@ pub enum SemanticError {
         note: Option<&'static str>,
         span: Span,
     },
+    #[error(
+        "`{from} as {to}` may not fit: use `{to}.checked(x)` to trap if it doesn't, or \
+             {truncate} to keep the low {width} bits"
+    )]
+    NarrowingCast {
+        from: Type,
+        to: Type,
+        /// The call that keeps the low bits.
+        truncate: String,
+        width: u32,
+        span: Span,
+    },
+    #[error("`{to}.truncate` would widen `{from}`: {instead}")]
+    WideningTruncate {
+        from: Type,
+        to: Type,
+        /// What to write instead.
+        instead: String,
+        span: Span,
+    },
+    #[error("`{to}.{function}` converts integers, found `{found}`")]
+    IntegerConversion {
+        to: Type,
+        function: &'static str,
+        found: Type,
+        span: Span,
+    },
+    #[error("`{ty}` has no function `{name}`{}", if *has_any {
+        ": it has `checked` and `truncate`"
+    } else {
+        ": only integer types have functions, `checked` and `truncate`"
+    })]
+    UnknownTypeFunction {
+        ty: Type,
+        name: String,
+        /// Whether the type has functions at all.
+        has_any: bool,
+        span: Span,
+    },
+    #[error("{message}")]
+    InvalidTypeName { message: String, span: Span },
     #[error("undefined variable `{name}`")]
     UndefinedVariable { name: String, span: Span },
     #[error("undefined function `{name}`")]
@@ -808,6 +849,11 @@ impl SemanticError {
             | SemanticError::ReturnTypeMismatch { span, .. }
             | SemanticError::InvalidOperands { span, .. }
             | SemanticError::InvalidCast { span, .. }
+            | SemanticError::NarrowingCast { span, .. }
+            | SemanticError::WideningTruncate { span, .. }
+            | SemanticError::IntegerConversion { span, .. }
+            | SemanticError::UnknownTypeFunction { span, .. }
+            | SemanticError::InvalidTypeName { span, .. }
             | SemanticError::UndefinedVariable { span, .. }
             | SemanticError::UndefinedFunction { span, .. }
             | SemanticError::ArgumentCountMismatch { span, .. }

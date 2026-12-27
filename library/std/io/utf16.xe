@@ -53,7 +53,7 @@ pub fn encode_utf16([]u8 text, []mut u16 out) -> (usize, usize) {
             if written == out.length {
                 return read, written;
             }
-            out[written] = scalar as u16;
+            out[written] = u16.checked(scalar);
             written += 1;
         } else {
             // A surrogate pair: the high ten bits, then the low ten.
@@ -61,8 +61,8 @@ pub fn encode_utf16([]u8 text, []mut u16 out) -> (usize, usize) {
                 return read, written;
             }
             let u32 offset = scalar - 0x10000;
-            out[written] = (0xD800 + (offset >> 10)) as u16;
-            out[written + 1] = (0xDC00 + (offset & 0x3FF)) as u16;
+            out[written] = u16.checked(0xD800 + (offset >> 10));
+            out[written + 1] = u16.checked(0xDC00 + (offset & 0x3FF));
             written += 2;
         }
         read += size;

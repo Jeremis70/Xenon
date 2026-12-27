@@ -594,7 +594,7 @@ fn overloaded_calls_nested_in_context_arguments_are_checked_once() {
         "fn s((u32, u8) x) -> u32 { return 0; }\nfn s((u32, bool) x) -> u32 { return 0; }\n";
     assert_linear(
         &format!("{shifts}fn k(u32 x) -> i32 {{ return 0; }}\n"),
-        |inner| format!("k(s((1 << {inner} as u32, 1)))"),
+        |inner| format!("k(s((1 << u32.checked({inner}), 1)))"),
     );
 }
 

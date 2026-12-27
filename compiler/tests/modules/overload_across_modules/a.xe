@@ -12,7 +12,7 @@ pub fn inside() -> u8 {
 pub struct Counter { pub u8 count; }
 
 impl Counter {
-    pub fn add(&mut self, i32 n) { self.count += n as u8; }
+    pub fn add(&mut self, i32 n) { self.count += u8.checked(n); }
     pub fn add(&mut self, bool twice) { self.count += 2 if twice else 1; }
     fn add(&mut self, u8 n) { self.count += n * 10; }
 }

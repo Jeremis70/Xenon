@@ -868,7 +868,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         let target_type = self.llvm_type(target)?;
         let builder = &self.builder;
         let value = match kind {
-            CastKind::IntToInt => {
+            CastKind::IntToInt | CastKind::Truncate | CastKind::BoolToInt => {
                 let value = value.into_int_value();
                 let (from, to) = (
                     value.get_type().get_bit_width(),
@@ -942,7 +942,9 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         let bool_type = self.context.bool_type();
         let error = || llvm_error("cast check");
         match kind {
-            CastKind::PtrToPtr
+            CastKind::Truncate
+            | CastKind::BoolToInt
+            | CastKind::PtrToPtr
             | CastKind::PtrToInt
             | CastKind::IntToPtr
             | CastKind::SliceLength

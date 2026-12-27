@@ -5,7 +5,7 @@
 //! whatever later changes what `Rect(..)` or `r.name` may mean changes it
 //! in one place.
 
-use crate::error::{SemanticError, SemanticResult};
+use crate::error::{SemanticError, SemanticResult, TypeError};
 use crate::frontend::ast;
 use crate::frontend::modules::Reach;
 use crate::middle::ops::{CastKind, IndirectionKind};
@@ -384,6 +384,21 @@ impl FnCtxt<'_, '_> {
                 Some(Member::Property { .. }) => Err(needs_receiver(name, &struct_ty, span)),
                 _ => Err(no_such_member(name, &struct_ty.name, span)),
             };
+        }
+        // `u8.checked(x)`, unless a variable has that name.
+        if let ast::ExprKind::Ident(ty) = &receiver.kind
+            && self.scopes.lookup(ty).is_none()
+        {
+            match ty.parse::<Type>() {
+                Ok(ty) => return self.check_type_call(ty, name, *name_span, args, span),
+                Err(TypeError::Unknown(_)) => {}
+                Err(error) => {
+                    return Err(SemanticError::InvalidTypeName {
+                        message: error.to_string(),
+                        span: receiver.span,
+                    });
+                }
+            }
         }
         let receiver = self.check_base(receiver, Access::Value)?;
         // `s.bytes()`: the bytes of a `str`, as a `[]u8` to the same data.

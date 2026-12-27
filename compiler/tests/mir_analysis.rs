@@ -24,17 +24,25 @@ const TARGET: TargetSpec = TargetSpec::new(64);
 const SI: SourceInfo = SourceInfo::outermost(Span::ZERO);
 
 fn built(src: &str) -> MirProgram {
+    built_for(src, &TARGET)
+}
+
+fn built_for(src: &str, target: &TargetSpec) -> MirProgram {
     let tokens = lex(src).expect("lexing should succeed");
     let ast = Parser::new(&tokens)
         .parse_program()
         .expect("parsing should succeed");
-    let thir = check_program(&ast, &TARGET).expect("type checking should succeed");
+    let thir = check_program(&ast, target).expect("type checking should succeed");
     build_mir(&thir).expect("MIR construction should succeed")
 }
 
 fn checked(src: &str) -> MirProgram {
-    let mut program = built(src);
-    analyze_program(&mut program, &TARGET).expect("flow analysis should succeed");
+    checked_for(src, &TARGET)
+}
+
+fn checked_for(src: &str, target: &TargetSpec) -> MirProgram {
+    let mut program = built_for(src, target);
+    analyze_program(&mut program, target).expect("flow analysis should succeed");
     program
 }
 
@@ -626,10 +634,20 @@ fn discarding_every_element_of_an_unassigned_result_is_an_error() {
     checked("fn f()->(i32, i32) r { r = (1, 2); let _, _ = r; return; }");
 }
 
-/// Whether `from as to` gets a lossy-cast guard on `target`, whatever the
-/// overflow mode.
+/// Whether the conversion from `from` to `to`, `to.checked(a)` between
+/// integers and `a as to` otherwise, gets a lossy-cast guard on `target`,
+/// whatever the overflow mode.
 fn cast_is_guarded(from: &str, to: &str, target: &TargetSpec) -> bool {
-    let mut program = checked(&format!("fn f({from} a)->{to} {{ return a as {to}; }}"));
+    let integer = |ty: &str| ty.starts_with(['i', 'u']);
+    let value = if integer(from) && integer(to) {
+        format!("{to}.checked(a)")
+    } else {
+        format!("a as {to}")
+    };
+    let mut program = checked_for(
+        &format!("fn f({from} a)->{to} {{ return {value}; }}"),
+        target,
+    );
     normalize_runtime_checks(&mut program, target, wrapping())
         .expect("runtime normalization should work");
     let dump = mir_program_to_string(&program);
@@ -693,6 +711,28 @@ fn pointer_sized_casts_depend_on_the_target() {
     assert!(!cast_is_guarded("u32", "usize", &TARGET));
     assert!(!cast_is_guarded("usize", "u32", &narrow));
     assert!(cast_is_guarded("usize", "u32", &TARGET));
+}
+
+/// So does which integer casts `as` allows.
+#[test]
+fn as_needs_a_target_that_holds_the_value() {
+    let refused = |src: &str, width| {
+        let tokens = lex(src).expect("lexing should succeed");
+        let ast = Parser::new(&tokens)
+            .parse_program()
+            .expect("parsing should succeed");
+        check_program(&ast, &TargetSpec::new(width)).is_err()
+    };
+    let to_usize = "fn f(u32 a) -> usize { return a as usize; }";
+    let from_usize = "fn f(usize a) -> u32 { return a as u32; }";
+    for (width, to, from) in [(16, true, false), (32, false, false), (64, false, true)] {
+        assert_eq!(refused(to_usize, width), to, "u32 as usize, {width} bits");
+        assert_eq!(
+            refused(from_usize, width),
+            from,
+            "usize as u32, {width} bits"
+        );
+    }
 }
 
 // ── Structs ───────────────────────────────────────────────────────────────────

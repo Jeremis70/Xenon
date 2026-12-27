@@ -46,8 +46,8 @@ fn main() -> u8
     var u8 odd_sum, positions = 0, 0;
     for value in arr with index where value % 2 == 1 with nth
     {
-        odd_sum += value + nth as u8;
-        positions += index as u8;
+        odd_sum += value + u8.checked(nth);
+        positions += u8.checked(index);
     }
     return 7 unless odd_sum == 27 and positions == 16;
     // Two literal bounds give a range its direction: 3, 2, 1.
@@ -69,7 +69,7 @@ fn main() -> u8
     for value in arr while value < 5 where value % 2 == 0 with nth
     {
         even_sum += value;
-        evens = nth as u8 + 1;
+        evens = u8.checked(nth) + 1;
     }
     return 10 unless even_sum == 6 and evens == 2;
     return 0;

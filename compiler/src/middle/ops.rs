@@ -123,6 +123,11 @@ pub enum CastKind {
     /// Integer to integer. Raw: truncates, zero-extends, or sign-extends
     /// according to the widths and the source signedness.
     IntToInt,
+    /// Integer to an integer that is not wider, keeping the low bits:
+    /// `T.truncate(x)`. Never traps, whatever is lost.
+    Truncate,
+    /// `bool` to integer: 0 or 1.
+    BoolToInt,
     /// Float to float. Raw: rounds to nearest or extends.
     FloatToFloat,
     /// Integer to float. Raw: rounds to nearest.

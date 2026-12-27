@@ -101,22 +101,26 @@ rules, but Xenon's lifetime and aliasing rules are not finalized.
 
 ## Casts
 
-`value as Type` converts a value to another type. A cast is exact or it
-panics; see [Conversions](types.md#conversions) for the rules.
+`value as Type` converts a value to another type. Between integers it is
+allowed only when the type holds every value, so it cannot fail;
+`u8.checked(x)` and `u8.truncate(x)` are for the other conversions. Some
+casts to and from floats can still panic. See
+[Conversions](types.md#conversions) for the rules.
 
 `as` binds tighter than every binary operator except `**`, and looser than
 `**` and the prefix operators. Casts chain left to right:
 
 | Expression | Parses as |
 | --- | --- |
-| `a + b as u8` | `a + (b as u8)` |
+| `a + b as u64` | `a + (b as u64)` |
 | `-x as i64` | `(-x) as i64` |
 | `*p as usize` | `(*p) as usize` |
-| `x as u16 as u8` | `(x as u16) as u8` |
-| `t.0 as u8` | `(t.0) as u8` |
+| `x as u16 as i32` | `(x as u16) as i32` |
+| `t.0 as i64` | `(t.0) as i64` |
 
 Note that `-x as i64` negates before casting: for an unsigned `x`, write
-`-(x as i64)`.
+`-(x as i64)`. `u8.checked(..)` is a call, so what it converts is in its
+parentheses.
 
 ## Bitwise
 
