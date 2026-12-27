@@ -3153,3 +3153,95 @@ fn quiet_hides_warnings_unless_they_are_errors() {
     let stderr = String::from_utf8_lossy(&failing.stderr);
     assert!(stderr.contains("unused import `print`"), "{stderr}");
 }
+
+/// Builds that share a folder do not share intermediate files: each
+/// executable is the program it was built from.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn parallel_builds_in_one_folder_do_not_mix() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    for index in 0..8 {
+        std::fs::write(
+            dir.path().join(format!("p{index}.xe")),
+            format!("#[entry] fn main() -> u8 {{ return {index}; }}\n"),
+        )
+        .expect("write source");
+    }
+    for round in 0..5 {
+        std::thread::scope(|scope| {
+            for index in 0..8 {
+                let dir = dir.path();
+                scope.spawn(move || {
+                    let exe = format!("x{index}{}", std::env::consts::EXE_SUFFIX);
+                    xenonc()
+                        .current_dir(dir)
+                        .args(["compile", &format!("p{index}.xe"), "-o", &exe])
+                        .assert()
+                        .success();
+                    let status = std::process::Command::new(dir.join(&exe))
+                        .status()
+                        .expect("run the program");
+                    assert_eq!(status.code(), Some(index), "round {round}");
+                });
+            }
+        });
+    }
+}
+
+/// Builds `program.xe` in `dir` with `args`, with the system's temporary
+/// folder set to an empty one; returns whether it succeeded, and what is
+/// left in that folder.
+#[cfg(feature = "llvm-backend")]
+fn build_with_own_temp_dir(dir: &Path, args: &[&str]) -> (bool, Vec<PathBuf>) {
+    let source = dir.join("program.xe");
+    std::fs::write(&source, "#[entry] fn main() -> u8 { return 7; }\n").expect("write source");
+    let temp = dir.join("temp");
+    std::fs::create_dir_all(&temp).expect("create temp dir");
+    let output = xenonc()
+        .current_dir(dir)
+        .envs(["TMPDIR", "TMP", "TEMP"].map(|name| (name, &temp)))
+        .args(["compile", "program.xe"])
+        .args(args)
+        .output()
+        .expect("run xenonc");
+    let left = std::fs::read_dir(&temp)
+        .expect("read temp dir")
+        .map(|entry| entry.expect("entry").path())
+        .collect();
+    (output.status.success(), left)
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn a_linked_build_leaves_only_the_executable() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (built, left) = build_with_own_temp_dir(dir.path(), &["-o", "program"]);
+    assert!(built);
+    assert_eq!(left, Vec::<PathBuf>::new());
+    for name in ["out.o", "out.ll"] {
+        assert!(!dir.path().join(name).exists(), "{name} was written");
+    }
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn a_failed_link_leaves_no_object_file() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (built, left) = build_with_own_temp_dir(dir.path(), &["-o", "missing/folder/program"]);
+    assert!(!built, "linking into a missing folder should fail");
+    assert_eq!(left, Vec::<PathBuf>::new());
+    assert!(!dir.path().join("out.o").exists());
+}
+
+/// The files `--emit` names are written next to the executable.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn emit_keeps_the_requested_files_of_a_linked_build() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (built, left) = build_with_own_temp_dir(dir.path(), &["--emit", "link,obj,ir"]);
+    assert!(built);
+    assert_eq!(left, Vec::<PathBuf>::new());
+    for name in ["out.o", "out.ll"] {
+        assert!(dir.path().join(name).is_file(), "{name} is missing");
+    }
+}

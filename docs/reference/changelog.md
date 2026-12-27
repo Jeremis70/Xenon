@@ -173,6 +173,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- Builds running at once in one folder no longer link each other's object
+  file: it is temporary and private to each build. A linked build therefore
+  no longer writes `out.o` and `out.ll`; `--emit link,obj,ir` keeps them.
 - The borrow check followed a reference stored by a call one level short:
   after `link(@pc, @x)` where `link(&mut &mut C cc, &i32 r)` stores `r`
   in `cc.cur`, `x` was not kept borrowed by the `C` that `pc` points to.

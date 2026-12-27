@@ -1,0 +1,2 @@
+from std import print;
+#[entry] fn main() { print(7); }
