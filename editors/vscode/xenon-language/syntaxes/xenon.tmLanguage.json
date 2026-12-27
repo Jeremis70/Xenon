@@ -145,7 +145,7 @@
         {
           "comment": "Three-char compound assignments first to avoid partial matches.",
           "name": "keyword.operator.assignment.compound.xenon",
-          "match": "<<=|>>=|\\*\\*="
+          "match": "<<=|>>=|\\*\\*=|[-+*]%="
         },
         {
           "comment": "Two-char compound assignments.",
@@ -166,9 +166,9 @@
           "match": "<<|>>"
         },
         {
-          "comment": "Multi-char arithmetic: power, increment, decrement.",
+          "comment": "Multi-char arithmetic: power, increment, decrement, wrapping.",
           "name": "keyword.operator.arithmetic.xenon",
-          "match": "\\*\\*|\\+\\+|--"
+          "match": "\\*\\*|\\+\\+|--|[-+*]%"
         },
         {
           "comment": "Plain assignment — negative lookahead excludes ==.",
