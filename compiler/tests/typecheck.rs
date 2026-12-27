@@ -1055,7 +1055,8 @@ fn discarded_elements_keep_the_other_expectations() {
 #[test]
 fn casts_classify_their_conversion() {
     for (from, to, kind) in [
-        ("i32", "u8", "IntToInt"),
+        ("i32", "i64", "IntToInt"),
+        ("bool", "u8", "BoolToInt"),
         ("u8", "usize", "IntToInt"),
         ("i64", "f32", "IntToFloat"),
         ("f64", "u16", "FloatToInt"),
@@ -1082,8 +1083,10 @@ fn cast_to_the_same_type_is_the_operand() {
 #[test]
 fn casts_without_a_conversion_are_errors() {
     for (from, to, note) in [
-        ("bool", "u8", Some("`bool` has no casts")),
-        ("u8", "bool", Some("`bool` has no casts")),
+        ("bool", "f32", Some("`bool` only casts to integers")),
+        ("bool", "i1", Some("does not hold both 0 and 1")),
+        ("bool", "u0", Some("does not hold both 0 and 1")),
+        ("u8", "bool", Some("compare, as in `x != 0`")),
         ("*u8", "u64", Some("cast through `usize`")),
         ("u64", "*u8", Some("cast through `usize`")),
         ("*u8", "isize", Some("cast through `usize`")),
@@ -1107,6 +1110,141 @@ fn casts_without_a_conversion_are_errors() {
             other => panic!("{from} as {to}: expected InvalidCast, got {other:?}"),
         }
     }
+}
+
+/// The integer casts `as` allows are those that cannot fail: the others
+/// name both functions that say what happens.
+#[test]
+fn integer_casts_must_always_fit() {
+    for (from, to) in [
+        ("u8", "u16"),
+        ("u8", "i16"),
+        ("u8", "i9"),
+        ("i8", "i16"),
+        ("i32", "isize"),
+        ("u32", "usize"),
+        ("u64", "usize"),
+        ("usize", "u64"),
+        ("usize", "i65"),
+        ("u0", "u8"),
+        ("bool", "u1"),
+        ("bool", "i2"),
+        ("bool", "usize"),
+        ("bool", "i128"),
+    ] {
+        thir(&format!("fn f({from} a) -> {to} {{ return a as {to}; }}"));
+    }
+    for (from, to, truncate, width) in [
+        ("i32", "u8", "u8.truncate(x)", 8),
+        ("i64", "i32", "i32.truncate(x)", 32),
+        ("u8", "i8", "i8.truncate(x)", 8),
+        ("i32", "u32", "u32.truncate(x)", 32),
+        ("usize", "i64", "i64.truncate(x)", 64),
+        ("usize", "u10", "u10.truncate(x)", 10),
+        // `truncate` never widens: the sign is extended first.
+        ("i8", "u32", "u32.truncate(x as i32)", 32),
+        ("i32", "usize", "usize.truncate(x as isize)", 64),
+    ] {
+        assert_error(
+            &format!("fn f({from} a) -> {to} {{ return a as {to}; }}"),
+            &format!(
+                "`{from} as {to}` may not fit: use `{to}.checked(x)` to trap if it doesn't, or \
+                 `{truncate}` to keep the low {width} bits"
+            ),
+        );
+        // What the message says to write is accepted.
+        let truncate = truncate.replace('x', "a");
+        thir(&format!(
+            "fn f({from} a) -> {to} {{ let {to} b = {to}.checked(a); return {truncate}; }}"
+        ));
+    }
+}
+
+#[test]
+fn conversion_functions_are_calls_on_an_integer_type() {
+    let dump = thir("fn f(i32 a) -> u10 { return u10.truncate(a); }");
+    assert!(dump.contains("(a@b0 as u10 [Truncate])"), "{dump}");
+    // Of its own type, the value itself.
+    let dump = thir("fn f(u8 a) -> u8 { return u8.checked(u8.truncate(a)); }");
+    assert!(dump.contains("return a@b0;"), "{dump}");
+    // The argument is typed on its own: `i32` here, never `u8`.
+    thir("fn f(i32 a) -> u8 { return u8.checked(a + 200); }");
+    // An unsuffixed literal is the type's, at its edges.
+    thir("fn f() -> i8 { return i8.truncate(-128); }");
+    for (call, message) in [
+        (
+            "u8.truncate(300)",
+            "literal 300 is out of range for type `u8`",
+        ),
+        (
+            "u8.checked(300)",
+            "literal 300 is out of range for type `u8`",
+        ),
+        (
+            "u8.wrap(a)",
+            "`u8` has no function `wrap`: it has `checked` and `truncate`",
+        ),
+        (
+            "bool.checked(a)",
+            "`bool` has no function `checked`: only integer types have functions, `checked` and \
+             `truncate`",
+        ),
+        (
+            "str.from_bytes(a)",
+            "`str` has no function `from_bytes`: only integer types have functions, `checked` \
+             and `truncate`",
+        ),
+        (
+            "u8.checked()",
+            "function `u8.checked` expects 1 argument(s), got 0",
+        ),
+        (
+            "u8.truncate(a, a)",
+            "function `u8.truncate` expects 1 argument(s), got 2",
+        ),
+        (
+            "u8.checked(true)",
+            "`u8.checked` converts integers, found `bool`",
+        ),
+        (
+            "u8.checked(1.5)",
+            "`u8.checked` converts integers, found `f64`",
+        ),
+        (
+            "u64.truncate(a)",
+            "`u64.truncate` would widen `i32`: use `u64.checked(x)` to trap if it doesn't fit",
+        ),
+        (
+            "i64.truncate(a)",
+            "`i64.truncate` would widen `i32`: use `x as i64`, which always fits",
+        ),
+    ] {
+        assert_error(&format!("fn f(i32 a) {{ {call}; }}"), message);
+    }
+    assert!(
+        error("fn f(i32 a) { u70000.checked(a); }")
+            .to_string()
+            .contains("65535"),
+    );
+}
+
+/// Names of the program come first, as everywhere.
+#[test]
+fn a_variable_may_have_the_name_of_a_type() {
+    thir(
+        "struct S { i32 x; } impl S { fn checked(&self, i32 y) -> i32 { return y; } }\n\
+         fn truncate(i32 x) -> i32 { return x; }\n\
+         fn f() -> i32 { let S u8 = S(x = 1); return truncate(u8.checked(300)); }",
+    );
+}
+
+/// `256` keeps its low bits, 0: the range has two elements, as the other.
+#[test]
+fn a_truncated_constant_is_not_its_operand() {
+    thir(
+        "fn f([4]u8 b) { var [4]u8 a = b; \
+         a[u8.truncate(256 as i32) until 2] = b[0 until 2]; }",
+    );
 }
 
 #[test]

@@ -46,7 +46,7 @@ fn a_struct_named_print_needs_no_import() {
         "struct print { i32 value; }\n",
         "#[entry] fn main() -> u8 {\n",
         "    let print item = print(value = 7);\n",
-        "    return item.value as u8;\n",
+        "    return u8.checked(item.value);\n",
         "}\n",
     );
     for args in [&[][..], &["-Z", "borrowck=whole"][..]] {
@@ -264,7 +264,7 @@ fn str_cuts_trap_inside_a_character() {
         ("3", "6", false),
     ] {
         let source = format!(
-            "fn cut(str s, usize i, usize j) -> u8 {{ let str t = @s[i until j]; return t.length as u8; }}
+            "fn cut(str s, usize i, usize j) -> u8 {{ let str t = @s[i until j]; return u8.checked(t.length); }}
              #[entry] fn main() -> u8 {{ return cut(\"h\u{e9}llo\", {start}, {end}); }}"
         );
         let status = run_status(&source);
@@ -557,7 +557,7 @@ fn slices_trap_on_runtime_bounds_failures() {
         "let []u8 t = @s[1 to n]; return 0;",
         "let []u8 t = @s[n - 1 until n - 2]; return 0;",
         "let []u8 t = @s[n + 1 to last]; return 0;",
-        "let []u8 t = @s[(n as i64) - 5 to 2]; return 0;",
+        "let []u8 t = @s[i64.checked(n) - 5 to 2]; return 0;",
         "let []u8 e = @s[0 until 0]; return e[last];",
         "let []u8 e = @s[n until n]; return e[0];",
     ] {
@@ -574,7 +574,7 @@ fn slices_trap_on_runtime_bounds_failures() {
              let []u8 end = @s[n until n];
              let []u8 none = @end[0 to last];
              let []u8 all = @s[0 to n - 1];
-             return all[last] + (none.length as u8) + (end.length as u8);
+             return all[last] + u8.checked(none.length) + u8.checked(end.length);
          }
          #[entry] fn main() -> u8 { let [4]u8 a = [1, 2, 3, 4]; return edges(@a, 4); }";
     assert_eq!(compile_and_run(source), 4);
@@ -1210,7 +1210,7 @@ fn known_panics_are_compile_errors() {
             "attempt to calculate the remainder with a divisor of zero",
         ),
         (
-            "#[entry] fn main() -> u8 { let i32 n = 300; return n as u8; }",
+            "#[entry] fn main() -> u8 { let i32 n = 300; return u8.checked(n); }",
             "attempt to cast a value the target type cannot represent exactly",
         ),
         (
@@ -2134,10 +2134,10 @@ fn backend_runs_exact_casts() {
         "    let *u8 p = (px as usize) as *u8;\n",
         "    return 6 unless *(p as *u64) == 12;\n",
         "    let i32 total = 300;\n",
-        "    print(((total - 100) as u8) as i128);\n",
+        "    print(u8.checked(total - 100) as i128);\n",
         "    return 0;\n",
         "}\n",
-        "fn to_u8(i32 n) -> u8 { return n as u8; }\n",
+        "fn to_u8(i32 n) -> u8 { return u8.checked(n); }\n",
         "fn widen(i8 n) -> i64 { return n as i64; }\n",
         "fn to_int(f64 x) -> i32 { return x as i32; }\n",
         "fn to_f32(i64 n) -> f32 { return n as f32; }\n",
@@ -2152,7 +2152,7 @@ fn backend_runs_exact_casts() {
 #[test]
 fn lossy_casts_trap_at_runtime() {
     let helpers = concat!(
-        "fn to_u8(i32 n) -> u8 { return n as u8; }\n",
+        "fn to_u8(i32 n) -> u8 { return u8.checked(n); }\n",
         "fn to_int(f64 x) -> i32 { return x as i32; }\n",
         "fn to_uint(f64 x) -> u32 { return x as u32; }\n",
         "fn to_f32(i64 n) -> f32 { return n as f32; }\n",
@@ -2209,7 +2209,7 @@ fn lossy_casts_trap_at_runtime() {
 #[test]
 fn every_relocation_model_links_and_runs() {
     let src = concat!(
-        "#[entry] fn main() -> u8 { return (to_i256(three()) as u8) + 4; }\n",
+        "#[entry] fn main() -> u8 { return u8.checked(to_i256(three())) + 4; }\n",
         "fn to_i256(f32 x) -> i256 { return x as i256; }\n",
         "fn three() -> f32 { let f32 t = 3.0; return t; }\n",
     );
@@ -2747,7 +2747,7 @@ fn for_array_runs() {
 fn for_clauses_run() {
     for (body, expected) in [
         (
-            "var usize s = 0; for x in a with i { s += i; } return s as u8;",
+            "var usize s = 0; for x in a with i { s += i; } return u8.checked(s);",
             15,
         ),
         (
@@ -2757,16 +2757,16 @@ fn for_clauses_run() {
         // `i` counts every element, `k` those that passed the `where`:
         // (1, 0), (3, 1), (5, 2).
         (
-            "var usize s = 0; for x in a with i where x == 8 with k { s += i * 10 + k; } return s as u8;",
+            "var usize s = 0; for x in a with i where x == 8 with k { s += i * 10 + k; } return u8.checked(s);",
             93,
         ),
         (
-            "var usize s = 0; for x in a where x == 8 with k where k > 0 with j { s += j + 1; } return s as u8;",
+            "var usize s = 0; for x in a where x == 8 with k where k > 0 with j { s += j + 1; } return u8.checked(s);",
             3,
         ),
         // `continue` still counts the element.
         (
-            "var usize s = 0; for x in a with i { continue if x == 8; s += i; } return s as u8;",
+            "var usize s = 0; for x in a with i { continue if x == 8; s += i; } return u8.checked(s);",
             6,
         ),
         (
@@ -2774,11 +2774,11 @@ fn for_clauses_run() {
             8,
         ),
         (
-            "var usize s = 0; for u8 v in 10 to 0 by -5 with n { s = s * 10 + n; } return s as u8;",
+            "var usize s = 0; for u8 v in 10 to 0 by -5 with n { s = s * 10 + n; } return u8.checked(s);",
             12,
         ),
         (
-            "var u8 s = 0; for x in a with u8 i with i8 j { s += i + j as u8; } return s;",
+            "var u8 s = 0; for x in a with u8 i with i8 j { s += i + u8.checked(j); } return s;",
             30,
         ),
     ] {
@@ -2890,7 +2890,7 @@ fn for_while_runs() {
         // A counter after the `while` counts the elements that passed it.
         (
             "[4,4,4,0,4,4]",
-            "for x in a while x != 0 with k { s = k as u8 + 1; }",
+            "for x in a while x != 0 with k { s = u8.checked(k) + 1; }",
             3,
         ),
         // Two `while`s: the first one to fail stops the loop.
@@ -3394,7 +3394,7 @@ fn ranges_run_the_way_their_bounds_show() {
         "    for i32 x in s[last - 1 to k - 2 by -1] { n = n * 10 + x; } print(n as i128); n = 0;\n",
         "    let []i32 t = @s[last - 2 to k + 1];\n",
         "    for i32 x in t { n = n * 10 + x; } print(n as i128); n = 0;\n",
-        "    for usize i in k + 1 to 0 by -1 { n = n * 10 + i as i32; } print(n as i128);\n",
+        "    for usize i in k + 1 to 0 by -1 { n = n * 10 + i32.checked(i); } print(n as i128);\n",
         "}\n",
         "#[entry] fn main() { let [5]i32 a = [1, 2, 3, 4, 5]; show(@a, 2); }\n",
     ));
@@ -3457,4 +3457,59 @@ fn arrays_are_built_element_by_element() {
         "    for u8 x in [9 repeat 2] { print(x as i128); }\n",
         "}\n",
     ));
+}
+
+/// `T.checked` traps on what `T` does not hold, `T.truncate` keeps the low
+/// bits, and `as` between integers and from `bool` never fails.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn integer_conversions_run() {
+    prints_at_every_level(concat!(
+        "// stdout: 200\n// stdout: -56\n// stdout: 44\n// stdout: 255\n// stdout: 4294967295\n",
+        "// stdout: -1\n// stdout: 1023\n// stdout: -512\n// stdout: 0\n// stdout: 5\n",
+        "// stdout: 18446744073709551615\n// stdout: -128\n// stdout: 1\n// stdout: 0\n",
+        "// stdout: 1\n// stdout: 7\n// stdout: 18446744073709551615\n// stdout: 44\n",
+        "from std import print;\n",
+        "fn id(i32 x) -> i32 { return x; }\n",
+        "fn low(i32 x) -> u8 { return u8.truncate(x); }\n",
+        "fn minus(isize x) -> usize { return usize.truncate(x); }\n",
+        // A function of that name is the user's own.
+        "fn truncate(i32 x) -> i32 { return 7; }\n",
+        "fn flag(i32 x) -> i64 { return (x > 1) as i64; }\n",
+        "fn wide(i256 x) -> i128 { return i128.truncate(x); }\n",
+        "#[entry] fn main() {\n",
+        "    print(u8.checked(id(200)) as i128);\n",
+        "    print(i8.truncate(id(200)) as i128);\n",
+        "    print(low(300) as i128); print(low(-1) as i128);\n",
+        "    print(u32.truncate(id(-1)) as i128);\n",
+        "    print(i32.truncate(u32.truncate(id(-1))) as i128);\n",
+        "    print(u10.truncate(id(-1)) as i128); print(i10.truncate(id(512)) as i128);\n",
+        "    print(u0.truncate(id(3)) as i128); print(u8.checked(i10.checked(id(5))) as i128);\n",
+        "    print(minus(-1) as i128); print(i8.truncate(id(128)) as i128);\n",
+        "    print(flag(2) as i128); print(flag(1) as i128); print(true as u1 as i128);\n",
+        "    print(truncate(300) as i128);\n",
+        "    print(wide(18446744073709551615));\n",
+        // Through a reference, as `as` reads through one, and a constant.
+        "    let i32 x = 300; let &i32 r = @x; print(u8.truncate(r) as i128);\n",
+        "}\n",
+    ));
+    for level in ["0", "3"] {
+        for call in [
+            "to_u8(256)",
+            "to_u8(-1)",
+            "to_i8(200)",
+            "to_u64(-1)",
+            "to_u0(1)",
+        ] {
+            let src = format!(
+                "fn to_u8(i32 x) -> u8 {{ return u8.checked(x); }}\n\
+                 fn to_i8(u8 x) -> i8 {{ return i8.checked(x); }}\n\
+                 fn to_u64(i8 x) -> u64 {{ return u64.checked(x); }}\n\
+                 fn to_u0(u8 x) -> u0 {{ return u0.checked(x); }}\n\
+                 #[entry] fn main() {{ {call}; }}\n"
+            );
+            let status = run_status_with(&src, &["-O", level]);
+            assert!(!status.success(), "`{call}` traps at -O {level}");
+        }
+    }
 }

@@ -5,4 +5,4 @@
 from util import abs;
 
 #[entry]
-fn main() -> u8 { return abs(-6) as u8; }
+fn main() -> u8 { return u8.checked(abs(-6)); }

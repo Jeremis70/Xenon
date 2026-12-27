@@ -5,11 +5,16 @@
 //! survives it and no check is needed, or checked at runtime, where a value
 //! the target type cannot represent exactly fails the cast:
 //!
-//! - integer to integer: the value must be within the target's bounds;
+//! - integer to integer: the value must be within the target's bounds.
+//!   `as` only converts to a type that holds every value, so it cannot
+//!   fail; `T.checked(x)` is the conversion that can;
+//! - `bool` to integer: 0 or 1;
 //! - integer to float: the float must hold the value exactly;
 //! - float to integer: the value must be finite, integral, and in range;
 //! - float to float: narrowing must not round (NaN stays NaN);
 //! - pointers and `usize`: the bits are copied, nothing can be lost.
+//!
+//! `T.truncate(x)` is the exception: it keeps the low bits and never traps.
 //!
 //! The type checker, the runtime-check pass, and the constant interpreter
 //! share these rules, so they always agree.
@@ -22,13 +27,16 @@ use crate::types::Type;
 /// to `to`.
 ///
 /// Integers and floats convert into each other; pointers convert into
-/// pointers and to and from `usize`. `bool` and tuples have no casts, and
+/// pointers and to and from `usize`. A `bool` converts to an integer that
+/// holds 0 and 1, and nothing to a `bool`. Tuples have no casts, and
 /// references none here: the type checker turns `&T as *T` into a
 /// `PtrToPtr` itself.
 pub fn cast_kind(from: &Type, to: &Type) -> Option<CastKind> {
     let pointer = |ty: &Type| matches!(ty, Type::Pointer(..));
     Some(match (from, to) {
         _ if from.is_integer() && to.is_integer() => CastKind::IntToInt,
+        (Type::Bool, Type::Int(0 | 1) | Type::UInt(0)) => return None,
+        (Type::Bool, _) if to.is_integer() => CastKind::BoolToInt,
         _ if from.is_integer() && to.is_float() => CastKind::IntToFloat,
         _ if from.is_float() && to.is_integer() => CastKind::FloatToInt,
         _ if from.is_float() && to.is_float() => CastKind::FloatToFloat,
@@ -39,12 +47,13 @@ pub fn cast_kind(from: &Type, to: &Type) -> Option<CastKind> {
     })
 }
 
-/// Returns `true` if every value of `from` survives the conversion `kind`
-/// to `to` on `target`, so the cast needs no runtime check.
+/// Returns `true` if the conversion `kind` from `from` to `to` cannot trap
+/// on `target`, so that it needs no runtime check: every value of `from`
+/// survives it, or it is a [`CastKind::Truncate`].
 ///
-/// Returns `false` when some value could be lost, including when the target
+/// Returns `false` when some value could trap, including when the target
 /// cannot tell (an integer width it does not resolve).
-pub fn is_lossless(kind: CastKind, from: &Type, to: &Type, target: &TargetSpec) -> bool {
+pub fn cannot_trap(kind: CastKind, from: &Type, to: &Type, target: &TargetSpec) -> bool {
     match kind {
         CastKind::IntToInt => match (target.int_bounds(from), target.int_bounds(to)) {
             (Some((from_min, from_max)), Some((to_min, to_max))) => {
@@ -79,7 +88,9 @@ pub fn is_lossless(kind: CastKind, from: &Type, to: &Type, target: &TargetSpec) 
             }
             _ => false,
         },
-        CastKind::PtrToPtr
+        CastKind::Truncate
+        | CastKind::BoolToInt
+        | CastKind::PtrToPtr
         | CastKind::PtrToInt
         | CastKind::IntToPtr
         | CastKind::SliceLength

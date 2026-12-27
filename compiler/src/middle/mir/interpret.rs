@@ -174,6 +174,16 @@ fn eval_cast(kind: CastKind, constant: &Constant, to: &Type, target: &TargetSpec
             Some(_) => Cast::Lossy,
             None => Cast::Unknown,
         },
+        (CastKind::Truncate, ConstValue::Int(value)) => match target.int_width(to) {
+            Some(width) => {
+                let low = low_bits(value, width, to.is_signed_integer());
+                Cast::Exact(Some(ConstValue::Int(low)))
+            }
+            None => Cast::Unknown,
+        },
+        (CastKind::BoolToInt, ConstValue::Bool(value)) => {
+            Cast::Exact(Some(ConstValue::Int(u8::from(*value).into())))
+        }
         (CastKind::IntToFloat, ConstValue::Int(value)) => {
             let (Some(precision), Some(max_exponent)) =
                 (to.float_precision(), to.float_max_exponent())
@@ -224,6 +234,18 @@ fn eval_cast(kind: CastKind, constant: &Constant, to: &Type, target: &TargetSpec
             Cast::Exact(Some(ConstValue::Int(bytes.len().into())))
         }
         _ => Cast::Unknown,
+    }
+}
+
+/// The integer of `width` bits whose bits are the low ones of `value` in
+/// two's complement.
+pub(crate) fn low_bits(value: &BigInt, width: u32, signed: bool) -> BigInt {
+    let modulus = BigInt::from(1) << width;
+    let low = ((value % &modulus) + &modulus) % &modulus;
+    if signed && width > 0 && low.bit(u64::from(width) - 1) {
+        low - modulus
+    } else {
+        low
     }
 }
 

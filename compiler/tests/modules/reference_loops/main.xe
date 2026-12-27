@@ -44,7 +44,7 @@ fn main() {
     let &mut i32 f = first(@arr);
     f = 42;
     print(arr[0] as i128);
-    for &mut i32 x in arr with i where x > 3 { x = i as i32; }
+    for &mut i32 x in arr with i where x > 3 { x = i32.checked(i); }
     for i32 x in arr { print(x as i128); }
     // Nothing to visit in an empty array.
     var [0]i32 none = [];

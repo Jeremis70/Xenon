@@ -201,7 +201,7 @@ impl Guards<'_> {
             }
             Rvalue::Cast(kind, operand, to) => {
                 let from = typing::operand_ty(operand, &*self.body, self.structs)?.into_owned();
-                if !cast::is_lossless(*kind, &from, to, self.target) {
+                if !cast::cannot_trap(*kind, &from, to, self.target) {
                     self.snapshot(operand, &from);
                     let loses = self.temp(
                         Type::Bool,

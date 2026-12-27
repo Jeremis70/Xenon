@@ -21,7 +21,7 @@ pub fn print(i128 value) {
         while remaining < 0 {
             let i128 digit = -(remaining % 10);
             start -= 1;
-            buffer[start] = (48 + digit) as u8;
+            buffer[start] = u8.checked(48 + digit);
             remaining = remaining / 10;
         }
         if value < 0 {
@@ -48,7 +48,7 @@ fn write_all(i32 fd, []u8 bytes) -> bool {
     while rest.length > 0 {
         let i32 written = write_buffer(fd, rest);
         if written <= 0 { return false; }
-        rest = @rest[written as usize to last];
+        rest = @rest[usize.checked(written) to last];
     }
     return true;
 }

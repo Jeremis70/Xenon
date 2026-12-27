@@ -42,6 +42,13 @@ This page tracks long-term goals currently listed in project notes.
      (`TODO(platform-stopgap)` in `loader.rs` and in the std files). Once
      `#[cfg]` or comptime can choose per target, std should say it itself.
 
+## Float casts
+
+`as` cannot fail between integers, but some casts to and from floats still
+can: `f64 as i32` traps on `2.5`, and `i64 as f64` on a value the float
+does not hold. They should follow the same rule, `as` for what always fits
+and a named function for the rest: one that traps, and one that rounds.
+
 ## Modules, later
 
 - **Packages.** A package manifest, dependencies, `--crate-name`, other

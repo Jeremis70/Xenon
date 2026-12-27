@@ -382,6 +382,10 @@ pub fn binary_op_ty(op: BinOp, lhs: &Type, rhs: &Type) -> Result<Type, TypingErr
 pub fn check_cast(kind: CastKind, from: &Type, to: &Type) -> Result<(), TypingError> {
     let valid = match kind {
         CastKind::IntToInt => from.is_integer() && to.is_integer(),
+        // That `to` is no wider is for the type checker: only it knows the
+        // width of `usize`.
+        CastKind::Truncate => from.is_integer() && to.is_integer(),
+        CastKind::BoolToInt => from.is_bool() && to.is_integer(),
         CastKind::FloatToFloat => from.is_float() && to.is_float(),
         CastKind::IntToFloat => from.is_integer() && to.is_float(),
         CastKind::FloatToInt => from.is_float() && to.is_integer(),

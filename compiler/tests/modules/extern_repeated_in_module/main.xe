@@ -6,5 +6,5 @@ import c;
 
 #[entry]
 fn main() -> u8 {
-    return (c.f() + a.abs(-2)) as u8;
+    return u8.checked(c.f() + a.abs(-2));
 }

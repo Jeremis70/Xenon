@@ -5,7 +5,7 @@
 import main.g as m;
 
 #[entry]
-fn start() -> u8 { return m.get() as u8; }
+fn start() -> u8 { return u8.checked(m.get()); }
 struct main { i32 x; }
 
 impl main {

@@ -195,7 +195,7 @@ fn narrow_integer_and_bool_extern_abi_extensions_follow_the_target() {
              let i8 signed = c_i8(i);
              let bool flag = c_bool(b);
              if flag { return unsigned; }
-             return signed as u8;
+             return u8.checked(signed);
          }",
     );
 

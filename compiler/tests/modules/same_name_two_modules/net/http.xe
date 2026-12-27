@@ -5,5 +5,5 @@ extern fn abs(i32 x) -> i32;
 pub struct Rect { pub u8 width; }
 
 impl Rect {
-    pub fn area(&self) -> u8 { return self.width * self.width + abs(-1) as u8; }
+    pub fn area(&self) -> u8 { return self.width * self.width + u8.checked(abs(-1)); }
 }

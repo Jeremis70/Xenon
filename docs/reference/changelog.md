@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- `T.checked(x)` and `T.truncate(x)` on every integer type: any integer to
+  `T`, trapping if it does not fit, or keeping the low bits. See
+  [Conversions](../language/types.md#between-integers).
+- `bool as` an integer type: 0 or 1.
 - Arrays from one expression: `[0 repeat 64]`, `[n * n for u64 n in 0 until
   10]`, and nested. The number of elements must be a constant and the
   array's length; the expression is evaluated once per element, in order.
@@ -110,8 +114,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - The return type may be omitted: `fn f() {}` returns `()`.
 - Explicit casts `value as Type` between integers, floats, and pointers.
   A cast is exact or it panics: lossless casts such as `u8 as i32` cost
-  nothing, any other cast checks at runtime that the target type represents
-  the value exactly, and a constant that would fail is a compile error.
+  nothing, a cast to or from a float that may not be exact is checked at
+  runtime, and a constant that would fail is a compile error.
   Pointers convert to other pointers and to and from `usize`.
 
 - Structs: `struct Rect { f64 width; f64 height; }`, built by naming every
@@ -221,6 +225,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking:** `as` between integers is only allowed when the target type
+  holds every value of the source type, so it cannot fail. `i32 as u8` is
+  an error that names `u8.checked(x)`, what the cast did until now, and
+  `u8.truncate(x)`. Casts to and from floats are unchanged: some can still
+  panic.
 - Integer types are at most 65535 bits wide (it was 8388608), and a wider
   one is an error where it is written: `u65536` "is too wide: an integer
   type has at most 65535 bits". Very wide types took minutes to compile.

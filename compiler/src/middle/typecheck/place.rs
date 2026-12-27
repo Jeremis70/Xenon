@@ -561,7 +561,10 @@ impl FnCtxt<'_, '_> {
 /// An index as the source wrote it when it is a constant, else `..`.
 fn index_text(index: &Expr) -> String {
     match &index.kind {
-        ExprKind::Cast { operand, .. } => index_text(operand),
+        ExprKind::Cast {
+            kind: CastKind::IntToInt,
+            operand,
+        } => index_text(operand),
         ExprKind::LastIndex { .. } => "last".to_owned(),
         _ => index
             .as_int()

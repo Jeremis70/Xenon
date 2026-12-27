@@ -5,4 +5,4 @@ import a;
 import b;
 
 #[entry]
-fn main() -> u8 { return (a.f(1) + b.f(1)) as u8; }
+fn main() -> u8 { return u8.checked(a.f(1) + b.f(1)); }

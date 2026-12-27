@@ -251,7 +251,7 @@ fn clauses_work_with_reference_loop_variables() {
     assert!(
         check(
             "fn f() { var [4]i32 a = [1, 2, 3, 4]; \
-             for &mut i32 x in a with i where x > 1 while i < 3 { x = i as i32; } }"
+             for &mut i32 x in a with i where x > 1 while i < 3 { x = i32.checked(i); } }"
         )
         .is_ok()
     );

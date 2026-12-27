@@ -103,7 +103,7 @@ A reference casts to a pointer to what it refers to: `&T as *T` and
 reference.
 
 To convert a pointer to another integer type, go through `usize`:
-`p as usize as u32`. The second cast is checked like any integer cast (see
+`u32.checked(p as usize)`. The second conversion is one between integers (see
 [Conversions](#conversions)).
 
 ## References
@@ -345,40 +345,76 @@ and [Text](text.md).
 
 ## Conversions
 
-Values change type only through an explicit cast, `value as Type`. **A cast
-never changes a value silently: it is exact or it panics.**
+Values change type only through an explicit cast, `value as Type`, or a
+conversion function of the target type. **A cast never changes a value
+silently.**
 
-- A cast that can represent every value of the source type, such as
-  `u8 as i32` or `f32 as f64`, always succeeds and costs nothing.
-- Any other cast checks the value when the program runs and panics if the
-  target type cannot represent it exactly.
-- If the value is known at compile time, a cast that would panic is a
-  compile error instead.
+### Between integers
+
+`as` converts an integer to a type that holds every value of its own: a
+wider one of the same signedness, or a strictly wider signed one from an
+unsigned one. It costs nothing and cannot fail. For any other conversion,
+say what happens to a value that does not fit:
+
+- `T.checked(x)` panics if `T` cannot represent `x`. If `x` is known at
+  compile time, that is a compile error instead.
+- `T.truncate(x)` keeps the low bits of `x` and never panics. `T` must not
+  be wider than the type of `x`; it may differ from it by the sign only.
+
+```xe
+fn convert(i32 total, u8 byte) {
+    let i64 wide = total as i64;           // always fits
+    let i16 signed = byte as i16;          // always fits
+    let u8 code = u8.checked(total);       // panics unless 0 <= total <= 255
+    let u8 low = u8.truncate(total);       // the low 8 bits: 300 gives 44
+    let u32 bits = u32.truncate(total);    // the same bits: -1 gives 4294967295
+}
+```
+
+```xe fails
+fn narrow(i32 total) -> u8 {
+    return total as u8;   // error: `i32 as u8` may not fit: use `u8.checked(x)` to trap if it doesn't, or `u8.truncate(x)` to keep the low 8 bits
+}
+```
+
+Both functions exist on every integer type, `u10`, `usize` and `isize`
+included. They belong to the type, so a function of your own can be named
+`truncate`. Whether `as` can convert between `usize` or `isize` and another
+type depends on the pointer width of the target compiled for: `u32 as usize`
+is fine on a 64-bit target and an error on a 16-bit one, where
+`usize.checked(x)` works on both.
+
+An untyped literal takes the target type when it can, so `5 as u8` is the
+`u8` literal `5`, and must fit it in all three:
+
+```xe fails
+let u8 bad = u8.truncate(300);   // error: literal 300 is out of range for type `u8`
+```
+
+A `bool` casts to any integer type that holds 0 and 1: `true as i32` is 1.
+Nothing casts to `bool`; compare instead, as in `x != 0`.
+
+### Floats and pointers
+
+`as` also converts to and from floats, and there it **can still panic**:
+the value is checked when the program runs, unless every value of the
+source type survives. If the value is known at compile time, a cast that
+would panic is a compile error. Making these say so too is
+[planned](../reference/roadmap.md#float-casts).
 
 | Cast | Never panics when | Otherwise panics unless |
 | --- | --- | --- |
-| integer to integer | the target range contains the source range | the value is in the target's range |
 | integer to float | the integer fits the float's significand: `iN` needs N - 1 bits, `uN` N bits; `f16` has 11, `bf16` 8, `f32` 24, `f64` 53, `f128` 113 | the float holds the value exactly |
 | float to integer | never | the value is finite, a whole number, and in range |
 | float to float | widening: `f16`/`bf16` to `f32`, `f64`, `f128`; `f32` to `f64`, `f128`; `f64` to `f128` | the narrower float holds the value exactly; NaN stays NaN |
 | pointer to pointer, reference to pointer, `usize` to/from pointer | always | — |
 
 ```xe
-fn convert(i32 total, f64 x) {
-    let u8 code = total as u8;    // checked: panics unless 0 <= total <= 255
-    let i64 wide = total as i64;  // lossless: no check
-    let i32 n = x as i32;         // checked: panics for 2.5, not a whole number
-    let u8 bad = 300 as u8;       // error: literal 300 is out of range for type `u8`
+fn round_trip(f64 x) -> f64 {
+    let i32 n = x as i32;   // panics for 2.5, not a whole number
+    return n as f64;        // always exact
 }
 ```
 
-Whether a cast between `usize`/`isize` and another integer type needs a check
-depends on the target's pointer width: `u32 as usize` is lossless on 64-bit
-targets and checked on 16-bit ones.
-
-An untyped literal takes the target type of the cast when it can, so
-`5 as u8` is the `u8` literal `5`. `bool`, tuples, and references have no
-casts.
-
-Casts that deliberately wrap, truncate, or saturate are planned as separate,
-explicitly named operations.
+Tuples, structs, arrays and references have no casts, except a reference to
+a pointer.
