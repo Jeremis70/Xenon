@@ -638,6 +638,10 @@ pub enum SemanticError {
         descending: bool,
         span: Span,
     },
+    #[error(
+        "these bounds don't show which way the range runs: write `by -1` after them to run down, or `by 1` to run up"
+    )]
+    RangeNeedsStep { span: Span },
     #[error("{what} is not supported yet")]
     NotSupportedYet { what: &'static str, span: Span },
 }
@@ -790,6 +794,7 @@ impl SemanticError {
             | SemanticError::RangeLengthMismatch { span, .. }
             | SemanticError::RangesMayOverlap { span }
             | SemanticError::RangeStepDirection { span, .. }
+            | SemanticError::RangeNeedsStep { span }
             | SemanticError::TypeMismatch { span, .. }
             | SemanticError::ConditionNotBool { span, .. }
             | SemanticError::ReturnTypeMismatch { span, .. }

@@ -303,3 +303,155 @@ fn assert_checks(src: &str) {
         panic!("{src}\n{error}");
     }
 }
+
+// ── The direction of a range ────────────────────────────────────────────────
+
+const NEEDS_STEP: &str = "these bounds don't show which way the range runs: write `by -1` \
+     after them to run down, or `by 1` to run up";
+
+/// What the bounds of a range show about its direction, found by trying it
+/// without a step and with one each way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Down,
+    Up,
+    /// Any step is accepted, and none runs up.
+    Nothing,
+    /// A step is required.
+    Unclear,
+}
+
+#[track_caller]
+fn shown(program: impl Fn(&str) -> String, range: &str) -> Shown {
+    let accepts = |step: &str| {
+        let src = program(&format!("{range}{step}"));
+        match check(&src) {
+            Ok(_) => true,
+            Err(SemanticError::RangeStepDirection { .. }) if !step.is_empty() => false,
+            Err(SemanticError::RangeNeedsStep { .. }) if step.is_empty() => false,
+            Err(error) => panic!("{src}\n{error}"),
+        }
+    };
+    match (accepts(""), accepts(" by 1"), accepts(" by -1")) {
+        (true, false, true) => Shown::Down,
+        (true, true, false) => Shown::Up,
+        (true, true, true) => Shown::Nothing,
+        (false, true, true) => Shown::Unclear,
+        other => panic!("`{range}`: {other:?}"),
+    }
+}
+
+#[test]
+fn every_pair_of_bounds_shows_its_direction() {
+    use Shown::{Down, Nothing, Unclear, Up};
+    let bounds = [
+        "0", "3", "last", "last - 1", "last - 2", "last - k", "k", "k - 1",
+    ];
+    // A row per start, a column per end.
+    let table = [
+        [Nothing, Up, Up, Nothing, Nothing, Nothing, Nothing, Nothing],
+        [
+            Down, Nothing, Up, Nothing, Nothing, Nothing, Nothing, Nothing,
+        ],
+        [Down, Down, Nothing, Down, Down, Down, Down, Down],
+        [Down, Down, Up, Nothing, Down, Unclear, Unclear, Unclear],
+        [Down, Down, Up, Up, Nothing, Unclear, Unclear, Unclear],
+        [Down, Down, Up, Unclear, Unclear, Unclear, Unclear, Unclear],
+        [
+            Unclear, Nothing, Up, Nothing, Nothing, Nothing, Nothing, Nothing,
+        ],
+        [
+            Unclear, Nothing, Up, Nothing, Nothing, Nothing, Nothing, Nothing,
+        ],
+    ];
+    for (start, row) in bounds.iter().zip(table) {
+        for (end, expected) in bounds.iter().zip(row) {
+            for word in ["to", "until"] {
+                let range = format!("{start} {word} {end}");
+                for ty in ["[]i32", "&[9]i32"] {
+                    let program = |range: &str| {
+                        format!("fn f({ty} s, usize k) {{ for i32 x in s[{range}] {{ }} }}")
+                    };
+                    assert_eq!(shown(program, &range), expected, "{ty} s[{range}]");
+                }
+                // The same rule for a loop over numbers.
+                if !range.contains("last") {
+                    let program =
+                        |range: &str| format!("fn f(usize k) {{ for usize i in {range} {{ }} }}");
+                    assert_eq!(shown(program, &range), expected, "for i in {range}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_range_that_shows_no_direction_needs_a_step() {
+    assert_error_at(
+        "fn f([]i32 s) { for usize i in s.length - 1 to 0 { } }",
+        NEEDS_STEP,
+        "s.length - 1 to 0",
+    );
+    assert_error_at(
+        "fn f([]i32 s, usize k) { for i32 x in s[last - 1 to k] { } }",
+        NEEDS_STEP,
+        "last - 1 to k",
+    );
+    // Grouping changes nothing, and neither does the order of a sum.
+    for (range, clear) in [
+        ("(last - 1) to (last - 3)", true),
+        ("1 + last - 2 to last - 3", true),
+        ("(last) - 1 to k", false),
+        ("k to (0)", false),
+    ] {
+        let src = format!("fn f([]i32 s, usize k) {{ for i32 x in s[{range}] {{ }} }}");
+        assert_eq!(check(&src).is_ok(), clear, "{src}");
+    }
+    // An array's length is a constant the source does not show: the
+    // direction must not depend on it.
+    assert_checks("fn f([2]i32 a) { for usize i in 5 until a.length { } }");
+    assert_error_at(
+        "fn f([4]i32 a, [9]i32 b) { for i32 x in b[a.length to 2] { } }",
+        NEEDS_STEP,
+        "a.length to 2",
+    );
+}
+
+/// A slice only runs up: it never needs a step, and a range known to run
+/// down is an error.
+#[test]
+fn a_slice_never_needs_a_step() {
+    for range in [
+        "last - 3 to k",
+        "last - k until last - 1",
+        "k until 0",
+        "last - k to last",
+    ] {
+        assert_checks(&format!(
+            "fn f([]i32 s, usize k) {{ let []i32 t = @s[{range}]; }}"
+        ));
+        assert_checks(&format!(
+            "fn g([]i32 s) {{ }} fn g(i32 s) {{ }} fn f([]i32 s, usize k) {{ g(@s[{range}]); }}"
+        ));
+    }
+    for range in [
+        "last to 0",
+        "last to k",
+        "last - 1 to last - 3",
+        "last - 1 to 0",
+        "3 to 0",
+    ] {
+        assert_error_at(
+            &format!("fn f([]i32 s, usize k) {{ let []i32 t = @s[{range}]; }}"),
+            "a slice is contiguous and ascending; loop over the range or copy it",
+            range,
+        );
+    }
+    // A range in the brackets of a slice's bound is no slice.
+    assert_error_at(
+        "fn n([]i32 s) -> usize { return 1; } \
+         fn f([]i32 s, usize k) { let bool b = s[last - k to 0] == s[k to 0]; }",
+        NEEDS_STEP,
+        "== s[|k to 0",
+    );
+}

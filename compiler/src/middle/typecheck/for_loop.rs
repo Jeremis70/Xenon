@@ -62,7 +62,8 @@ impl FnCtxt<'_, '_> {
         span: Span,
         out: &mut Vec<Stmt>,
     ) -> SemanticResult<()> {
-        let direction = range_direction(range)?;
+        let bounds_span = range.start.span.to(range.end.span);
+        let direction = range_direction(range, bounds_span, false)?;
         let (start, end) = self.check_range_bounds(header, range)?;
         let ty = start.ty.clone();
         let counter = self.let_temp(start, out);
@@ -825,6 +826,7 @@ impl FnCtxt<'_, '_> {
 pub(super) fn literal_value(expr: &ast::Expr) -> Option<BigInt> {
     match &expr.kind {
         Ast::Int(value) => Some(value.clone()),
+        Ast::Group(inner) => literal_value(inner),
         Ast::UnaryOp {
             op: ast::UnaryOp::Neg,
             operand,
@@ -844,28 +846,115 @@ pub(super) struct Direction {
     pub(super) magnitude: BigInt,
 }
 
-/// The direction of `range`, which is always known at compile time.
-///
-/// Two literal bounds give it: down when the start is past the end. A
-/// written `by` must agree with them, and gives it when they cannot. Without
-/// either the range counts up.
-pub(super) fn range_direction(range: &ast::RangeExpr) -> SemanticResult<Direction> {
-    let bounds = match (literal_value(&range.start), literal_value(&range.end)) {
-        (Some(start), Some(end)) if start != end => Some(start > end),
+/// What the source shows of a bound of a range.
+#[derive(Debug)]
+enum Bound {
+    /// An integer literal.
+    Constant(BigInt),
+    /// `last` alone.
+    Last,
+    /// `last` and a constant offset: -1 for `last - 1`.
+    FromLast(BigInt),
+    /// Any other expression with `last` in it: `last - k`.
+    WithLast,
+    /// Anything else.
+    Other,
+}
+
+impl Bound {
+    fn of(expr: &ast::Expr) -> Self {
+        if matches!(expr.kind, Ast::Last) {
+            Bound::Last
+        } else if let Some(value) = literal_value(expr) {
+            Bound::Constant(value)
+        } else if let Some(offset) = offset_from_last(expr) {
+            Bound::FromLast(offset)
+        } else if super::array::mentions_last(expr) {
+            Bound::WithLast
+        } else {
+            Bound::Other
+        }
+    }
+}
+
+/// `n` when `expr` is `last` plus the constant `n`.
+fn offset_from_last(expr: &ast::Expr) -> Option<BigInt> {
+    match &expr.kind {
+        Ast::Last => Some(BigInt::ZERO),
+        Ast::Group(inner) => offset_from_last(inner),
+        Ast::BinOp { lhs, op, rhs } => match op {
+            ast::BinOp::Add => match (offset_from_last(lhs), literal_value(rhs)) {
+                (Some(offset), Some(value)) => Some(offset + value),
+                _ => Some(literal_value(lhs)? + offset_from_last(rhs)?),
+            },
+            ast::BinOp::Sub => Some(offset_from_last(lhs)? - literal_value(rhs)?),
+            _ => None,
+        },
         _ => None,
+    }
+}
+
+/// What the bounds of a range say about its direction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Shown {
+    Down,
+    Up,
+    /// Nothing: it runs up unless a `by` says otherwise.
+    Nothing,
+    /// Nothing, and running up is a likely mistake: `n to 0`.
+    Unclear,
+}
+
+/// The direction the bounds of `range` show: the one rule for loops and
+/// for `[]`.
+///
+/// - Two constants, or two constant offsets from `last`, are compared.
+/// - A bare `last` settles it alone: down from it, up to it.
+/// - `last - n` to a constant runs down.
+/// - Other bounds computed from `last` at the start, and the literal 0
+///   after a start that is not a constant, are unclear: such a range was
+///   likely meant to run down, and running up it would be silently empty.
+fn shown_direction(range: &ast::RangeExpr) -> Shown {
+    let compared = |start: &BigInt, end: &BigInt| match start.cmp(end) {
+        std::cmp::Ordering::Greater => Shown::Down,
+        std::cmp::Ordering::Less => Shown::Up,
+        std::cmp::Ordering::Equal => Shown::Nothing,
     };
+    match (Bound::of(&range.start), Bound::of(&range.end)) {
+        (Bound::Constant(start), Bound::Constant(end))
+        | (Bound::FromLast(start), Bound::FromLast(end)) => compared(&start, &end),
+        (Bound::Last, Bound::Last) => Shown::Nothing,
+        (Bound::Last, _) => Shown::Down,
+        (_, Bound::Last) => Shown::Up,
+        (Bound::FromLast(_) | Bound::WithLast, Bound::Constant(_)) => Shown::Down,
+        (Bound::FromLast(_) | Bound::WithLast, _) => Shown::Unclear,
+        (Bound::Other, Bound::Constant(end)) if end == BigInt::ZERO => Shown::Unclear,
+        (Bound::Constant(_) | Bound::Other, _) => Shown::Nothing,
+    }
+}
+
+/// The direction of `range`, which is always known at compile time: the
+/// one its `by` gives, which must agree with what the bounds show
+/// ([`shown_direction`]), or else the one the bounds show.
+///
+/// A `slice` range, one taken by `@`, only runs up: bounds that leave the
+/// direction unclear are not an error there.
+pub(super) fn range_direction(
+    range: &ast::RangeExpr,
+    range_span: Span,
+    slice: bool,
+) -> SemanticResult<Direction> {
+    let shown = shown_direction(range);
     if let Some(step) = &range.step {
         if step.magnitude == BigInt::ZERO {
             return Err(SemanticError::ZeroRangeStep { span: step.span });
         }
-        // A step against the bounds would make the range empty: a
+        // A step against the bounds would make the range empty, or trap: a
         // mistaken sign.
-        if let Some(descending) = bounds
-            && descending != step.negative
-        {
+        if (shown == Shown::Down && !step.negative) || (shown == Shown::Up && step.negative) {
             return Err(SemanticError::RangeStepDirection {
                 step: step.magnitude.clone(),
-                descending,
+                descending: shown == Shown::Down,
                 span: step.span,
             });
         }
@@ -874,8 +963,11 @@ pub(super) fn range_direction(range: &ast::RangeExpr) -> SemanticResult<Directio
             magnitude: step.magnitude.clone(),
         });
     }
+    if shown == Shown::Unclear && !slice {
+        return Err(SemanticError::RangeNeedsStep { span: range_span });
+    }
     Ok(Direction {
-        descending: bounds.unwrap_or(false),
+        descending: shown == Shown::Down,
         magnitude: BigInt::from(1),
     })
 }

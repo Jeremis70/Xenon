@@ -313,7 +313,7 @@ impl FnCtxt<'_, '_> {
                 self.type_parts(inner, kept)?;
             }
             Ast::AddressOf(operand) => {
-                let place = self.check_place(operand)?;
+                let place = self.check_addressed_place(operand)?;
                 self.keep(key(operand, true), place, kept);
             }
             _ => {}

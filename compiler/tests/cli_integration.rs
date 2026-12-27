@@ -3372,3 +3372,38 @@ fn a_lexer_returns_views_of_its_text() {
         "}\n",
     ));
 }
+
+/// The way ranges with `last` run, and that a slice from `last - k` checks
+/// its bounds when it runs.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn ranges_run_the_way_their_bounds_show() {
+    prints_at_every_level(concat!(
+        "// stdout: 543\n// stdout: 43\n// stdout: 432\n// stdout: 34\n// stdout: 345\n",
+        "// stdout: 54\n// stdout: 4321\n// stdout: 4321\n// stdout: 34\n// stdout: 3210\n",
+        "from std import print;\n",
+        "fn show([]i32 s, usize k) {\n",
+        "    var i32 n = 0;\n",
+        "    for i32 x in s[last to last - 2] { n = n * 10 + x; } print(n as i128); n = 0;\n",
+        "    for i32 x in s[last - 1 to last - 2] { n = n * 10 + x; } print(n as i128); n = 0;\n",
+        "    for i32 x in s[last - 1 to last - 3] { n = n * 10 + x; } print(n as i128); n = 0;\n",
+        "    for i32 x in s[last - 2 to last - 1] { n = n * 10 + x; } print(n as i128); n = 0;\n",
+        "    for i32 x in s[last - k to last] { n = n * 10 + x; } print(n as i128); n = 0;\n",
+        "    for i32 x in s[last until last - k] { n = n * 10 + x; } print(n as i128); n = 0;\n",
+        "    for i32 x in s[last - 1 to 0] { n = n * 10 + x; } print(n as i128); n = 0;\n",
+        "    for i32 x in s[last - 1 to k - 2 by -1] { n = n * 10 + x; } print(n as i128); n = 0;\n",
+        "    let []i32 t = @s[last - 2 to k + 1];\n",
+        "    for i32 x in t { n = n * 10 + x; } print(n as i128); n = 0;\n",
+        "    for usize i in k + 1 to 0 by -1 { n = n * 10 + i as i32; } print(n as i128);\n",
+        "}\n",
+        "#[entry] fn main() { let [5]i32 a = [1, 2, 3, 4, 5]; show(@a, 2); }\n",
+    ));
+    for level in ["0", "3"] {
+        let status = run_status_with(
+            "fn f([]i32 s, usize k) -> usize { let []i32 t = @s[last - 1 to k]; return t.length; }\n\
+             #[entry] fn main() { let [5]i32 a = [1, 2, 3, 4, 5]; f(@a, 1); }\n",
+            &["-O", level],
+        );
+        assert!(!status.success(), "`3 to 1` is out of range");
+    }
+}
