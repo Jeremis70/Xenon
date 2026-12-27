@@ -299,8 +299,12 @@ impl Builder<'_> {
             ExprKind::Binary { op, lhs, rhs } => {
                 unpack!(self.binary_rvalue(block, *op, lhs, rhs))
             }
-            ExprKind::Logical { op, lhs, rhs } => {
-                unpack!(self.binary_rvalue(block, eager_logical_op(*op), lhs, rhs))
+            ExprKind::Logical {
+                op: LogicalOp::Xor,
+                lhs,
+                rhs,
+            } => {
+                unpack!(self.binary_rvalue(block, BinOp::BitXor, lhs, rhs))
             }
             ExprKind::Cast { kind, operand } => {
                 let (block, operand) = unpack!(self.as_operand(block, operand));
@@ -314,7 +318,12 @@ impl Builder<'_> {
                 let (block, place) = unpack!(self.as_place(block, place));
                 (block, Rvalue::AddressOf(*kind, mutability, place))
             }
-            ExprKind::Call { .. } | ExprKind::If { .. } => {
+            ExprKind::Call { .. }
+            | ExprKind::If { .. }
+            | ExprKind::Logical {
+                op: LogicalOp::And | LogicalOp::Or,
+                ..
+            } => {
                 let (block, temp) = unpack!(self.as_temp(block, expr));
                 (block, Rvalue::Use(Operand::Copy(temp.into())))
             }
@@ -1095,6 +1104,11 @@ impl Builder<'_> {
                 else_expr,
                 expr.span,
             ),
+            ExprKind::Logical {
+                op: op @ (LogicalOp::And | LogicalOp::Or),
+                lhs,
+                rhs,
+            } => self.lower_short_circuit(block, destination, *op, lhs, rhs, expr.span),
             _ => {
                 let (block, rvalue) = unpack!(self.as_rvalue(block, expr));
                 let source_info = self.source_info(expr.span);
@@ -1126,15 +1140,6 @@ pub(super) fn has_side_effects(expr: &Expr) -> bool {
     let mut finder = Finder { found: false };
     finder.visit_expr(expr);
     finder.found
-}
-
-/// The MIR operator of an eager logical operator on `bool`.
-fn eager_logical_op(op: LogicalOp) -> BinOp {
-    match op {
-        LogicalOp::And => BinOp::BitAnd,
-        LogicalOp::Or => BinOp::BitOr,
-        LogicalOp::Xor => BinOp::BitXor,
-    }
 }
 
 /// The MIR constant of a literal expression.

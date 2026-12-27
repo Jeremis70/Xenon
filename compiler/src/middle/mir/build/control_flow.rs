@@ -19,10 +19,13 @@
 //! to that latch. Exit and latch blocks are only created
 //! when something jumps to them, so a loop that is never left diverges.
 
-use crate::middle::thir::{Block, ConditionPlacement, Expr, LoopCondition};
+use crate::middle::ops::UnOp;
+use crate::middle::thir::{Block, ConditionPlacement, Expr, ExprKind, LogicalOp, LoopCondition};
 use crate::source::Span;
 
-use super::super::{BasicBlock, Operand, Place, RETURN_PLACE, SwitchTargets, TerminatorKind};
+use super::super::{
+    BasicBlock, Constant, Operand, Place, RETURN_PLACE, Rvalue, SwitchTargets, TerminatorKind,
+};
 use super::scope::{LoopJump, LoopScope};
 use super::{Builder, Flow, LowerErrorKind, LowerResult};
 
@@ -82,6 +85,12 @@ impl Builder<'_> {
         condition: &Expr,
         span: Span,
     ) -> Result<Option<(BasicBlock, BasicBlock)>, LowerErrorKind> {
+        if short_circuits(condition) {
+            let if_true = self.cfg.new_block();
+            let if_false = self.cfg.new_block();
+            self.branch_to(block, condition, if_true, if_false, span)?;
+            return Ok(Some((if_true, if_false)));
+        }
         let Flow::Continue(block, discr) = self.as_operand(block, condition)? else {
             return Ok(None);
         };
@@ -89,6 +98,82 @@ impl Builder<'_> {
         let if_false = self.cfg.new_block();
         self.switch_bool(block, discr, if_true, if_false, span);
         Ok(Some((if_true, if_false)))
+    }
+
+    /// Evaluates `condition` and jumps to `if_true` or `if_false`. The
+    /// operands of `and`, `or`, and of a `not` around them, branch there
+    /// themselves: no `bool` is built, and a right side the left one makes
+    /// useless is never reached.
+    fn branch_to(
+        &mut self,
+        block: BasicBlock,
+        condition: &Expr,
+        if_true: BasicBlock,
+        if_false: BasicBlock,
+        span: Span,
+    ) -> Result<(), LowerErrorKind> {
+        match &condition.kind {
+            ExprKind::Logical {
+                op: LogicalOp::And,
+                lhs,
+                rhs,
+            } => {
+                let right = self.cfg.new_block();
+                self.branch_to(block, lhs, right, if_false, span)?;
+                self.branch_to(right, rhs, if_true, if_false, span)
+            }
+            ExprKind::Logical {
+                op: LogicalOp::Or,
+                lhs,
+                rhs,
+            } => {
+                let right = self.cfg.new_block();
+                self.branch_to(block, lhs, if_true, right, span)?;
+                self.branch_to(right, rhs, if_true, if_false, span)
+            }
+            ExprKind::Unary {
+                op: UnOp::Not,
+                operand,
+            } => self.branch_to(block, operand, if_false, if_true, span),
+            _ => {
+                if let Flow::Continue(block, discr) = self.as_operand(block, condition)? {
+                    self.switch_bool(block, discr, if_true, if_false, span);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Lowers `lhs and rhs`, or `lhs or rhs` if `op` is `Or`, into
+    /// `destination`: the right side is evaluated only if the left one
+    /// does not decide the result.
+    pub(super) fn lower_short_circuit(
+        &mut self,
+        block: BasicBlock,
+        destination: Place,
+        op: LogicalOp,
+        lhs: &Expr,
+        rhs: &Expr,
+        span: Span,
+    ) -> LowerResult<()> {
+        let Some((if_true, if_false)) = self.branch(block, lhs, span)? else {
+            return Ok(Flow::Diverge);
+        };
+        let is_or = op == LogicalOp::Or;
+        let (right, decided) = if is_or {
+            (if_false, if_true)
+        } else {
+            (if_true, if_false)
+        };
+        let source_info = self.source_info(span);
+        self.cfg.push_assign(
+            decided,
+            source_info,
+            destination.clone(),
+            Rvalue::Use(Operand::constant(Constant::bool(is_or))),
+        );
+        let right = self.into(right, destination, rhs)?;
+        Ok(self.join([right, Flow::Continue(decided, ())], span))
     }
 
     /// Ends `block` with a branch on the `bool` operand `discr`.
@@ -162,10 +247,9 @@ impl Builder<'_> {
             }
             Some(condition) if condition.placement == ConditionPlacement::Before => {
                 // `start` is the header testing the condition.
-                let (test_end, discr) = unpack!(self.as_operand(start, &condition.expr));
                 let body_start = self.cfg.new_block();
                 let exit = self.cfg.new_block();
-                self.switch_loop(test_end, discr, condition, body_start, exit, span);
+                self.branch_loop(start, condition, body_start, exit, span)?;
                 match increment {
                     None => {
                         self.push_loop(label, Some(start), Some(exit));
@@ -200,14 +284,11 @@ impl Builder<'_> {
                     self.cfg.goto(end, source_info, latch);
                 }
                 let mut frame = self.pop_loop()?;
-                if let Some(latch) = frame.continue_block
-                    && let Flow::Continue(test_end, discr) =
-                        self.as_operand(latch, &condition.expr)?
-                {
+                if let Some(latch) = frame.continue_block {
                     let exit = *frame
                         .break_block
                         .get_or_insert_with(|| self.cfg.new_block());
-                    self.switch_loop(test_end, discr, condition, start, exit, span);
+                    self.branch_loop(latch, condition, start, exit, span)?;
                 }
                 frame
             }
@@ -234,22 +315,22 @@ impl Builder<'_> {
         self.pop_loop()
     }
 
-    /// Ends `block` with the test of a loop condition.
-    fn switch_loop(
+    /// Evaluates a loop condition from `block` and jumps to `body` or
+    /// `exit`.
+    fn branch_loop(
         &mut self,
         block: BasicBlock,
-        discr: Operand,
         condition: &LoopCondition,
         body: BasicBlock,
         exit: BasicBlock,
         span: Span,
-    ) {
+    ) -> Result<(), LowerErrorKind> {
         let (if_true, if_false) = if condition.continue_if {
             (body, exit)
         } else {
             (exit, body)
         };
-        self.switch_bool(block, discr, if_true, if_false, span);
+        self.branch_to(block, &condition.expr, if_true, if_false, span)
     }
 
     /// Lowers `break` or `continue`: leaves the scopes inside the loop
@@ -282,5 +363,17 @@ impl Builder<'_> {
         self.cfg
             .terminate(block, source_info, TerminatorKind::Return);
         Ok(Flow::Diverge)
+    }
+}
+
+/// Whether `condition` is an `and` or an `or`, or the `not` of one.
+fn short_circuits(condition: &Expr) -> bool {
+    match &condition.kind {
+        ExprKind::Logical { op, .. } => matches!(op, LogicalOp::And | LogicalOp::Or),
+        ExprKind::Unary {
+            op: UnOp::Not,
+            operand,
+        } => short_circuits(operand),
+        _ => false,
     }
 }

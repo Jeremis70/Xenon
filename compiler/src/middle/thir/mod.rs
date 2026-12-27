@@ -338,8 +338,8 @@ pub enum ExprKind {
         lhs: Box<Expr>,
         rhs: Box<Expr>,
     },
-    /// A logical operation on two `bool`s. Both operands are always
-    /// evaluated, left to right.
+    /// A logical operation on two `bool`s, the left one evaluated first:
+    /// see [`LogicalOp`] for when the right one is.
     Logical {
         op: LogicalOp,
         lhs: Box<Expr>,
@@ -405,7 +405,8 @@ pub enum Literal {
     Bytes(Arc<[u8]>),
 }
 
-/// Logical operators. Today they are eager: both operands are evaluated.
+/// Logical operators. `and` and `or` evaluate their right operand only when
+/// the left one does not decide the result; `xor` always needs both.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum LogicalOp {
     /// `and`

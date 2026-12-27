@@ -3245,3 +3245,98 @@ fn emit_keeps_the_requested_files_of_a_linked_build() {
         assert!(dir.path().join(name).is_file(), "{name} is missing");
     }
 }
+
+/// Runs `src` at `-O 0` and `-O 3`, expecting the stdout its `// stdout:`
+/// lines give and exit code 0.
+#[cfg(feature = "llvm-backend")]
+fn prints_at_every_level(src: &str) {
+    for level in ["0", "3"] {
+        assert_eq!(compile_and_run_with(src, &["-O", level]), 0, "-O {level}");
+    }
+}
+
+/// `a and b` evaluates `b` only if `a` is true, `a or b` only if `a` is
+/// false, and `xor` always both, wherever they are used.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn and_or_evaluate_the_right_side_only_when_needed() {
+    prints_at_every_level(concat!(
+        "// stdout: 1\n// stdout: 1\n// stdout: 2\n// stdout: 1\n// stdout: 2\n",
+        "// stdout: 1\n// stdout: 1\n// stdout: 2\n// stdout: 100\n",
+        // Nested: 1, 3 then 1, 2.
+        "// stdout: 1\n// stdout: 3\n// stdout: 101\n",
+        "// stdout: 1\n// stdout: 2\n// stdout: 102\n",
+        "from std import print;\n",
+        "fn say(i32 n, bool result) -> bool { print(n as i128); return result; }\n",
+        "#[entry] fn main() {\n",
+        "    let bool a = say(1, false) and say(2, true);\n",
+        "    let bool b = say(1, true) and say(2, true);\n",
+        "    let bool c = say(1, false) or say(2, true);\n",
+        "    let bool d = say(1, true) or say(2, true);\n",
+        "    let bool e = say(1, true) xor say(2, true);\n",
+        "    if not a and b and c and d and not e { print(100); }\n",
+        "    if say(1, false) and say(2, true) or say(3, true) { print(101); }\n",
+        "    if say(1, false) or not (say(2, false) and say(3, true)) { print(102); }\n",
+        "}\n",
+    ));
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn and_or_guard_what_follows_them() {
+    prints_at_every_level(concat!(
+        "// stdout: ok\n// stdout: 1\n// stdout: 2\n// stdout: 3\n// stdout: 4\n",
+        "// stdout: 5\n// stdout: 2\n// stdout: 3\n",
+        "from std import print;\n",
+        "fn before(usize j) { if j > 0 and j - 1 > 5 { print(\"x\"); } print(\"ok\"); }\n",
+        "fn three(*i32 p, bool valid) -> bool { return valid and *p == 3; }\n",
+        "fn sort([]mut i32 a) {\n",
+        "    for usize i in 0 until a.length {\n",
+        "        var usize j = i;\n",
+        "        while j > 0 and a[j - 1] > a[j] {\n",
+        "            a[j - 1], a[j] = a[j], a[j - 1];\n",
+        "            j -= 1;\n",
+        "        }\n",
+        "    }\n",
+        "}\n",
+        "fn find([]i32 a, i32 x) -> usize {\n",
+        "    var usize i = 0;\n",
+        "    while i < a.length and a[i] != x { i += 1; }\n",
+        "    return i;\n",
+        "}\n",
+        "#[entry] fn main() {\n",
+        "    before(0);\n",
+        "    if three(@0x0, false) { print(\"x\"); }\n",
+        "    var [5]i32 a = [4, 2, 5, 1, 3];\n",
+        "    sort(@a);\n",
+        "    for i32 x in a { print(x as i128); }\n",
+        "    print(find(@a, 3) as i128);\n",
+        "    print(find(@a[0 until 3], 9) as i128);\n",
+        "}\n",
+    ));
+}
+
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn and_or_short_circuit_in_every_kind_of_condition() {
+    prints_at_every_level(concat!(
+        "// stdout: 0\n// stdout: 1\n// stdout: 2\n// stdout: 7\n// stdout: 8\n",
+        "// stdout: 9\n// stdout: 1\n",
+        "from std import print;\n",
+        "fn early([]i32 a) -> i32 { return 7 if a.length == 0 or a[0] == 0; return 1; }\n",
+        "fn late([]i32 a) -> i32 { return 8 unless a.length > 0 and a[0] == 0; return 1; }\n",
+        "#[entry] fn main() {\n",
+        "    let [3]i32 a = [5, 6, 7];\n",
+        "    let []i32 s = @a;\n",
+        "    let []i32 none = @a[0 until 0];\n",
+        "    var usize i = 0;\n",
+        "    until i == s.length or s[i] > 6 { i += 1; }\n",
+        "    for usize k in 0 to 3 where k < s.length and s[k] > 0 { print(k as i128); }\n",
+        "    print(early(none) as i128);\n",
+        "    print(late(none) as i128);\n",
+        "    print(9 if none.length > 0 and none[0] == 1 or i == 2 else 10);\n",
+        "    let bool value = none.length == 0 or none[0] == 1;\n",
+        "    if value { print(1); }\n",
+        "}\n",
+    ));
+}

@@ -173,6 +173,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- `and` and `or` evaluate their right side only when the left one does not
+  decide the result, so `j > 0 and a[j - 1] > a[j]` no longer traps when
+  `j` is 0. Both sides used to be evaluated always. `xor` still needs both.
 - Builds running at once in one folder no longer link each other's object
   file: it is temporary and private to each build. A linked build therefore
   no longer writes `out.o` and `out.ll`; `--emit link,obj,ir` keeps them.

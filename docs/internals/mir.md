@@ -381,8 +381,9 @@ owned by the caller rather than cached on `Body`, so a MIR mutation cannot
 leave stale analysis state.
 
 The language-level contracts are explicit: arithmetic uses the resolved
-operand type's width and conversions appear as MIR casts; logical operators
-evaluate both operands; references auto-dereference while raw pointers
+operand type's width and conversions appear as MIR casts; `and` and `or`
+become branches, their right operand in a block of its own, and `xor` a
+`BitXor`; references auto-dereference while raw pointers
 require explicit dereference. A loop is a statement with no value; it
 diverges when it has no exit. `usize`, `isize`, and address checks use the selected target's
 pointer width.
