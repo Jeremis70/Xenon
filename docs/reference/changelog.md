@@ -173,6 +173,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A reference to a loop's local kept into the next iteration is one error,
+  that the local ends while the reference is still used. It also gave a
+  misleading one, "cannot write `l` while it is borrowed", where `l` is
+  declared.
 - A method returning a view it only stores, such as a lexer returning
   `self.src` or `@self.src[i until j]`, no longer keeps `self` borrowed:
   the result borrows what the stored `&T`, `[]T` or `str` refers to. The

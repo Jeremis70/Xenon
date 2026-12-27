@@ -236,11 +236,23 @@ pub(super) fn check_body(
         holds,
         live: liveness,
         errors: RefCell::new(Vec::new()),
+        outlived: RefCell::new(Vec::new()),
         reported: RefCell::new(BTreeSet::new()),
         reserve_conflicts: RefCell::new(BTreeSet::new()),
     };
     checker.check();
+    let reported = checker.reported.into_inner();
     let mut errors = checker.errors.into_inner();
+    // A conflict that needs a loan to outlive its storage is the mistake
+    // reported where that storage ends.
+    errors.extend(
+        checker
+            .outlived
+            .into_inner()
+            .into_iter()
+            .filter(|(root, _)| !reported.contains(root))
+            .map(|(_, error)| error),
+    );
     errors.sort_by_key(|error| match error.site {
         ErrorSite::Location(location) => Some(location),
         _ => None,
@@ -406,6 +418,9 @@ struct Checker<'a, 'cx> {
     holds: Results<HoldsAnalysis<'a, 'cx>>,
     live: Results<PlaceLiveness<'a>>,
     errors: RefCell<Vec<AnalysisError>>,
+    /// Conflicts with a loan that only reaches the access past the end of
+    /// what it borrows, around a loop, by the loan it narrows.
+    outlived: RefCell<Vec<(LoanId, AnalysisError)>>,
     /// Loans whose storage error is reported already, by the loan they
     /// narrow: a narrowed loan is the same borrow.
     reported: RefCell<BTreeSet<LoanId>>,
@@ -519,13 +534,16 @@ impl Checker<'_, '_> {
         live: &LoanSet,
         during: bool,
     ) -> bool {
-        let Some(loan_id) = live
+        let mut conflicts = live
             .iter()
             .copied()
-            .find(|loan| self.conflicts(location, *loan, access, at))
-        else {
+            .filter(|loan| self.conflicts(location, *loan, access, at))
+            .peekable();
+        let Some(&first) = conflicts.peek() else {
             return false;
         };
+        let within = conflicts.find(|loan| !self.outlives_storage(*loan, location));
+        let loan_id = within.unwrap_or(first);
         // A reservation that conflicts is reported, not its activation too.
         match access.kind {
             AccessKind::Reserve => {
@@ -655,7 +673,42 @@ impl Checker<'_, '_> {
             });
         }
         let kind = AnalysisErrorKind::BorrowConflict { conflict };
-        self.push(location, kind, labels);
+        let error = self.error(location, kind, labels);
+        if within.is_some() {
+            self.errors.borrow_mut().push(error);
+        } else {
+            let root = self.cx.loans.root(loan_id);
+            self.outlived.borrow_mut().push((root, error));
+        }
+        true
+    }
+
+    /// Whether `loan_id` borrows a local's own storage and reaches
+    /// `location` only past the end of that storage: on the next iteration
+    /// of the loop the local is in.
+    fn outlives_storage(&self, loan_id: LoanId, location: Location) -> bool {
+        let loan = &self.cx.loans.loans[self.cx.loans.root(loan_id)];
+        if loan.param || !loan.place.is_direct() || loan.location == location {
+            return false;
+        }
+        let ends = |at: Location| {
+            self.body().basic_blocks()[at.block]
+                .statements
+                .get(at.statement_index)
+                .is_some_and(
+                    |statement| matches!(statement.kind, StatementKind::StorageDead(local) if local == loan.place.local),
+                )
+        };
+        let mut pending = self.next_locations(loan.location);
+        let mut seen = BTreeSet::new();
+        while let Some(at) = pending.pop() {
+            if at == location {
+                return false;
+            }
+            if !ends(at) && seen.insert(at) {
+                pending.extend(self.next_locations(at));
+            }
+        }
         true
     }
 
@@ -1144,14 +1197,22 @@ impl Checker<'_, '_> {
     }
 
     fn push(&self, location: Location, kind: AnalysisErrorKind, labels: Vec<ErrorLabel>) {
-        let body = self.body();
-        let error = AnalysisError::new(
+        let error = self.error(location, kind, labels);
+        self.errors.borrow_mut().push(error);
+    }
+
+    fn error(
+        &self,
+        location: Location,
+        kind: AnalysisErrorKind,
+        labels: Vec<ErrorLabel>,
+    ) -> AnalysisError {
+        AnalysisError::new(
             self.program,
-            body.def_id(),
+            self.body().def_id(),
             ErrorSite::Location(location),
             kind,
         )
-        .with_labels(labels);
-        self.errors.borrow_mut().push(error);
+        .with_labels(labels)
     }
 }
