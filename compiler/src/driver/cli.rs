@@ -233,7 +233,9 @@ pub struct CodegenArgs {
     #[arg(long, value_name = "N")]
     pub jobs: Option<usize>,
 
-    /// Additional rustc-style codegen options (repeatable), e.g. -C target-cpu=native.
+    /// Codegen options (repeatable). `overflow-checks=off` makes `+`, `-`,
+    /// `*` and `**` on integers wrap instead of trapping; the default is
+    /// `on` at every optimization level.
     #[arg(short = 'C', action = ArgAction::Append, value_name = "OPT[=VALUE]")]
     pub codegen_opt: Vec<String>,
 }

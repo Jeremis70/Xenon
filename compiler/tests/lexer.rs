@@ -268,3 +268,36 @@ fn var_and_mut_are_keywords() {
         ]
     );
 }
+
+/// `+%` and `+%=` are one token each, and the operators kept for later say
+/// what they will do.
+#[test]
+fn wrapping_operators_are_single_tokens() {
+    let kinds = |src: &str| -> Vec<TokenKind> {
+        let tokens = lex(src).expect("lexing should succeed");
+        tokens.iter().map(|token| token.kind).collect()
+    };
+    for (src, kind) in [
+        ("+%", TokenKind::PlusPercent),
+        ("-%", TokenKind::MinusPercent),
+        ("*%", TokenKind::StarPercent),
+        ("+%=", TokenKind::PlusPercentEq),
+        ("-%=", TokenKind::MinusPercentEq),
+        ("*%=", TokenKind::StarPercentEq),
+    ] {
+        assert_eq!(kinds(src), [kind], "{src}");
+    }
+    assert_eq!(kinds("+ %"), [TokenKind::Plus, TokenKind::Percent]);
+    for op in ["+", "-", "*"] {
+        for (suffix, meaning) in [("|", "saturate"), ("?", "whether it overflowed")] {
+            for eq in ["", "="] {
+                let op = format!("{op}{suffix}{eq}");
+                let error = lex(&format!("a {op} b")).expect_err("reserved");
+                let start = format!("`{op}` is not supported yet: ");
+                assert!(error.message.starts_with(&start), "{}", error.message);
+                assert!(error.message.contains(meaning), "{}", error.message);
+                assert_eq!((error.span.start, error.span.end), (2, 2 + op.len()));
+            }
+        }
+    }
+}

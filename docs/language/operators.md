@@ -1,6 +1,7 @@
 # Operators
 
-This page lists currently documented operator families and overflow suffix modes.
+This page lists the operators, and what happens when integer arithmetic
+overflows.
 
 ## Arithmetic
 
@@ -18,11 +19,10 @@ of any width; the result has the base's type. A signed exponent is a type
 error, and an untyped literal exponent is a `u32`, so `x ** 2` works for any
 integer `x`. `0 ** 0` is `1`. Floats are not supported yet.
 
-A result that does not fit the base's type is an overflow, like `*`: a
-constant expression such as `2 ** 64` in `u64` is a compile error. At
-runtime it panics at `-O 0` and wraps at higher optimization levels. The
-computation takes one step per bit
-of the exponent.
+A result that does not fit the base's type is an [overflow](#overflow), as
+for `*`: a constant expression such as `2 ** 64` in `u64` is a compile
+error, and at runtime it panics. There is no wrapping `**`. The computation
+takes one step per bit of the exponent.
 
 `**` binds tighter than every other binary operator and than `-`, `~` and
 `not`, but looser than `*` and `@`, and groups to the right:
@@ -170,31 +170,57 @@ before any element is compared.
 
 ## Assignment variants
 
-- Compound assignment includes arithmetic and bitwise forms (for example `+=`, `**=`, `&=`, `>>=`).
+- Compound assignment includes arithmetic and bitwise forms (for example `+=`, `+%=`, `**=`, `&=`, `>>=`).
 - Parallel assignment `a, b = b, a` evaluates every value before storing
   any; see [Syntax Basics](syntax-basics.md#tuples-and-parallel-assignment).
 - Increment/decrement (`++`, `--`) are statement-only in the draft notes.
 
-## Overflow modes
+## Overflow
 
-Draft suffixes for overflow-sensitive operations:
+`+`, `-`, `*`, `**`, unary `-`, their assignments (`+=`, ...), `++` and
+`--` **panic** when the result does not fit the integer type, at every
+optimization level. A result known at compile time not to fit is a compile
+error.
 
-| Suffix | Behavior |
-| --- | --- |
-| none | default behavior (may overflow) |
-| `%` | wrapping |
-| `|` | saturating |
-| `?` | checked (returns result + overflow flag) |
+When wrapping around is what you want, as in a hash, say so with `%`:
 
-Example:
+| Operator | Assignment | Result |
+| --- | --- | --- |
+| `+%` | `+%=` | the sum, keeping the low bits |
+| `-%` | `-%=` | the difference, keeping the low bits |
+| `*%` | `*%=` | the product, keeping the low bits |
 
-```xe planned
-let u8 a = 20;
-let u8 b = 10;
-let u8 sum = a + b;
-let u8 wrapped = a +% b;               // planned: wrapping
-let u8 saturated = a +| b;             // planned: saturating
-let u8 checked, bool overflow = a +? b; // planned: checked
+They work on integers of any width, signed or not, and never panic. They
+bind and group as `+`, `-` and `*`, and take operands of one type as those
+do. Floats have none: their arithmetic does not wrap.
+
+```xe
+fn fnv_1a([]u8 bytes) -> u64 {
+    var u64 hash = 0xcbf29ce484222325;
+    for u8 byte in bytes {
+        hash ^= byte as u64;
+        hash *%= 0x100000001b3;   // modulo 2 ** 64
+    }
+    return hash;
+}
 ```
 
-Combined suffixes are documented as possible (`+%?`, `+|?`).
+`-C overflow-checks=off` makes the plain operators wrap instead of
+panicking, in the whole program. It is a choice of its own: `-O` never makes
+it. Every other check stays: bounds, division by zero, shifts, casts. An
+index, a range or a loop counter never wraps into a valid one, whatever the
+option.
+
+Two more suffixes are reserved, and are "not supported yet" errors today:
+
+| Suffix | Planned result |
+| --- | --- |
+| `\|` | saturating: the closest value of the type |
+| `?` | the wrapped result, and a `bool` that says whether it overflowed |
+
+```xe planned
+let u8 a = 200;
+let u8 b = 100;
+let u8 saturated = a +| b;              // planned: 255
+let u8 sum, bool overflowed = a +? b;   // planned: 44, true
+```

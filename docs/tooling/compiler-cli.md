@@ -93,8 +93,13 @@ with a diagnostic rather than silently continuing.
 code and data, and the linker is invoked to match: `pie` links a
 position-independent executable (`-pie`), `static` and `dynamic-no-pic` link
 a fixed-address one (`-no-pie`), and `pic` keeps the toolchain's default,
-which position-independent code fits either way. `--code-model`, `-C`,
-`--linker`, and `--link-arg` are accepted but not applied yet.
+which position-independent code fits either way.
+
+`-C overflow-checks=off` makes integer `+`, `-`, `*` and `**` wrap instead
+of panicking (see [Overflow](../language/operators.md#overflow)); the default
+is `on`, whatever `-O` is. Any other `-C` name or value is an error.
+
+`--code-model`, `--linker`, and `--link-arg` are accepted but not applied yet.
 
 `-o` selects the linked executable when linking. With exactly one non-link
 artifact (`mir`, `ir`, or `obj`), it selects that artifact's file path; use

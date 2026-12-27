@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Wrapping operators `+%`, `-%`, `*%` and `+%=`, `-%=`, `*%=` on integers:
+  they keep the low bits and never panic. `+|` and `+?` with their `-`, `*`
+  and assignment forms are reserved for saturating and overflow-reporting
+  operators. See [Overflow](../language/operators.md#overflow).
+- `-C overflow-checks=off` makes the plain operators wrap. Unknown `-C`
+  options and values are now errors; they were ignored.
 - `T.checked(x)` and `T.truncate(x)` on every integer type: any integer to
   `T`, trapping if it does not fit, or keeping the low bits. See
   [Conversions](../language/types.md#between-integers).
@@ -225,6 +231,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- **Breaking:** integer overflow panics at every optimization level. At
+  `-O 1` and above it used to wrap silently, so a program could give
+  another result when optimized. Use `+%`, `-%` and `*%` where wrapping is
+  meant.
 - **Breaking:** `as` between integers is only allowed when the target type
   holds every value of the source type, so it cannot fail. `i32 as u8` is
   an error that names `u8.checked(x)`, what the cast did until now, and

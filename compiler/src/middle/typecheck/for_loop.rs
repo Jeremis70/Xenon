@@ -394,9 +394,15 @@ impl FnCtxt<'_, '_> {
                 let ty = len.ty.clone();
                 let zero = self.int_literal(BigInt::from(0), ty.clone(), span)?;
                 let one = self.int_literal(BigInt::from(1), ty.clone(), span)?;
-                let before = binary(BinOp::Sub, ty.clone(), len.clone(), one.clone(), span);
+                let before = binary(
+                    BinOp::SubWrapping,
+                    ty.clone(),
+                    len.clone(),
+                    one.clone(),
+                    span,
+                );
                 let quotient = binary(BinOp::Div, ty.clone(), before, step.clone(), span);
-                let some = binary(BinOp::Add, ty.clone(), quotient, one, span);
+                let some = binary(BinOp::AddWrapping, ty.clone(), quotient, one, span);
                 let empty = binary(BinOp::Eq, Type::Bool, len.clone(), zero.clone(), span);
                 Expr {
                     kind: ExprKind::If {
@@ -412,15 +418,21 @@ impl FnCtxt<'_, '_> {
         };
         let position = |this: &mut Self, k: Expr| -> SemanticResult<Expr> {
             let offset = match &step {
-                Some(step) => binary(BinOp::Mul, k.ty.clone(), k, step.clone(), span),
+                Some(step) => binary(BinOp::MulWrapping, k.ty.clone(), k, step.clone(), span),
                 None => k,
             };
             if !descending {
                 return Ok(offset);
             }
             let one = this.int_literal(BigInt::from(1), len.ty.clone(), span)?;
-            let last = binary(BinOp::Sub, len.ty.clone(), len.clone(), one, span);
-            Ok(binary(BinOp::Sub, len.ty.clone(), last, offset, span))
+            let last = binary(BinOp::SubWrapping, len.ty.clone(), len.clone(), one, span);
+            Ok(binary(
+                BinOp::SubWrapping,
+                len.ty.clone(),
+                last,
+                offset,
+                span,
+            ))
         };
         let condition = binary(BinOp::Lt, Type::Bool, self.read(index, span), count, span);
         let increment = vec![self.advance(index, &BigInt::from(1), false, span)];
@@ -563,7 +575,7 @@ impl FnCtxt<'_, '_> {
                 (end, counter)
             };
             let distance = binary(
-                BinOp::Sub,
+                BinOp::SubWrapping,
                 wide.clone(),
                 widen(self.read(far, span), &wide),
                 widen(self.read(near, span), &wide),
@@ -825,9 +837,9 @@ impl FnCtxt<'_, '_> {
     ) -> Stmt {
         let ty = &self.bindings[counter].ty;
         let (forward, backward) = if descending {
-            (BinOp::Sub, BinOp::Add)
+            (BinOp::SubWrapping, BinOp::AddWrapping)
         } else {
-            (BinOp::Add, BinOp::Sub)
+            (BinOp::AddWrapping, BinOp::SubWrapping)
         };
         let step = self
             .int_literal(magnitude.clone(), ty.clone(), span)

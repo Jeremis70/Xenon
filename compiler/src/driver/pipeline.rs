@@ -283,9 +283,39 @@ fn borrow_mode(unstable: &[String]) -> Result<BorrowMode, Failure> {
     Ok(mode)
 }
 
+/// The overflow mode from the `-C` options: integer overflow traps unless
+/// `-C overflow-checks=off` is given. The optimization level never matters.
+fn overflow_mode(codegen: &[String]) -> Result<OverflowMode, Failure> {
+    let mut mode = OverflowMode::Checked;
+    for option in codegen {
+        let (name, value) = match option.split_once('=') {
+            Some((name, value)) => (name, Some(value)),
+            None => (option.as_str(), None),
+        };
+        if name != "overflow-checks" {
+            return Err(internal(
+                "usage",
+                format!("unknown codegen option `{name}`: expected `overflow-checks`"),
+            ));
+        }
+        mode = match value {
+            Some("on") => OverflowMode::Checked,
+            Some("off") => OverflowMode::Wrapping,
+            _ => {
+                return Err(internal(
+                    "usage",
+                    format!("`-C {option}`: `overflow-checks` takes `on` or `off`"),
+                ));
+            }
+        };
+    }
+    Ok(mode)
+}
+
 /// Runs the frontend and the MIR pipeline up to Runtime MIR, reporting any
 /// error.
 fn lower_to_runtime_mir(session: &Session, target: &TargetSpec) -> Result<MirProgram, Failure> {
+    let overflow = overflow_mode(&session.codegen_opt)?;
     let parsed = parse_source(session)?;
     let emitter = Emitter::new(session, &parsed.sources);
 
@@ -325,10 +355,6 @@ fn lower_to_runtime_mir(session: &Session, target: &TargetSpec) -> Result<MirPro
         return Err(Failure::Reported);
     }
 
-    let overflow = match session.opt_level {
-        None | Some(OptLevel::O0) => OverflowMode::Checked,
-        Some(_) => OverflowMode::Wrapping,
-    };
     normalize_runtime_checks(&mut mir, target, RuntimeCheckPolicy { overflow }).map_err(
         |error| {
             internal(

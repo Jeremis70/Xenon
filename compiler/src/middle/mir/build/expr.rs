@@ -204,7 +204,7 @@ impl Builder<'_> {
                         source_info,
                         index.into(),
                         Rvalue::binary(
-                            BinOp::Sub,
+                            BinOp::SubWrapping,
                             len,
                             Operand::constant(Constant::int(1, Type::USize)),
                         ),
@@ -241,7 +241,7 @@ impl Builder<'_> {
                 (
                     next,
                     Rvalue::binary(
-                        BinOp::Sub,
+                        BinOp::SubWrapping,
                         len,
                         Operand::constant(Constant::int(1, Type::USize)),
                     ),
@@ -457,7 +457,7 @@ impl Builder<'_> {
                 source_info,
                 bound.into(),
                 Rvalue::binary(
-                    BinOp::Sub,
+                    BinOp::SubWrapping,
                     Operand::Copy(start.into()),
                     Operand::constant(Constant::int(1, ty.clone())),
                 ),
@@ -514,7 +514,7 @@ impl Builder<'_> {
                     edge,
                     source_info,
                     other.into(),
-                    Rvalue::binary(BinOp::Sub, start_operand.clone(), one.clone()),
+                    Rvalue::binary(BinOp::SubWrapping, start_operand.clone(), one.clone()),
                 );
                 let edge = self.assert_all(
                     edge,
@@ -546,7 +546,7 @@ impl Builder<'_> {
                     inside,
                     source_info,
                     after.into(),
-                    Rvalue::binary(BinOp::Add, end_operand, one),
+                    Rvalue::binary(BinOp::AddWrapping, end_operand, one),
                 );
                 self.cfg
                     .terminate(inside, source_info, TerminatorKind::Goto { target: join });
@@ -567,7 +567,7 @@ impl Builder<'_> {
                     self.source_info(span),
                     after.into(),
                     Rvalue::binary(
-                        BinOp::Add,
+                        BinOp::AddWrapping,
                         end_operand,
                         Operand::constant(Constant::int(1, ty.clone())),
                     ),
@@ -721,7 +721,7 @@ impl Builder<'_> {
                     source_info,
                     count.into(),
                     Rvalue::binary(
-                        BinOp::Sub,
+                        BinOp::SubWrapping,
                         Operand::Copy(end.into()),
                         Operand::Copy(start.into()),
                     ),
@@ -1047,7 +1047,7 @@ impl Builder<'_> {
             source_info,
             index.into(),
             Rvalue::binary(
-                BinOp::Add,
+                BinOp::AddWrapping,
                 Operand::Copy(index.into()),
                 Operand::constant(Constant::int(1, index_ty)),
             ),

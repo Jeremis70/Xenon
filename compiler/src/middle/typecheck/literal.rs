@@ -61,9 +61,12 @@ pub(super) fn literal_class(expr: &Expr) -> Option<LiteralClass> {
         } => literal_class(operand).filter(|class| *class == LiteralClass::Int),
         ExprKind::BinOp { lhs, op, rhs } => match op {
             BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Mod => same_class(lhs, rhs),
-            BinOp::BitwiseAnd | BinOp::BitwiseOr | BinOp::BitwiseXor => {
-                same_class(lhs, rhs).filter(|class| *class == LiteralClass::Int)
-            }
+            BinOp::AddWrapping
+            | BinOp::SubWrapping
+            | BinOp::MulWrapping
+            | BinOp::BitwiseAnd
+            | BinOp::BitwiseOr
+            | BinOp::BitwiseXor => same_class(lhs, rhs).filter(|class| *class == LiteralClass::Int),
             // A shift or a power has the type of its left operand.
             BinOp::LShift | BinOp::RShift | BinOp::Pow => {
                 literal_class(lhs).filter(|class| *class == LiteralClass::Int)

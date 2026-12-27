@@ -403,6 +403,9 @@ fn eval_binary(
         BinOp::Add => checked(a + b, ty, target, AssertKind::Overflow(op)),
         BinOp::Sub => checked(a - b, ty, target, AssertKind::Overflow(op)),
         BinOp::Mul => checked(a * b, ty, target, AssertKind::Overflow(op)),
+        BinOp::AddWrapping => int_value(wrap(a + b, ty, target), ty),
+        BinOp::SubWrapping => int_value(wrap(a - b, ty, target), ty),
+        BinOp::MulWrapping => int_value(wrap(a * b, ty, target), ty),
         // Division truncates toward zero, and the remainder takes the sign
         // of the dividend. Only `MIN / -1` leaves the range.
         BinOp::Div => checked(a / b, ty, target, AssertKind::SignedDivisionOverflow),

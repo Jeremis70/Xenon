@@ -677,7 +677,7 @@ fn repeat_continue_reaches_increment() {
             "bb2: {",
             "goto -> bb4;",
             "bb4: {",
-            "Add(",
+            "AddWrapping(",
             "const 1_u8",
             "goto -> bb1;",
         ],

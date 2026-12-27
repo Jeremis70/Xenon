@@ -68,18 +68,7 @@ fn handle_print_requests(print_kinds: &[PrintKind], sysroot: Option<&Path>) -> b
                 }
             }
             PrintKind::CodegenOptions => {
-                for option in [
-                    "opt-level",
-                    "debuginfo",
-                    "incremental",
-                    "lto",
-                    "code-model",
-                    "relocation-model",
-                    "jobs",
-                    "codegen-opt",
-                ] {
-                    println!("{option}");
-                }
+                println!("overflow-checks");
             }
         }
     }
