@@ -35,6 +35,34 @@ fn arrays_report_propagated_and_computed_out_of_bounds_indices() {
     ).is_empty());
 }
 
+/// The right side of `and` and `or` may not run: a panic in it is only
+/// known when the left side lets it run.
+#[test]
+fn a_right_side_never_reached_reports_nothing() {
+    for (condition, reached) in [
+        ("false and 1 / z == 1", false),
+        ("true or 1 / z == 1", false),
+        ("z != 0 and 1 / z == 1", false),
+        ("z == 0 or 1 / z == 1", false),
+        ("true and 1 / z == 1", true),
+        ("false or 1 / z == 1", true),
+        ("false xor 1 / z == 1", true),
+        ("1 / z == 1 and false", true),
+        ("false and (true or false) and 1 / z == 1", false),
+    ] {
+        for use_of in ["let bool b = CONDITION;", "if CONDITION { }"] {
+            let stmt = use_of.replace("CONDITION", condition);
+            let found = known_panics(&format!("fn f() {{ let i32 z = 0; {stmt} }}"));
+            let expected = if reached {
+                vec![AssertKind::DivisionByZero]
+            } else {
+                vec![]
+            };
+            assert_eq!(found, expected, "{stmt}");
+        }
+    }
+}
+
 #[test]
 fn ranges_report_constant_bounds_outside_the_array() {
     for range in ["2 until 5", "4 to 4", "1 to 4", "3 until 2"] {

@@ -10,8 +10,8 @@ use crate::types::{Mutability, Type};
 ///
 /// The logical operators `and`, `or`, and `xor` are not binary operators:
 /// THIR keeps them as [`LogicalOp`](crate::middle::thir::LogicalOp), and MIR
-/// construction lowers today's eager forms to `BitAnd`, `BitOr`, and
-/// `BitXor` on `bool` (short-circuiting forms would lower to control flow).
+/// construction lowers `and` and `or` to control flow, and `xor` to `BitXor`
+/// on `bool`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum BinOp {
     Add,

@@ -181,11 +181,59 @@ fn main() -> i32 {
 // ── Expressions ───────────────────────────────────────────────────────────────
 
 #[test]
-fn logical_operators_lower_to_eager_bitwise_operators() {
-    let dump = mir("fn f(bool a, bool b)->bool { return a and b or a xor b; }");
-    assert!(dump.contains("BitAnd(copy _1, copy _2)"), "{dump}");
-    assert!(dump.contains("BitXor(copy _1, copy _2)"), "{dump}");
-    assert!(dump.contains("_0 = BitOr("), "{dump}");
+fn and_or_lower_to_branches_and_xor_to_bit_xor() {
+    // The right side has a block of its own; the other edge gives the
+    // result the left side decides.
+    let dump = mir("fn f(bool a, bool b)->bool { return a and b; }");
+    assert_in_order(
+        &dump,
+        &[
+            "switchInt(copy _1) -> [0: bb2, otherwise: bb1];",
+            "bb1: {",
+            "_0 = copy _2;",
+            "bb2: {",
+            "_0 = const false;",
+        ],
+    );
+    let dump = mir("fn f(bool a, bool b)->bool { return a or b; }");
+    assert_in_order(
+        &dump,
+        &[
+            "switchInt(copy _1) -> [0: bb2, otherwise: bb1];",
+            "bb1: {",
+            "_0 = const true;",
+            "bb2: {",
+            "_0 = copy _2;",
+        ],
+    );
+    let dump = mir("fn f(bool a, bool b)->bool { return a xor b; }");
+    assert!(dump.contains("_0 = BitXor(copy _1, copy _2)"), "{dump}");
+    assert!(!dump.contains("switchInt"), "{dump}");
+}
+
+/// A condition made of `and`, `or` and `not` branches straight to the
+/// blocks it chooses between, with no `bool` built in between.
+#[test]
+fn logical_conditions_branch_without_a_temporary() {
+    let body = "{ return 1; } return 2; }";
+    for (condition, switches) in [
+        ("a and b", 2),
+        ("a or b", 2),
+        ("not (a and b)", 2),
+        ("a and (b or c)", 3),
+        ("not (a or not b) and c", 3),
+    ] {
+        let dump = mir(&format!(
+            "fn f(bool a, bool b, bool c)->i32 {{ if {condition} {body}"
+        ));
+        assert_eq!(
+            dump.matches("switchInt(").count(),
+            switches,
+            "{condition}\n{dump}"
+        );
+        assert!(!dump.contains("const false"), "{condition}\n{dump}");
+        assert!(!dump.contains("const true"), "{condition}\n{dump}");
+    }
 }
 
 #[test]

@@ -859,3 +859,17 @@ fn deferred_let_must_be_assigned_before_use() {
         "local `x` may be used before it is initialized"
     );
 }
+
+/// Only what every path assigns is assigned: the right side of `and` and
+/// `or` may not run. An assignment is a statement, so the right side
+/// assigns through a call.
+#[test]
+fn liveness_and_reachability_follow_short_circuits() {
+    let program =
+        checked("fn g() -> bool { return true; } fn f(bool a) -> bool { return a and g(); }");
+    let dump = mir_program_to_string(&program);
+    let f = &dump[dump.find("fn f(").expect("f is dumped")..];
+    let (before, after) = f.split_once("switchInt(").expect("a branch on `a`");
+    assert!(!before.contains("= g("), "{dump}");
+    assert!(after.contains("= g("), "{dump}");
+}

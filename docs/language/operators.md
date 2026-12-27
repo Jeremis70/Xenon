@@ -133,12 +133,36 @@ Note that `-x as i64` negates before casting: for an unsigned `x`, write
 
 | Operator | Description |
 | --- | --- |
-| `and` | Logical AND |
-| `or` | Logical OR |
-| `xor` | Logical XOR |
+| `and` | Logical AND; the right side runs only if the left is `true` |
+| `or` | Logical OR; the right side runs only if the left is `false` |
+| `xor` | Logical XOR; both sides always run |
 | `not` | Logical NOT |
 | `==`, `!=` | Equality and inequality (also element-wise on tuples) |
 | `<`, `>`, `<=`, `>=` | Comparison |
+
+`and` and `or` evaluate their left side first, and their right side only
+when the left one does not decide the result. The left side can therefore
+guard the right one:
+
+```xe
+fn sort([]mut i32 a) {
+    for usize i in 0 until a.length {
+        var usize j = i;
+        while j > 0 and a[j - 1] > a[j] {   // no `a[j - 1]` when `j` is 0
+            a[j - 1], a[j] = a[j], a[j - 1];
+            j -= 1;
+        }
+    }
+}
+```
+
+This holds wherever they are used, in a condition or as a value. A mistake
+the type checker can see is still an error in a side that never runs:
+`false and a[9] == 1` is refused for an array of two elements.
+
+Every other operator evaluates both of its sides, left to right. That
+includes `==` and `!=` on tuples and arrays: both sides are evaluated fully
+before any element is compared.
 
 ## Assignment variants
 
