@@ -50,7 +50,7 @@ places, with run tests that print what they compute.
   `var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0];`. A `var [8]i32 a;` cannot be
   read or borrowed before every element is assigned, so there is no
   shorter way to get a buffer, and a `[64]u16` buffer in std needed a
-  64-zero literal.
+  64-zero literal. *Solved in step 4b:* `[0 repeat 64]`.
 - *Printing a sequence.* With `print` taking one `i128` or one `str` and no
   `String` or interpolation, a test that wants to show `6 5 4 3 2 1`
   either prints six lines or folds the digits into one number

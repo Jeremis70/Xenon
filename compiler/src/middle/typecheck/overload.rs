@@ -296,6 +296,13 @@ impl FnCtxt<'_, '_> {
                     self.type_parts(elem, kept)?;
                 }
             }
+            // The value of a `for` sees names that only exist inside it: it
+            // is typed whole, per candidate.
+            Ast::Comprehension(array) => {
+                if let ast::ComprehensionHeader::Repeat(_) = array.header {
+                    self.type_parts(&array.value, kept)?;
+                }
+            }
             Ast::IfElse {
                 condition,
                 then_branch,
@@ -401,6 +408,7 @@ fn shaped(expr: &ast::Expr) -> bool {
     match &expr.kind {
         Ast::Tuple(_)
         | Ast::Array(_)
+        | Ast::Comprehension(_)
         | Ast::IfElse { .. }
         | Ast::Group(_)
         | Ast::UnaryOp { .. } => true,
@@ -461,7 +469,7 @@ fn describe_context(arg: &ast::Expr) -> &'static str {
         Ast::Str(_) => "a string literal",
         Ast::AddressOf(_) => "an `@` address",
         Ast::Tuple(_) => "a tuple literal",
-        Ast::Array(_) => "an array literal",
+        Ast::Array(_) | Ast::Comprehension(_) => "an array literal",
         Ast::IfElse { .. } => "a conditional",
         Ast::Group(inner) => describe_context(inner),
         Ast::UnaryOp { operand, .. } => describe_context(operand),
@@ -475,6 +483,7 @@ fn has_string_literal(arg: &ast::Expr) -> bool {
     use ast::ExprKind as Ast;
     match &arg.kind {
         Ast::Tuple(elems) | Ast::Array(elems) => elems.iter().any(has_string_literal),
+        Ast::Comprehension(array) => has_string_literal(&array.value),
         Ast::IfElse {
             then_branch,
             else_branch,
@@ -500,6 +509,10 @@ fn literals_get_str(arg: &ast::Expr, param: &Type) -> bool {
         },
         Ast::Array(elems) => match param {
             Type::Array(elem_ty, _) => elems.iter().all(|elem| literals_get_str(elem, elem_ty)),
+            _ => true,
+        },
+        Ast::Comprehension(array) => match param {
+            Type::Array(elem_ty, _) => literals_get_str(&array.value, elem_ty),
             _ => true,
         },
         Ast::IfElse {

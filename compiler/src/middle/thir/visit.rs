@@ -53,7 +53,9 @@ pub fn walk_stmt<'thir, V: Visitor<'thir>>(visitor: &mut V, stmt: &'thir Stmt) {
                 visitor.visit_expr(init);
             }
         }
-        StmtKind::Expr(expr) | StmtKind::Return(expr) => visitor.visit_expr(expr),
+        StmtKind::Expr(expr) | StmtKind::Return(expr) | StmtKind::Element { value: expr, .. } => {
+            visitor.visit_expr(expr)
+        }
         StmtKind::CopyElements { dst, src, .. } => {
             visitor.visit_expr(dst);
             visitor.visit_expr(src);
@@ -105,6 +107,7 @@ pub fn walk_expr<'thir, V: Visitor<'thir>>(visitor: &mut V, expr: &'thir Expr) {
             pointer: operand, ..
         }
         | ExprKind::Field { base: operand, .. }
+        | ExprKind::Repeat { value: operand }
         | ExprKind::Unary { operand, .. }
         | ExprKind::Cast { operand, .. }
         | ExprKind::AddressOf { place: operand, .. } => visitor.visit_expr(operand),
@@ -136,6 +139,7 @@ pub fn walk_expr<'thir, V: Visitor<'thir>>(visitor: &mut V, expr: &'thir Expr) {
                 visitor.visit_expr(arg);
             }
         }
+        ExprKind::Comprehension(block) => visitor.visit_block(block),
         ExprKind::Struct { fields } => {
             for (_, value) in fields {
                 visitor.visit_expr(value);

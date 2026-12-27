@@ -37,7 +37,9 @@ const PRELUDE: &str = "struct Node { i32 value; i32 other; }\n\
     fn grow(&mut List l) -> u32 { l.length += 1; return l.length; }\n\
     fn first_of(&[2]i32 a) -> &i32 { return @a[0]; }\n\
     fn store(&mut C c, &i32 r) { c.cur = r; }\n\
-    fn wrap_v(&i32 r) -> V { return V(r = r); }\n";
+    fn wrap_v(&i32 r) -> V { return V(r = r); }\n\
+    fn sum1([1]&mut i32 a) -> i32 { return a[0]; }\n\
+    fn read_i(i32 v) { }\n";
 
 fn built(src: &str) -> MirProgram {
     let src = format!("{PRELUDE}{src}");
@@ -836,7 +838,7 @@ fn constant_indices_are_disjoint() {
         ],
     );
     rejects(
-        &main_with("let &mut i32 p = @a[0]; a = [0, 0, 0, 0]; p = 2;"),
+        &main_with("let &mut i32 p = @a[0]; a = [0 repeat 4]; p = 2;"),
         "cannot write `a` while `a[0]` is borrowed exclusively (`&mut`)",
         &[
             "`a[0]` is borrowed exclusively (`&mut`) here",
@@ -3138,5 +3140,108 @@ fn a_callee_without_a_body_keeps_the_holder_of_a_view_borrowed() {
             .to_string()
             .starts_with("cannot borrow `p` exclusively"),
         "{errors}"
+    );
+}
+
+// ── Arrays one expression gives the elements of ─────────────────────────────
+
+/// The elements are evaluated one after the other, each kept while the
+/// next is made: two `&mut` to one place conflict, as in `[@x, @x]`,
+/// whether the array is used or not.
+#[test]
+fn elements_of_an_array_borrow_together() {
+    for body in [
+        "let [2]&mut i32 a = [@x repeat 2];",
+        "let [2]&mut i32 a = [@x repeat 2]; a[0] = 1;",
+        "let [2]&mut i32 a = [@x for usize n in 0 until 2];",
+        "let [2]&mut i32 a = [@x for u8 b in bytes]; a[1] = 1;",
+        "let [2]M a = [M(r = @x) repeat 2];",
+        "let [2][1]&mut i32 a = [[@x repeat 1] repeat 2];",
+        "var [2]&mut i32 a = [@y, @z]; a = [@x repeat 2];",
+        "let &mut i32 m = @x; let [2]&mut i32 a = [m repeat 2];",
+    ] {
+        let src = format!(
+            "struct M {{ &mut i32 r; }}\n{}",
+            main_with(&format!(
+                "var i32 x = 1; var i32 y = 1; var i32 z = 1; let [2]u8 bytes = [1, 2]; {body}"
+            ))
+        );
+        for mode in [BorrowMode::Places, BorrowMode::Whole] {
+            assert!(!accepted_in(&src, mode), "accepted in {mode:?}: {src}");
+        }
+    }
+    rejects(
+        &main_with("var i32 x = 1; let [2]&mut i32 a = [@x repeat 2]; a[0] = 1;"),
+        "cannot borrow `x` exclusively (`&mut`) while it is already borrowed exclusively",
+        &[
+            "`x` is borrowed exclusively (`&mut`) here",
+            "so it can't be borrowed exclusively here",
+            USED_AGAIN,
+        ],
+    );
+}
+
+#[test]
+fn an_array_keeps_what_its_elements_borrow() {
+    accepts(&main_with(
+        "var i32 x = 1; let [2]&i32 a = [@x repeat 2]; read_i(a[1]); x = 2;",
+    ));
+    rejects(
+        &main_with("var i32 x = 1; let [2]&i32 a = [@x repeat 2]; x = 2; read_i(a[1]);"),
+        "cannot write `x` while it is borrowed",
+        &[
+            "`x` is borrowed here",
+            "so it can't be written here",
+            USED_AGAIN,
+        ],
+    );
+    // An array made anew each time around a loop holds only its own.
+    accepts(&main_with(
+        "var i32 x = 1; for i32 k in 0 until 3 { \
+         let [1]&mut i32 a = [@x repeat 1]; a[0] = k; read_i(sum1([@x repeat 1])); }",
+    ));
+    // The variable of the `for` ends with each element.
+    rejects(
+        &main_with("let [2]&i32 a = [@n for i32 n in 0 until 2]; read_i(a[0]);"),
+        "a reference to `n` is used after its block ends; declare `n` outside the block to keep it",
+        &[
+            "`n` is borrowed here",
+            "`n` ends with this block",
+            "but the reference is used again here",
+        ],
+    );
+    // References to the elements of an array that outlives it.
+    accepts(&main_with(
+        "let [2]i32 b = [1, 2]; let [2]&i32 a = [r for &i32 r in b]; read_i(a[0]);",
+    ));
+}
+
+/// Assigning an array built in place is a write of it, and one built from
+/// what it replaces reads it first.
+#[test]
+fn an_array_is_assigned_when_it_is_built() {
+    accepts(&main_with(
+        "var [2]i32 a = [1, 2]; let &[2]i32 r = @a; a = [r[0] repeat 2]; read_i(a[0]);",
+    ));
+    rejects(
+        &main_with("var [2]i32 a = [1, 2]; let &i32 r = @a[0]; a = [3 repeat 2]; read_i(r);"),
+        "cannot write `a` while `a[0]` is borrowed",
+        &[
+            "`a[0]` is borrowed here",
+            "so `a` can't be written here",
+            USED_AGAIN,
+        ],
+    );
+    rejects(
+        &main_with(
+            "var [2]i32 a = [1, 2]; let &i32 r = @a[0]; \
+             a = [n for i32 n in 0 until 2]; read_i(r);",
+        ),
+        "cannot write `a` while `a[0]` is borrowed",
+        &[
+            "`a[0]` is borrowed here",
+            "so `a` can't be written here",
+            USED_AGAIN,
+        ],
     );
 }

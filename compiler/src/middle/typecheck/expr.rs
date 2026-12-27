@@ -124,6 +124,7 @@ impl FnCtxt<'_, '_> {
             },
             Ast::Tuple(elems) => self.check_tuple(elems, expected, span),
             Ast::Array(elems) => self.check_array(elems, expected, span),
+            Ast::Comprehension(array) => self.check_comprehension(array, expected, span),
             Ast::Index { base, indices } => {
                 if indices.len() != 1 {
                     return Err(SemanticError::MultiIndexAsValue { span });
@@ -643,12 +644,13 @@ impl FnCtxt<'_, '_> {
 /// Whether `expr` takes its type from context: a numeric literal
 /// expression, an address literal, an address-of expression, a tuple
 /// literal containing one of those, an array whose elements all need
-/// context, or a conditional expression whose branches both do.
+/// context, whether listed or given by one expression, or a conditional expression whose branches both do.
 pub(super) fn needs_context(expr: &ast::Expr) -> bool {
     match &expr.kind {
         Ast::Address(_) | Ast::AddressOf(_) | Ast::Str(_) => true,
         Ast::Tuple(elems) => elems.iter().any(needs_context),
         Ast::Array(elems) => elems.iter().all(needs_context),
+        Ast::Comprehension(array) => needs_context(&array.value),
         Ast::IfElse {
             then_branch,
             else_branch,

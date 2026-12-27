@@ -66,12 +66,7 @@ pub fn write_buffer(i32 fd, []u8 bytes) -> i32 {
 /// fails or the bytes are not valid UTF-8, once the valid ones before them
 /// are written, as Rust's standard library does.
 fn write_console(*u8 console, []u8 bytes) -> i32 {
-    var [64]u16 units = [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-    ];
+    var [64]u16 units = [0 repeat 64];
     var []u8 rest = bytes;
     while rest.length > 0 {
         let (usize, usize) step = encode_utf16(rest, @units);

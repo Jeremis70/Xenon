@@ -131,6 +131,10 @@ impl Backend for LlvmBackend {
     }
 }
 
+/// The largest array, in bytes, copied from static data when it holds one
+/// value repeated.
+const MAX_STATIC_FILL: u64 = 64 * 1024;
+
 /// The LLVM relocation mode of `model`. PIE code is PIC code; the module
 /// flags set by [`set_pic_flags`] tell LLVM it is for an executable.
 fn reloc_mode(model: RelocationModel) -> RelocMode {
@@ -413,6 +417,18 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 match &statement.kind {
                     StatementKind::Assign(assign) => {
                         let (place, rvalue) = &**assign;
+                        match rvalue {
+                            // The elements are written after.
+                            Rvalue::Unfilled(_) => continue,
+                            Rvalue::Use(Operand::Constant(constant))
+                                if matches!(constant.value, ConstValue::Repeat(_)) =>
+                            {
+                                let destination = self.place_ptr(place, body)?;
+                                self.fill(destination, constant)?;
+                                continue;
+                            }
+                            _ => {}
+                        }
                         let value = self.rvalue(rvalue, body)?;
                         let destination = self.place_ptr(place, body)?;
                         self.builder
@@ -629,6 +645,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     vec![pointer.into(), len.into()],
                 ),
             },
+            Rvalue::Unfilled(ty) => Err(invalid_mir(format!("`{ty}` has no value to compute"))),
             Rvalue::Aggregate(_, operands) => {
                 let ty = typing::rvalue_ty(rvalue, body, &self.structs)
                     .map_err(|error| invalid_mir(error.to_string()))?;
@@ -1201,6 +1218,10 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     .into()
             }
             ConstValue::ZeroSized | ConstValue::ArrayZero => ty.const_zero(),
+            ConstValue::Repeat(_) => {
+                let (elem, len) = repeated(constant)?;
+                self.repeated_constant(&elem, len)?
+            }
             ConstValue::Bytes(bytes) => {
                 let length = self
                     .int_type(self.target.pointer_width())?
@@ -1238,6 +1259,183 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         let pointer = global.as_pointer_value();
         strings.insert(bytes.clone(), pointer);
         pointer
+    }
+
+    /// The constant array of `len` times `elem`.
+    fn repeated_constant(
+        &self,
+        elem: &Constant,
+        len: u32,
+    ) -> Result<BasicValueEnum<'ctx>, BackendError> {
+        let value = self.constant(elem)?;
+        let ty = value.get_type();
+        let len = len as usize;
+        Ok(match value {
+            BasicValueEnum::ArrayValue(value) if value.is_null() => {
+                ty.array_type(len as u32).const_zero()
+            }
+            BasicValueEnum::ArrayValue(value) => {
+                ty.into_array_type().const_array(&vec![value; len])
+            }
+            BasicValueEnum::IntValue(value) if value.is_null() => {
+                ty.array_type(len as u32).const_zero()
+            }
+            BasicValueEnum::IntValue(value) => ty.into_int_type().const_array(&vec![value; len]),
+            BasicValueEnum::FloatValue(value) => {
+                ty.into_float_type().const_array(&vec![value; len])
+            }
+            BasicValueEnum::PointerValue(value) => {
+                ty.into_pointer_type().const_array(&vec![value; len])
+            }
+            BasicValueEnum::StructValue(value) => {
+                ty.into_struct_type().const_array(&vec![value; len])
+            }
+            BasicValueEnum::VectorValue(_) | BasicValueEnum::ScalableVectorValue(_) => {
+                return Err(invalid_mir(format!("`{}` is a vector", elem.ty)));
+            }
+        }
+        .into())
+    }
+
+    /// Writes the array constant `constant`, one value repeated, to
+    /// `destination`: `llvm.memset` when every byte of it is the same, else
+    /// a copy of static data. An array of more than [`MAX_STATIC_FILL`]
+    /// bytes is written by a loop, not to make the program as large as it.
+    fn fill(
+        &self,
+        destination: PointerValue<'ctx>,
+        constant: &Constant,
+    ) -> Result<(), BackendError> {
+        let (elem, len) = repeated(constant)?;
+        let ty = self.llvm_type(&constant.ty)?;
+        let layout = self.module.get_data_layout();
+        let layout = inkwell::targets::TargetData::create(&layout.as_str().to_string_lossy());
+        let bytes = layout.get_abi_size(&ty);
+        if bytes == 0 {
+            return Ok(());
+        }
+        let align = layout.get_abi_alignment(&ty);
+        let usize_type = self.int_type(self.target.pointer_width())?;
+        let size = usize_type.const_int(bytes, false);
+        if let Some(byte) = self.repeated_byte(constant) {
+            let byte = self
+                .context
+                .i8_type()
+                .const_int(byte.unwrap_or(0).into(), false);
+            self.builder
+                .build_memset(destination, align, byte, size)
+                .map_err(llvm_error("fill array"))?;
+            return Ok(());
+        }
+        if bytes <= MAX_STATIC_FILL {
+            let value = self.repeated_constant(&elem, len)?;
+            let global = self.module.add_global(value.get_type(), None, "array");
+            global.set_initializer(&value);
+            global.set_constant(true);
+            global.set_linkage(inkwell::module::Linkage::Private);
+            global.set_unnamed_addr(true);
+            global.set_alignment(align);
+            self.builder
+                .build_memcpy(destination, align, global.as_pointer_value(), align, size)
+                .map_err(llvm_error("copy static array"))?;
+            return Ok(());
+        }
+        let before = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| invalid_mir("statement outside of a block".to_owned()))?;
+        let body = self.context.insert_basic_block_after(before, "fill");
+        let after = self.context.insert_basic_block_after(body, "filled");
+        self.builder
+            .build_unconditional_branch(body)
+            .map_err(llvm_error("fill loop"))?;
+        self.builder.position_at_end(body);
+        let index = self
+            .builder
+            .build_phi(usize_type, "fill.index")
+            .map_err(llvm_error("fill index"))?;
+        let at = index.as_basic_value().into_int_value();
+        // SAFETY: the loop runs for the indices of the array only.
+        let slot = unsafe {
+            self.builder.build_in_bounds_gep(
+                self.llvm_type(&elem.ty)?,
+                destination,
+                &[at],
+                "fill.elem",
+            )
+        }
+        .map_err(llvm_error("fill element"))?;
+        if let ConstValue::Repeat(_) = elem.value {
+            self.fill(slot, &elem)?;
+        } else {
+            self.builder
+                .build_store(slot, self.constant(&elem)?)
+                .map_err(llvm_error("store element"))?;
+        }
+        let next = self
+            .builder
+            .build_int_nuw_add(at, usize_type.const_int(1, false), "fill.next")
+            .map_err(llvm_error("fill step"))?;
+        let done = self
+            .builder
+            .build_int_compare(
+                IntPredicate::EQ,
+                next,
+                usize_type.const_int(len.into(), false),
+                "fill.done",
+            )
+            .map_err(llvm_error("fill test"))?;
+        let end = self
+            .builder
+            .get_insert_block()
+            .ok_or_else(|| invalid_mir("statement outside of a block".to_owned()))?;
+        self.builder
+            .build_conditional_branch(done, after, body)
+            .map_err(llvm_error("fill loop"))?;
+        index.add_incoming(&[(&usize_type.const_zero(), before), (&next, end)]);
+        self.builder.position_at_end(after);
+        Ok(())
+    }
+
+    /// The byte every byte of `constant` in memory is, if they are all the
+    /// same: `Some(None)` when it has none, or only padding.
+    fn repeated_byte(&self, constant: &Constant) -> Option<Option<u8>> {
+        let same = |bytes: Vec<u8>| {
+            let first = bytes.first().copied();
+            bytes
+                .iter()
+                .all(|byte| Some(*byte) == first)
+                .then_some(first)
+        };
+        match &constant.value {
+            ConstValue::Bool(value) => Some(Some(u8::from(*value))),
+            ConstValue::Int(value) => {
+                let width = self.target.int_width(&constant.ty)?;
+                // Stored in whole bytes, the bits past the width zero.
+                let modulus = BigInt::from(1) << width;
+                let bits: BigInt = ((value % &modulus) + &modulus) % &modulus;
+                let (_, mut bytes) = bits.to_bytes_le();
+                bytes.resize(width.div_ceil(8) as usize, 0);
+                // The padding of an odd width is written as zeros too.
+                if !matches!(width, 0 | 8 | 16 | 32 | 64 | 128) {
+                    bytes.push(0);
+                }
+                same(bytes)
+            }
+            // A negative zero is not all zeros.
+            ConstValue::Float(value) => (value.to_bits() == 0).then_some(Some(0)),
+            ConstValue::Address(value) => (*value == BigInt::ZERO).then_some(Some(0)),
+            ConstValue::ZeroSized => Some(None),
+            ConstValue::ArrayZero => Some(Some(0)),
+            ConstValue::Repeat(_) => self.repeated_byte(&repeated(constant).ok()?.0),
+            ConstValue::Bytes(_) => None,
+            ConstValue::Tuple(_) => {
+                let elems = constant.elems(&self.structs)?;
+                let bytes = elems.iter().map(|elem| self.repeated_byte(elem));
+                let bytes = bytes.collect::<Option<Vec<_>>>()?;
+                same(bytes.into_iter().flatten().collect())
+            }
+        }
     }
 
     /// Copies the elements of `copy.src` over those of `copy.dst`, as many,
@@ -1561,6 +1759,21 @@ fn operand_type<'a>(
     structs: &'a StructTable,
 ) -> Result<std::borrow::Cow<'a, Type>, BackendError> {
     typing::operand_ty(operand, body, structs).map_err(|error| invalid_mir(error.to_string()))
+}
+
+/// The value `constant`, a [`ConstValue::Repeat`], repeats, and how many
+/// times.
+fn repeated(constant: &Constant) -> Result<(Constant, u32), BackendError> {
+    match (&constant.value, &constant.ty) {
+        (ConstValue::Repeat(value), Type::Array(elem, len)) => Ok((
+            Constant {
+                ty: (**elem).clone(),
+                value: (**value).clone(),
+            },
+            *len,
+        )),
+        _ => Err(invalid_mir(format!("`{constant}` repeats no value"))),
+    }
 }
 
 fn invalid_mir(message: String) -> BackendError {

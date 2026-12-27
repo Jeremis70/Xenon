@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Added
 
+- Arrays from one expression: `[0 repeat 64]`, `[n * n for u64 n in 0 until
+  10]`, and nested. The number of elements must be a constant and the
+  array's length; the expression is evaluated once per element, in order.
+  They are built where they are stored, and constant ones are written at
+  once, in debug builds too. See
+  [Types](../language/types.md#one-expression-for-every-element).
 - Overloading: functions and methods of one name whose parameter types
   differ. A call keeps the functions with as many parameters as it has
   arguments, then those whose parameter types its arguments have exactly

@@ -190,6 +190,9 @@ pub enum StmtKind {
         increment: Option<Block>,
         body: Block,
     },
+    /// Evaluates `value` as element `index`, a `usize`, of the array the
+    /// innermost [`ExprKind::Comprehension`] around it builds.
+    Element { index: BindingId, value: Expr },
     /// Leaves the innermost loop, or the enclosing loop with this label.
     Break(Option<String>),
     /// Starts the next iteration of the innermost loop, or of the enclosing
@@ -215,6 +218,24 @@ impl Expr {
             ExprKind::Literal(Literal::Int(value))
             | ExprKind::ArrayLength { length: value, .. } => Some(value),
             _ => None,
+        }
+    }
+
+    /// Whether the value is a constant that needs no evaluation: a literal,
+    /// or a tuple, struct or array of them.
+    pub fn is_constant(&self) -> bool {
+        match &self.kind {
+            ExprKind::Literal(_) | ExprKind::Repeat { .. } => true,
+            ExprKind::Unary {
+                op: UnOp::Neg,
+                operand,
+            } => matches!(
+                operand.kind,
+                ExprKind::Literal(Literal::Int(_) | Literal::Float(_))
+            ),
+            ExprKind::Tuple(elems) | ExprKind::Array(elems) => elems.iter().all(Expr::is_constant),
+            ExprKind::Struct { fields } => fields.iter().all(|(_, value)| value.is_constant()),
+            _ => false,
         }
     }
 
@@ -270,6 +291,12 @@ pub enum ExprKind {
     Tuple(Vec<Expr>),
     /// Builds a fixed-size array, evaluating elements left to right.
     Array(Vec<Expr>),
+    /// An array whose elements are all `value`, a constant
+    /// ([`Expr::is_constant`]): as many as the expression's type says.
+    Repeat { value: Box<Expr> },
+    /// Builds an array by running the block, which gives each element once,
+    /// in order, with [`StmtKind::Element`].
+    Comprehension(Block),
     /// An array element, with an integer index. A place when `base` is one.
     Index { base: Box<Expr>, index: Box<Expr> },
     /// The elements of the array or elements `base` from `start`, as far

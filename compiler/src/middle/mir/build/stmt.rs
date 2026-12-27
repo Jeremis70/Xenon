@@ -47,8 +47,13 @@ impl Builder<'_> {
                 let (block, _) = unpack!(self.as_temp(block, expr));
                 Ok(Flow::Continue(block, ()))
             }
+            StmtKind::Element { index, value } => self.array_element(block, *index, value),
             StmtKind::Assign { place, value } => {
+                let in_place = self.assigns_in_place(place, value);
                 let (block, place) = unpack!(self.assignment_target(block, place, value));
+                if in_place {
+                    return self.into(block, place, value);
+                }
                 let (block, rvalue) = unpack!(self.as_rvalue(block, value));
                 let source_info = self.source_info(stmt.span);
                 self.cfg.push_assign(block, source_info, place, rvalue);

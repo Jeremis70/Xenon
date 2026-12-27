@@ -234,6 +234,50 @@ Without an expected array type, a typed element supplies the type of the
 other elements; for example, `[x, 0] == [0, 0]` compares `u8` arrays when
 `x` is a `u8`.
 
+### One expression for every element
+
+`repeat` gives every element the same expression, and `for` computes each
+from a range or an array:
+
+```xe
+let [64]u8 buffer = [0 repeat 64];
+let [10]u64 squares = [n * n for u64 n in 0 until 10];
+let [3][3]i32 grid = [[0 repeat 3] repeat 3];
+let [10]u64 sums = [s + i as u64 for u64 s in squares with usize i];
+```
+
+The expression is evaluated once per element, in order: `[next() repeat 4]`
+calls `next` four times. It takes the array's element type from context,
+as the elements of a literal do. The variables of `for` and `with` exist in
+it only.
+
+The number of elements must be known at compile time, and be the array's
+length. `repeat` takes a constant, and `for` a range with constant bounds
+or an `[N]T` array. A slice's length is not known, and `where` and `while`
+would skip elements, so those are errors:
+
+```xe fails
+let [4]u8 a = [0 repeat 3];   // error: array literal expects 4 element(s), found 3
+```
+
+```xe fails
+fn copy([]u8 s) {
+    let [4]u8 a = [x for u8 x in s];   // error: the length of a slice is not known at compile time: build the array from a `[N]T` array, or from a range with constant bounds
+}
+```
+
+```xe fails
+let [4]u8 a = [n for u8 n in 0 until 8 where n % 2 == 0];   // error: `where` is not allowed in an array: the number of elements must be known at compile time
+```
+
+Elements that borrow borrow together: `[@x repeat 2]` cannot be a
+`[2]&mut i32`, since both would be `&mut` to `x`.
+
+The array is built where it is stored, without a copy, and a constant
+element is written all at once at every optimization level.
+An assignment such as `a = [a[0] repeat 4]`, whose value may read what it
+replaces, builds the new array aside first.
+
 Indexing is zero-based and accepts any integer type. An element of a place
 is readable, assignable, and addressable:
 

@@ -99,11 +99,13 @@ impl FnCtxt<'_, '_> {
     ) -> SemanticResult<(Expr, Expr)> {
         if is_range_place(lhs) {
             let lhs = self.check_sequence(lhs, Access::Value, None)?;
-            let rhs = self.check_sequence(rhs, Access::Value, Some(&like(&lhs, rhs)))?;
+            let expected = self.like(&lhs, rhs);
+            let rhs = self.check_sequence(rhs, Access::Value, Some(&expected))?;
             Ok((lhs, rhs))
         } else {
             let rhs = self.check_sequence(rhs, Access::Value, None)?;
-            let lhs = self.check_sequence(lhs, Access::Value, Some(&like(&rhs, lhs)))?;
+            let expected = self.like(&rhs, lhs);
+            let lhs = self.check_sequence(lhs, Access::Value, Some(&expected))?;
             Ok((lhs, rhs))
         }
     }
@@ -118,7 +120,8 @@ impl FnCtxt<'_, '_> {
     ) -> SemanticResult<StmtKind> {
         let dst = self.check_sequence(target, Access::Place, None)?;
         self.check_writable(hull(&dst), WriteAccess::Assign, false)?;
-        let src = self.check_sequence(value, Access::Value, Some(&like(&dst, value)))?;
+        let expected = self.like(&dst, value);
+        let src = self.check_sequence(value, Access::Value, Some(&expected))?;
         if dst.ty != src.ty {
             return Err(SemanticError::TypeMismatch {
                 expected: dst.ty.to_string(),
@@ -140,34 +143,36 @@ impl FnCtxt<'_, '_> {
             overlap(&dst, &src, blocks).ok_or(SemanticError::RangesMayOverlap { span })?;
         Ok(StmtKind::CopyElements { dst, src, overlap })
     }
-}
 
-/// What `other`, compared with or copied to `sequence`, is expected to be:
-/// elements of its type, as many as an array literal has, else as many as
-/// `sequence` has when known, else a slice. Lengths are compared after.
-fn like(sequence: &Expr, other: &ast::Expr) -> Type {
-    let elem = sequence
-        .ty
-        .elem_ty()
-        .cloned()
-        .expect("a sequence has elements");
-    if let Some(len) = literal_len(other) {
-        return Type::Array(Box::new(elem), len);
+    /// What `other`, compared with or copied to `sequence`, is expected to
+    /// be: elements of its type, as many as an array literal has, else as
+    /// many as `sequence` has when known, else a slice. Lengths are compared
+    /// after.
+    fn like(&mut self, sequence: &Expr, other: &ast::Expr) -> Type {
+        let elem = sequence
+            .ty
+            .elem_ty()
+            .cloned()
+            .expect("a sequence has elements");
+        if let Some(len) = self.literal_len(other) {
+            return Type::Array(Box::new(elem), len);
+        }
+        match constant_count(sequence).and_then(|count| u32::try_from(count).ok()) {
+            Some(count) => Type::Array(Box::new(elem), count),
+            None => Type::slice(elem, crate::types::Mutability::Not),
+        }
     }
-    match constant_count(sequence).and_then(|count| u32::try_from(count).ok()) {
-        Some(count) => Type::Array(Box::new(elem), count),
-        None => Type::slice(elem, crate::types::Mutability::Not),
-    }
-}
 
-/// The number of elements of the array literal `expr`, if it is one, or a
-/// conditional whose first branch is one.
-fn literal_len(expr: &ast::Expr) -> Option<u32> {
-    match &expr.kind {
-        Ast::Array(elems) => u32::try_from(elems.len()).ok(),
-        Ast::Group(inner) => literal_len(inner),
-        Ast::IfElse { then_branch, .. } => literal_len(then_branch),
-        _ => None,
+    /// The number of elements of the array literal `expr`, if it is one, or
+    /// a conditional whose first branch is one.
+    pub(super) fn literal_len(&mut self, expr: &ast::Expr) -> Option<u32> {
+        match &expr.kind {
+            Ast::Array(elems) => u32::try_from(elems.len()).ok(),
+            Ast::Comprehension(array) => self.comprehension_len(array),
+            Ast::Group(inner) => self.literal_len(inner),
+            Ast::IfElse { then_branch, .. } => self.literal_len(then_branch),
+            _ => None,
+        }
     }
 }
 

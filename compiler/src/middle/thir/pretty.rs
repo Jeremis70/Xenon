@@ -160,6 +160,12 @@ impl Printer<'_> {
                 }
                 return writeln!(self.out);
             }
+            StmtKind::Element { index, value } => {
+                self.out.write_str("element[")?;
+                self.binding(*index)?;
+                self.out.write_str("] = ")?;
+                self.expr(value)?;
+            }
             StmtKind::Break(label) => {
                 self.out.write_str("break")?;
                 if let Some(label) = label {
@@ -261,6 +267,18 @@ impl Printer<'_> {
                     self.expr(value)?;
                 }
                 self.out.write_str(")")
+            }
+            ExprKind::Repeat { value } => {
+                self.out.write_str("[")?;
+                self.expr(value)?;
+                match &expr.ty {
+                    Type::Array(_, len) => write!(self.out, " repeat {len}]"),
+                    _ => self.out.write_str(" repeat ?]"),
+                }
+            }
+            ExprKind::Comprehension(block) => {
+                self.out.write_str("array ")?;
+                self.block(block)
             }
             ExprKind::Tuple(elems) | ExprKind::Array(elems) => {
                 let array = matches!(expr.kind, ExprKind::Array(_));

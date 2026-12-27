@@ -365,6 +365,7 @@ macro_rules! make_mir_visitor {
                         };
                         self.visit_place(place, context, location);
                     }
+                    Rvalue::Unfilled(_) => {}
                     Rvalue::Aggregate(_, operands) => {
                         for operand in iter_items!(operands, $($mutability)?) {
                             self.visit_operand(operand, location);

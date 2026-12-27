@@ -953,7 +953,7 @@ pub(super) fn rvalue_operands(rvalue: &Rvalue) -> Vec<(&Operand, Option<&Type>)>
             vec![(&operands.0, None), (&operands.1, None)]
         }
         Rvalue::Aggregate(_, operands) => operands.iter().map(|operand| (operand, None)).collect(),
-        Rvalue::AddressOf(..) => Vec::new(),
+        Rvalue::AddressOf(..) | Rvalue::Unfilled(_) => Vec::new(),
     }
 }
 

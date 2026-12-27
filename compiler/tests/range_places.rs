@@ -68,23 +68,23 @@ const OVERLAP: &str = "these ranges may share elements, and copying them would n
 #[test]
 fn ranges_are_copied_in_any_direction_or_step() {
     let dump = thir(
-        "fn f() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; let [8]i32 b = a; \
+        "fn f() { var [8]i32 a = [0 repeat 8]; let [8]i32 b = a; \
          a[0 to last] = b[last to 0]; a[0 until 4] = b[0 until 8 by 2]; \
          a[last to 4 by -2] = b[0 until 2]; }",
     );
     assert!(
         dump.contains(
-            "a@b0[(0_isize as i64 [IntToInt]) to last] = \
-             down(b@b1[(0_usize as u64 [IntToInt]) to last]) [copy, overlap None]"
+            "a@b1[(0_isize as i64 [IntToInt]) to last] = \
+             down(b@b2[(0_usize as u64 [IntToInt]) to last]) [copy, overlap None]"
         ),
         "{dump}"
     );
     assert!(
-        dump.contains("= up(b@b1[") && dump.contains(" by 2_usize)"),
+        dump.contains("= up(b@b2[") && dump.contains(" by 2_usize)"),
         "{dump}"
     );
     assert!(
-        dump.contains("down(a@b0[(4_usize as u64 [IntToInt]) to last] by 2_usize) = "),
+        dump.contains("down(a@b1[(4_usize as u64 [IntToInt]) to last] by 2_usize) = "),
         "{dump}"
     );
 }
@@ -119,13 +119,13 @@ fn lengths_must_match_when_known() {
     );
     // A step counts what it visits: 0, 3 and 6 are three elements.
     assert_error_at(
-        "fn f() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; let [8]i32 b = a; \
+        "fn f() { var [8]i32 a = [0 repeat 8]; let [8]i32 b = a; \
          a[0 until 2] = b[0 until 7 by 3]; }",
         "the range assigned to has 2 elements, but the value has 3",
         "a[0 until 2] = b[0 until 7 by 3];",
     );
     assert_checks(
-        "fn f() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; let [8]i32 b = a; \
+        "fn f() { var [8]i32 a = [0 repeat 8]; let [8]i32 b = a; \
          a[0 until 3] = b[0 until 7 by 3]; a[0 until 3] = b[last to 0 by -3]; }",
     );
     // Unknown lengths are checked when the copy runs.
@@ -171,9 +171,7 @@ fn ranges_of_one_array_that_share_no_element_are_copied() {
         // `to last` and `until 8` are the same end.
         "a[0 until 4] = a[4 to last];",
     ] {
-        let dump = thir(&format!(
-            "fn f() {{ var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; {copy} }}"
-        ));
+        let dump = thir(&format!("fn f() {{ var [8]i32 a = [0 repeat 8]; {copy} }}"));
         assert!(dump.contains("[copy, overlap None]"), "{copy}\n{dump}");
     }
     // Different fields and different arrays never share elements.
@@ -195,7 +193,7 @@ fn overlapping_ranges_in_one_direction_by_one_are_moved() {
         "a[0 until n] = a[1 until n + 1];",
     ] {
         let dump = thir(&format!(
-            "fn f(usize n) {{ var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; {copy} }}"
+            "fn f(usize n) {{ var [8]i32 a = [0 repeat 8]; {copy} }}"
         ));
         assert!(
             dump.contains("[copy, overlap SameDirection]"),
@@ -250,7 +248,7 @@ fn copies_that_would_need_a_buffer_are_refused() {
         ),
     ] {
         assert_error_at(
-            &format!("fn f(usize n) {{ var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; {copy} }}"),
+            &format!("fn f(usize n) {{ var [8]i32 a = [0 repeat 8]; {copy} }}"),
             OVERLAP,
             at,
         );
@@ -393,7 +391,7 @@ fn updating_and_multiple_assignment_are_not_supported_yet() {
     );
     // The rotate shape, among others.
     assert_error_at(
-        "fn f() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; a[0 until 7], a[7] = a[1 until 8], a[0]; }",
+        "fn f() { var [8]i32 a = [0 repeat 8]; a[0 until 7], a[7] = a[1 until 8], a[0]; }",
         "a range of elements in a multiple assignment is not supported yet",
         "a[0 until 7]",
     );
