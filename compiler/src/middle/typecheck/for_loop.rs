@@ -15,7 +15,7 @@ use crate::middle::thir::{
     Stmt, StmtKind,
 };
 use crate::source::Span;
-use crate::types::{MAX_INT_WIDTH, Mutability, Type};
+use crate::types::{Mutability, Type};
 
 use super::FnCtxt;
 use super::expr::needs_context;
@@ -515,18 +515,9 @@ impl FnCtxt<'_, '_> {
             if !fits_negated {
                 self.int_literal(direction.magnitude.clone(), ty.clone(), step_span)?;
             }
-            let wide = if ty.is_signed_integer() {
-                match self.target().int_width(&ty) {
-                    Some(width) if width < MAX_INT_WIDTH => Type::Int(width + 1),
-                    _ => {
-                        return Err(SemanticError::RangeStepUnsupported {
-                            ty,
-                            span: step_span,
-                        });
-                    }
-                }
-            } else {
-                ty
+            let wide = match self.target().int_width(&ty) {
+                Some(width) if ty.is_signed_integer() => Type::Int(width + 1),
+                _ => ty,
             };
             let (far, near) = if direction.descending {
                 (counter, end)

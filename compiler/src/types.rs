@@ -14,8 +14,10 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
-/// Largest supported integer width, matching LLVM's `IntegerType::MAX_INT_BITS`.
-pub const MAX_INT_WIDTH: u32 = 1 << 23;
+/// The widest integer type a program may name. The compiler makes wider
+/// ones of its own, a few bits at most, to compare or subtract without
+/// overflow; LLVM's limit, 2^23, is far from those.
+pub const MAX_INT_WIDTH: u32 = 65535;
 
 /// A fully resolved Xenon type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
@@ -556,19 +558,12 @@ impl FromStr for Type {
             return Err(TypeError::Unknown(s.to_owned()));
         }
 
+        // Too many digits for a `u32` is too wide as well.
         let width = digits
             .parse::<u32>()
-            .map_err(|_| TypeError::InvalidBitWidth {
-                raw: s.to_owned(),
-                reason: "bit width must be a non-negative integer",
-            })?;
-
-        if width > MAX_INT_WIDTH {
-            return Err(TypeError::InvalidBitWidth {
-                raw: s.to_owned(),
-                reason: "bit width exceeds the supported maximum of 8388608",
-            });
-        }
+            .ok()
+            .filter(|width| *width <= MAX_INT_WIDTH)
+            .ok_or_else(|| TypeError::IntegerTooWide { ty: s.to_owned() })?;
 
         Ok(if signed {
             Type::Int(width)
