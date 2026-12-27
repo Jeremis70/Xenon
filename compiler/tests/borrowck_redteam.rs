@@ -21,6 +21,10 @@
 //! passed by value that holds a `&mut` (`H h` with `&mut C c`, `[1]&mut
 //! C a`) and did not follow it, as only a `&mut` parameter's loan counted
 //! as one written through.
+//!
+//! A fourth, found with the views a callee moves within one argument: the
+//! summary of an exported function said a parameter's own views come from
+//! behind it, which is false of a parameter passed by value.
 
 use xenonc::middle::mir::analysis::{BorrowMode, analyze_program_with_mode};
 use xenonc::middle::mir::{MirProgram, build_mir};
@@ -39,13 +43,24 @@ const PRELUDE: &str = "struct V { &i32 r; }\n\
     fn cond() -> bool { return true; }\n";
 
 fn built(src: &str) -> MirProgram {
+    built_exporting(src, None)
+}
+
+/// `src`, with the function `exported` as another package would see it: by
+/// its signature alone.
+fn built_exporting(src: &str, exported: Option<&str>) -> MirProgram {
     let src = format!("{PRELUDE}{src}");
     let tokens = lex(&src).expect("lexing should succeed");
     let ast = Parser::new(&tokens)
         .parse_program()
         .expect("parsing should succeed");
-    let thir = check_program(&ast, &TARGET)
+    let mut thir = check_program(&ast, &TARGET)
         .unwrap_or_else(|error| panic!("type checking should succeed: {error:?}\n{src}"));
+    if let Some(name) = exported {
+        let mut functions = thir.functions.iter_mut();
+        let function = functions.find(|function| function.name == name);
+        function.expect("the exported function").is_exported = true;
+    }
     build_mir(&thir).expect("MIR construction should succeed")
 }
 
@@ -53,8 +68,13 @@ fn built(src: &str) -> MirProgram {
 /// message contains `needle`, in both modes: the fixes for these holes
 /// are shared by the old whole-value mode, so it must report it too.
 fn rejects(src: &str, needle: &str) {
+    rejects_exporting(src, None, needle);
+}
+
+/// [`rejects`], with the function `exported` seen by its signature alone.
+fn rejects_exporting(src: &str, exported: Option<&str>, needle: &str) {
     for mode in [BorrowMode::Places, BorrowMode::Whole] {
-        let mut program = built(src);
+        let mut program = built_exporting(src, exported);
         let errors = match analyze_program_with_mode(&mut program, &TARGET, mode) {
             Ok(()) => {
                 panic!("accepted in {mode:?}, expected an error containing `{needle}`\n{src}")
@@ -392,4 +412,81 @@ fn store_through_a_result_behind_a_by_value_parameter() {
         ),
         "`local` is a local variable and ends with the function",
     );
+}
+
+// ── Views moved within one argument ──────────────────────────────────────────
+
+/// `put` stores `h.t`, held by the argument itself and not behind it, in
+/// the `C` that `h.m` refers to. Exported, only its signature says so.
+#[test]
+fn exported_callee_moves_a_view_out_of_a_by_value_parameter() {
+    for (items, call) in [
+        (
+            "struct H { &mut C m; &i32 t; } fn put(H h) { h.m.cur = h.t; }",
+            "put(H(m = @i, t = @x));",
+        ),
+        (
+            "fn put((&mut C, &i32) h) { h.0.cur = h.1; }",
+            "put((@i, @x));",
+        ),
+    ] {
+        let src = main_with(
+            items,
+            &format!(
+                "let i32 y = 2; var C i = C(cur = @y); var i32 x = 1; \
+                 {call} x = 9; use_i(i.cur);"
+            ),
+        );
+        rejects(&src, "cannot write `x`");
+        rejects_exporting(&src, Some("put"), "cannot write `x`");
+    }
+}
+
+/// The result of `f` is the `&i32` behind `p.x`, not one of the fields of
+/// `p` that lie at the same path.
+#[test]
+fn a_view_behind_a_copied_view_keeps_its_loan() {
+    for (items, fields) in [
+        (
+            "struct A { &i32 r; &i32 s; } struct N { &A x; A o; } \
+             fn f(&N p) -> &i32 { let N v = p; return v.x.s; }",
+            "let A a = A(r = @y, s = @x); let N n = N(x = @a, o = A(r = @y, s = @y));",
+        ),
+        (
+            "struct A { &i32 r; &i32 s; } struct Q { A pad; &i32 t; } struct N { &Q c; A g; } \
+             fn f(&N p) -> &i32 { let N v = p; return v.c.t; }",
+            "let Q q = Q(pad = A(r = @y, s = @y), t = @x); \
+             let N n = N(c = @q, g = A(r = @y, s = @y));",
+        ),
+    ] {
+        rejects(
+            &main_with(
+                items,
+                &format!(
+                    "var i32 x = 1; let i32 y = 2; {fields} \
+                     let &i32 r = f(@n); x = 9; use_i(r);"
+                ),
+            ),
+            "cannot write `x`",
+        );
+    }
+}
+
+/// `q.m` may be any reference stored in `k`, `@v.n` among them, so `v` is
+/// also recorded as stored in `v.n`, an `i32`. That added a longer path to
+/// `v` each time around the loop, and the check never ended.
+#[test]
+fn storing_a_value_in_a_loop_ends() {
+    let src = main_with(
+        "struct A { &i32 r; i32 n; } struct K { &mut A m; &i32 t; } \
+         fn id(&mut K p) -> &mut K { return p; }",
+        "let i32 x = 1; var A a = A(r = @x, n = 0); let A v = A(r = @x, n = 5); \
+         var K k = K(m = @a, t = @v.n); let &mut K q = id(@k); \
+         for i32 i in 0 until 2 { q.m = v; } \
+         use_i(a.n);",
+    );
+    for mode in [BorrowMode::Places, BorrowMode::Whole] {
+        let checked = analyze_program_with_mode(&mut built(&src), &TARGET, mode);
+        assert!(checked.is_ok(), "rejected in {mode:?}: {checked:?}");
+    }
 }
