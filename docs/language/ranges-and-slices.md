@@ -219,12 +219,12 @@ the stack, especially in a kernel):
 - Overlapping ranges that both run up by one, or both down by one, are
   copied in the direction that reads each element before it is stored
   over.
+- Any other copy that may share elements is a compile error.
 
 Two ranges by one in the same direction are copied as one block of
 memory, with `memcpy`, or `memmove` when they may overlap, even in a
 debug build. Reversed and strided copies go element by element, and so
 do copies of elements holding references.
-- Any other copy that may share elements is a compile error.
 
 ```xe fails
 var [8]i32 a = [1, 2, 3, 4, 5, 6, 7, 8];
