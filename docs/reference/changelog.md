@@ -189,6 +189,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - Builds running at once in one folder no longer link each other's object
   file: it is temporary and private to each build. A linked build therefore
   no longer writes `out.o` and `out.ll`; `--emit link,obj,ir` keeps them.
+- The borrow check ends on every program. One storing a value in a loop
+  through a `&mut` found in the result of a call could keep it running
+  forever.
+- A function std exports that takes a struct or tuple by value may store a
+  view held by that argument through a `&mut` the argument also holds. The
+  borrow check now assumes it does. No function std exports today takes
+  such an argument.
 - The borrow check followed a reference stored by a call one level short:
   after `link(@pc, @x)` where `link(&mut &mut C cc, &i32 r)` stores `r`
   in `cc.cur`, `x` was not kept borrowed by the `C` that `pc` points to.

@@ -126,7 +126,9 @@ impl FnSummary {
     /// With `has_checked_body`, not of itself: the borrow check of the
     /// callee rejects storing into a parameter's target a reference that
     /// points into that same target. It may still move a view stored there to
-    /// another part. A callee without a body may do both.
+    /// another part. A callee without a body may do both. The views of a
+    /// parameter passed by value are in the argument itself, not behind
+    /// it, so its own loans count for it too.
     pub fn conservative(sig: &FnSig, structs: &StructTable, has_checked_body: bool) -> Self {
         let views: BTreeSet<usize> = sig
             .inputs
@@ -151,13 +153,18 @@ impl FnSummary {
             .iter()
             .enumerate()
             .map(|(index, ty)| {
+                let from_itself = if has_checked_body && matches!(ty, Type::Reference(..)) {
+                    Origin::Held(Path::new())
+                } else {
+                    Origin::Into(Path::new())
+                };
                 if may_receive_references(ty, structs) {
                     views
                         .iter()
                         .map(|&other| Carried {
                             param: other,
-                            origin: if has_checked_body && other == index {
-                                Origin::Held(Path::new())
+                            origin: if other == index {
+                                from_itself.clone()
                             } else {
                                 Origin::Into(Path::new())
                             },

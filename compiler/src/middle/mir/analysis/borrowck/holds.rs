@@ -348,6 +348,21 @@ impl Cx<'_> {
         }
     }
 
+    /// The part of `local` to record what is written at `path` in: `path`,
+    /// cut before the first step its type does not have. A reference known
+    /// only to point somewhere in a value may carry the loan of a part of
+    /// another type than it refers to: what is stored through it is
+    /// recorded there, and stands for that part whole. Every path of a tree
+    /// is then one of its local's type, so there are finitely many.
+    fn part(&self, local: Local, path: &[Elem]) -> Path {
+        let mut path = self.key(path);
+        let ty = &self.body.local_decls()[local].ty;
+        while !path.is_empty() && path_ty(ty, &path, self.structs).is_none() {
+            path.pop();
+        }
+        path
+    }
+
     /// The loans the part of `local` at `path` may carry.
     pub fn read(&self, holds: &Holds, local: Local, path: &[Elem]) -> LoanSet {
         holds.read(local, &self.key(path))
@@ -689,7 +704,9 @@ impl Cx<'_> {
     pub fn write(&self, holds: &mut Holds, place: &Place, value: Tree) {
         match self.source(holds, place) {
             Source::Storage(local, path) if path.is_empty() => {
-                holds.set(local, value);
+                let parts = value.into_iter();
+                let value = parts.map(|(key, set)| (self.part(local, &key), set));
+                holds.set(local, value.collect());
                 self.kill_through(holds, local, &[]);
             }
             Source::Storage(local, path) => {
@@ -705,7 +722,11 @@ impl Cx<'_> {
                     self.kill_through(holds, local, &path);
                 }
                 for (key, set) in value {
-                    holds.add(local, self.key(&[path.as_slice(), &key].concat()), set);
+                    holds.add(
+                        local,
+                        self.part(local, &[path.as_slice(), &key].concat()),
+                        set,
+                    );
                 }
             }
             Source::Through { last, below, .. } => self.store(holds, &last, &below, &value),
@@ -783,7 +804,7 @@ impl Cx<'_> {
                 }
                 Memory::Local(local, path) => {
                     for (key, set) in value {
-                        let at = self.key(&[path.as_slice(), below, key].concat());
+                        let at = self.part(local, &[path.as_slice(), below, key].concat());
                         holds.add(local, at, set.iter().copied());
                     }
                 }
