@@ -795,7 +795,9 @@ impl Checker<'_, '_> {
     }
 
     /// Whether `loan` is a two-phase loan not activated yet: of the live
-    /// locals, only its temporary carries it, if it has one.
+    /// locals, only its temporary carries it, if it has one. A local
+    /// carries what the references it holds lead to as well: `w`, a `&mut`
+    /// a call returned, may only be used through `@w` from then on.
     fn is_reserved(&self, loan_id: LoanId, (holds, live): At<'_>) -> bool {
         let loan = &self.cx.loans.loans[loan_id];
         let temp = match loan.two_phase {
@@ -803,10 +805,14 @@ impl Checker<'_, '_> {
             Some(TwoPhase::Temp(temp)) => Some(temp),
             Some(TwoPhase::Arg(_)) => None,
         };
-        let elsewhere = live.iter().any(|(local, path)| {
-            Some(local) != temp && self.cx.read(holds, local, path).contains(&loan_id)
-        }) || holds.callers.values().any(|set| set.contains(&loan_id));
-        !elsewhere
+        if holds.callers.values().any(|set| set.contains(&loan_id)) {
+            return false;
+        }
+        let mut elsewhere = LoanSet::new();
+        for (local, path) in live.iter().filter(|(local, _)| Some(*local) != temp) {
+            elsewhere.extend(self.cx.read(holds, local, path));
+        }
+        !elsewhere.contains(&loan_id) && !self.cx.close(holds, elsewhere).contains(&loan_id)
     }
 
     /// Reports the loans of `local` still live where its storage ends.
