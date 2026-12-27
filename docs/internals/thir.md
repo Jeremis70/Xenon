@@ -37,6 +37,7 @@ AST ──typecheck::check_program──▶ THIR ──mir::build_mir──▶ M
 | `middle/typecheck/stmt.rs` | Blocks, statements, `break`, and loops. |
 | `middle/typecheck/tuple.rs` | Tuple expressions, `.N`, destructuring `let`, parallel assignment, and bare `return`. |
 | `middle/typecheck/array.rs` | Fixed-size array literals, integer indexing, and multi-index assignment. |
+| `middle/typecheck/comprehension.rs` | Arrays whose elements one expression gives: `repeat` and `for`. |
 | `middle/typecheck/items.rs` | Collection of structs (names, fields, recursion check) and of every function: free functions, `impl` members, and property getters. |
 | `middle/typecheck/structs.rs` | Struct construction, member access `.name`, and method calls. |
 
@@ -83,6 +84,10 @@ AST ──typecheck::check_program──▶ THIR ──mir::build_mir──▶ M
   Multi-index assignment is desugared into temporary addresses for the base
   and each selected element, then one value temporary and left-to-right
   stores. Bounds checks precede evaluation of the value.
+  `[v repeat N]` and `[v for ..]` are a `Comprehension`: the block of the
+  loop the header would be as a statement, whose body is a
+  `StmtKind::Element` and the count of elements so far. A constant `v` that
+  evaluating the header cannot affect is a `Repeat` instead, with no loop.
 - **Methods and properties** leave no trace of their own. Each is an
   ordinary THIR function named `Rect.scale` or `Rect.area.get`, whose first
   parameter `self` is the receiver: a `Rect` for `self`, a `&Rect` for

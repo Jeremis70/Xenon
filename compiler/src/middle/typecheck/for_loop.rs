@@ -22,13 +22,37 @@ use super::expr::needs_context;
 use super::operator::{binary, widen};
 use super::place::{convert, deref_all};
 
+/// What a loop does with each element: checked once, in the scope of the
+/// names its header declares.
+pub(super) trait LoopBody {
+    /// Tells how many iterations the loop makes, before anything the body
+    /// holds is checked; an error if that is not a constant.
+    fn count(&mut self, _count: SemanticResult<BigInt>) -> SemanticResult<()> {
+        Ok(())
+    }
+
+    /// Checks the body, appending its statements.
+    fn check(&mut self, cx: &mut FnCtxt<'_, '_>, stmts: &mut Vec<Stmt>) -> SemanticResult<()>;
+}
+
+/// The written body of a loop statement.
+pub(super) struct Statements<'ast>(pub(super) &'ast [ast::Stmt]);
+
+impl LoopBody for Statements<'_> {
+    fn check(&mut self, cx: &mut FnCtxt<'_, '_>, stmts: &mut Vec<Stmt>) -> SemanticResult<()> {
+        self.0
+            .iter()
+            .try_for_each(|stmt| cx.check_stmt(stmt, stmts))
+    }
+}
+
 impl FnCtxt<'_, '_> {
     /// Checks a `for` loop, appending what it desugars to.
     pub(super) fn check_for(
         &mut self,
         label: Option<&ast::Label>,
         header: &ast::ForHeader,
-        body: &[ast::Stmt],
+        body: &mut dyn LoopBody,
         span: Span,
         out: &mut Vec<Stmt>,
     ) -> SemanticResult<()> {
@@ -58,13 +82,23 @@ impl FnCtxt<'_, '_> {
         label: Option<&ast::Label>,
         header: &ast::ForHeader,
         range: &ast::RangeExpr,
-        body: &[ast::Stmt],
+        body: &mut dyn LoopBody,
         span: Span,
         out: &mut Vec<Stmt>,
     ) -> SemanticResult<()> {
         let bounds_span = range.start.span.to(range.end.span);
         let direction = range_direction(range, bounds_span, false)?;
         let (start, end) = self.check_range_bounds(header, range)?;
+        body.count(match (self.constant_int(&start), self.constant_int(&end)) {
+            (Some(start), Some(end)) => Ok(direction.count(&start, &end, range.inclusive)),
+            (start, _) => Err(SemanticError::ElementCountNotConstant {
+                span: if start.is_none() {
+                    range.start.span
+                } else {
+                    range.end.span
+                },
+            }),
+        })?;
         let ty = start.ty.clone();
         let counter = self.let_temp(start, out);
         let end = self.let_temp(end, out);
@@ -102,7 +136,7 @@ impl FnCtxt<'_, '_> {
         label: Option<&ast::Label>,
         header: &ast::ForHeader,
         value: &ast::Expr,
-        body: &[ast::Stmt],
+        body: &mut dyn LoopBody,
         span: Span,
         out: &mut Vec<Stmt>,
     ) -> SemanticResult<()> {
@@ -112,12 +146,12 @@ impl FnCtxt<'_, '_> {
             Some(written) => Some((self.resolve_ty(written)?, written.span)),
             None => None,
         };
-        let literal_of = |elem: &Type| match &value.kind {
-            Ast::Array(elems) => u32::try_from(elems.len())
-                .ok()
-                .map(|len| Type::Array(Box::new(elem.clone()), len)),
+        let literal_len = match (&written, &value.kind) {
+            (Some(_), Ast::Array(_) | Ast::Comprehension(_)) => self.literal_len(value),
             _ => None,
         };
+        let literal_of =
+            |elem: &Type| literal_len.map(|len| Type::Array(Box::new(elem.clone()), len));
         let mut expected = written.as_ref().and_then(|(ty, _)| literal_of(ty));
         // `for &mut u8 x in [1, 2]`: elements of the referent's type, when
         // they cannot have the written one.
@@ -183,6 +217,10 @@ impl FnCtxt<'_, '_> {
                 });
             }
         };
+        body.count(
+            len.map(BigInt::from)
+                .ok_or(SemanticError::ElementsOfSlice { span: value.span }),
+        )?;
         // The written type picks what the loop variable is: the element
         // type, a copy of each element; `&E` or `&mut E`, a reference to
         // it. Nothing in the body decides it.
@@ -671,7 +709,7 @@ impl FnCtxt<'_, '_> {
         &mut self,
         label: Option<&ast::Label>,
         count: &ast::Expr,
-        body: &[ast::Stmt],
+        body: &mut dyn LoopBody,
         span: Span,
         out: &mut Vec<Stmt>,
     ) -> SemanticResult<()> {
@@ -709,17 +747,14 @@ impl FnCtxt<'_, '_> {
         label: Option<&ast::Label>,
         condition: Expr,
         increment: Vec<Stmt>,
-        body: &[ast::Stmt],
+        body: &mut dyn LoopBody,
         span: Span,
         prelude: impl FnOnce(&mut Self, &mut Vec<Stmt>) -> SemanticResult<()>,
     ) -> SemanticResult<Stmt> {
         self.push_loop(label)?;
         self.scopes.push();
-        let mut stmts = Vec::with_capacity(body.len());
-        let result = prelude(self, &mut stmts).and_then(|()| {
-            body.iter()
-                .try_for_each(|stmt| self.check_stmt(stmt, &mut stmts))
-        });
+        let mut stmts = Vec::new();
+        let result = prelude(self, &mut stmts).and_then(|()| body.check(self, &mut stmts));
         self.scopes.pop();
         self.loops.pop();
         result?;
@@ -835,6 +870,24 @@ pub(super) struct Direction {
     pub(super) descending: bool,
     /// The absolute value of the step; never zero.
     pub(super) magnitude: BigInt,
+}
+
+impl Direction {
+    /// How many values a range from `start` to `end` has, `end` itself
+    /// included if `inclusive`.
+    fn count(&self, start: &BigInt, end: &BigInt, inclusive: bool) -> BigInt {
+        let distance = if self.descending {
+            start - end
+        } else {
+            end - start
+        };
+        let last = if inclusive { distance } else { distance - 1 };
+        if last < BigInt::ZERO {
+            BigInt::ZERO
+        } else {
+            last / &self.magnitude + 1
+        }
+    }
 }
 
 /// What the source shows of a bound of a range.

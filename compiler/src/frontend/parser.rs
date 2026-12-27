@@ -1,10 +1,10 @@
 use crate::error::{ParseError, ParseResult, TypeError};
 use crate::frontend::ast::{
-    Attribute, BinOp, Binding, Export, Expr, ExprKind, FieldDecl, ForClause, ForHeader,
-    ForIterable, Function, Ident, ImplBlock, ImplMember, Import, ImportKind, ImportedName,
-    IncDecOp, Label, LoopCondition, MethodCall, ModulePath, NamedArg, Pattern, Program,
-    PropertyDecl, RangeExpr, RangeStep, Receiver, Stmt, StmtKind, StructDecl, TypeExpr,
-    TypeExprKind, UnaryOp,
+    Attribute, BinOp, Binding, Comprehension, ComprehensionHeader, Export, Expr, ExprKind,
+    FieldDecl, ForClause, ForHeader, ForIterable, Function, Ident, ImplBlock, ImplMember, Import,
+    ImportKind, ImportedName, IncDecOp, Label, LoopCondition, MethodCall, ModulePath, NamedArg,
+    Pattern, Program, PropertyDecl, RangeExpr, RangeStep, Receiver, Stmt, StmtKind, StructDecl,
+    TypeExpr, TypeExprKind, UnaryOp,
 };
 use crate::frontend::precedence::{AS_BP, OpInfo, PLACE_PREFIX_BP, infix_info};
 use crate::frontend::tokens::{Span, Token, TokenKind};
@@ -1685,7 +1685,7 @@ impl<'a> Parser<'a> {
         let start = token.span.start;
         match token.kind {
             TokenKind::LBracket => Ok(Expr {
-                kind: ExprKind::Array(self.parse_bracket_elements()?),
+                kind: self.parse_array()?,
                 span: self.span_since(start),
             }),
             TokenKind::Minus | TokenKind::Not | TokenKind::Tilde => {
@@ -1893,16 +1893,36 @@ impl<'a> Parser<'a> {
         Ok(elems)
     }
 
-    fn parse_bracket_elements(&mut self) -> ParseResult<Vec<Expr>> {
+    /// Parses an array after its `[`: its elements, or one value and what
+    /// says how many times it is evaluated, `repeat count` or a `for`.
+    fn parse_array(&mut self) -> ParseResult<ExprKind> {
         let mut elems = Vec::new();
         while !self.at(TokenKind::RBracket) {
-            elems.push(self.parse_expression()?);
+            let elem = self.parse_expression()?;
+            if elems.is_empty() {
+                let header = if self.eat(TokenKind::Repeat) {
+                    Some(ComprehensionHeader::Repeat(self.parse_expression()?))
+                } else if self.eat(TokenKind::For) {
+                    Some(ComprehensionHeader::For(self.parse_for_header()?))
+                } else {
+                    None
+                };
+                if let Some(header) = header {
+                    self.expect(TokenKind::RBracket)?;
+                    let value = elem;
+                    return Ok(ExprKind::Comprehension(Box::new(Comprehension {
+                        value,
+                        header,
+                    })));
+                }
+            }
+            elems.push(elem);
             if !self.eat(TokenKind::Comma) {
                 break;
             }
         }
         self.expect(TokenKind::RBracket)?;
-        Ok(elems)
+        Ok(ExprKind::Array(elems))
     }
 
     /// Parses what follows the `.` of `base.name` or `base.N`: a member

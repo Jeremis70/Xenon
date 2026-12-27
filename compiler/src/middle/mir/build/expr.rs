@@ -11,6 +11,7 @@ use super::super::{
     AggregateKind, AssertKind, BasicBlock, Constant, Local, LocalDecl, Operand, Place,
     ProjectionElem, Rvalue, TerminatorKind,
 };
+use super::array::{builds_in_place, constant_of};
 use super::{Builder, Flow, LowerErrorKind, LowerResult};
 
 impl Builder<'_> {
@@ -260,6 +261,11 @@ impl Builder<'_> {
                     Rvalue::Aggregate(AggregateKind::Array(elem.clone(), *len), operands),
                 )
             }
+            ExprKind::Repeat { .. } => {
+                let constant = constant_of(expr)
+                    .ok_or_else(|| LowerErrorKind::MalformedArray(expr.ty.clone()))?;
+                (block, Rvalue::Use(Operand::constant(constant)))
+            }
             ExprKind::Struct { fields } => {
                 // Evaluated as written, stored as declared.
                 let values = fields.iter().map(|(_, value)| value);
@@ -319,6 +325,7 @@ impl Builder<'_> {
                 (block, Rvalue::AddressOf(*kind, mutability, place))
             }
             ExprKind::Call { .. }
+            | ExprKind::Comprehension(_)
             | ExprKind::If { .. }
             | ExprKind::Logical {
                 op: LogicalOp::And | LogicalOp::Or,
@@ -1109,6 +1116,14 @@ impl Builder<'_> {
                 lhs,
                 rhs,
             } => self.lower_short_circuit(block, destination, *op, lhs, rhs, expr.span),
+            ExprKind::Comprehension(elements) => {
+                self.build_array(block, destination, elements, expr)
+            }
+            ExprKind::Tuple(_) | ExprKind::Array(_) | ExprKind::Struct { .. }
+                if builds_in_place(expr) =>
+            {
+                self.build_parts(block, destination, expr)
+            }
             _ => {
                 let (block, rvalue) = unpack!(self.as_rvalue(block, expr));
                 let source_info = self.source_info(expr.span);
@@ -1143,7 +1158,7 @@ pub(super) fn has_side_effects(expr: &Expr) -> bool {
 }
 
 /// The MIR constant of a literal expression.
-fn constant(literal: &Literal, expr: &Expr) -> Constant {
+pub(super) fn constant(literal: &Literal, expr: &Expr) -> Constant {
     match literal {
         Literal::Bool(value) => Constant::bool(*value),
         Literal::Int(value) => Constant::int(value.clone(), expr.ty.clone()),

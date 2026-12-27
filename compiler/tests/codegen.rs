@@ -958,8 +958,8 @@ fn function_ir<'a>(ir: &'a str, name: &str) -> &'a str {
 fn contiguous_range_copies_use_memory_intrinsics() {
     let ir = ir_for(
         "fn disjoint([]mut i32 s, []i32 t) { s[0 to last] = t; }\n\
-         fn apart() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; a[0 until 4] = a[4 to last]; }\n\
-         fn down() { var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0]; let [8]i32 b = a; \
+         fn apart() { var [8]i32 a = [0 repeat 8]; a[0 until 4] = a[4 to last]; }\n\
+         fn down() { var [8]i32 a = [0 repeat 8]; let [8]i32 b = a; \
                      a[last to 4] = b[3 to 0]; }\n\
          fn shift([]mut i32 s, usize k) { s[0 until s.length - k] = s[k until s.length]; }\n\
          fn reverse([]mut i32 s, []i32 t) { s[0 to last] = t[last to 0]; }\n\
@@ -1000,4 +1000,55 @@ fn contiguous_range_copies_use_memory_intrinsics() {
         let body = function_ir(&ir, name);
         assert!(!body.contains("@llvm.mem"), "{name}:\n{body}");
     }
+}
+
+/// A constant repeated is written at once, without optimizations: by
+/// `memset` when its bytes are all the same, else from static data.
+#[test]
+fn repeated_constants_are_written_at_once() {
+    let ir = ir_for(
+        "struct P { u8 a; i32 b; }\n\
+         fn zeros() { let [4096]u8 a = [0 repeat 4096]; }\n\
+         fn ones() { let [64]u8 a = [255 repeat 64]; }\n\
+         fn minus() { let [64]i64 a = [-1 repeat 64]; }\n\
+         fn nested() { let [8][8]i32 a = [[0 repeat 8] repeat 8]; }\n\
+         fn structs() { let [8]P a = [P(a = 0, b = 0) repeat 8]; }\n\
+         fn floats() { let [8]f64 a = [0.0 repeat 8]; }\n\
+         fn falses() { let [8]bool a = [false repeat 8]; }\n\
+         fn unused() { let [8]u8 a = [7 for usize n in 0 until 8]; }\n\
+         fn field() { let (u8, [64]u8) a = (1, [0 repeat 64]); }\n\
+         fn assigned(&mut [64]u8 p) { p = [0 repeat 64]; }\n\
+         fn sevens() { let [64]i32 a = [7 repeat 64]; }\n\
+         fn negative_zero() { let [8]f64 a = [-0.0 repeat 8]; }\n\
+         fn pairs() { let [8]P a = [P(b = 2, a = 1) repeat 8]; }\n\
+         fn texts() { let [8]str a = [\"ab\" repeat 8]; }\n\
+         fn big() { let [100000]i32 a = [7 repeat 100000]; }\n\
+         fn none() { let [0]u8 a = [0 repeat 0]; }",
+    );
+    for (name, calls) in [
+        ("zeros", "@llvm.memset"),
+        ("ones", "@llvm.memset"),
+        ("minus", "@llvm.memset"),
+        ("nested", "@llvm.memset"),
+        ("structs", "@llvm.memset"),
+        ("floats", "@llvm.memset"),
+        ("falses", "@llvm.memset"),
+        ("unused", "@llvm.memset"),
+        ("field", "@llvm.memset"),
+        ("assigned", "@llvm.memset"),
+        ("sevens", "@llvm.memcpy"),
+        ("negative_zero", "@llvm.memcpy"),
+        ("pairs", "@llvm.memcpy"),
+        ("texts", "@llvm.memcpy"),
+    ] {
+        let body = function_ir(&ir, name);
+        assert_eq!(body.matches("call void @llvm.mem").count(), 1, "{body}");
+        assert!(body.contains(&format!("call void {calls}")), "{body}");
+        assert!(!body.contains("br i1"), "a loop in {name}:\n{body}");
+        assert!(!body.contains(" x i8] zeroinitializer"), "{name}:\n{body}");
+    }
+    // Static data would make the program as large as the array.
+    let big = function_ir(&ir, "big");
+    assert!(big.contains("br i1") && !big.contains("@llvm.mem"), "{big}");
+    assert!(!function_ir(&ir, "none").contains("@llvm.mem"));
 }

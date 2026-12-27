@@ -37,6 +37,7 @@
 
 mod array;
 mod cast;
+mod comprehension;
 mod entry;
 mod expr;
 mod for_loop;

@@ -49,7 +49,15 @@ A `Body` is one function:
   An array aggregate records its element type and length; every operand
   must have that element type.
   All-zero arrays use the compact `ConstValue::ArrayZero` constant rather
-  than storing one zero value per element.
+  than storing one zero value per element, and `[7 repeat 64]` is one
+  `ConstValue::Repeat`: `_1 = const [7_i32; 64]`. The backend writes it with
+  `memset` when all its bytes are equal, by copying static data up to
+  64 KiB, and with a loop above that.
+- **`Unfilled`** (`_1 = unfilled [4]u8`) marks an array, or a tuple or
+  struct holding one, whose parts the next statements write in place, all of
+  them, before it is read. It generates no code. It makes the whole value
+  initialized, as the element stores need, and ends the loans what it
+  replaces held. Only `build/array.rs` emits it.
 - **Struct definitions** live in the program's `StructTable`
   (`MirProgram::structs`), not in the type: `Type::Struct` only carries the
   `StructId` and the name. Whatever depends on the fields takes the table:

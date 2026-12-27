@@ -283,6 +283,23 @@ impl PartialEq for ForHeader {
     }
 }
 
+/// `[value repeat count]` or `[value for ..]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Comprehension {
+    /// Evaluated once per element, in order.
+    pub value: Expr,
+    pub header: ComprehensionHeader,
+}
+
+/// How many elements a [`Comprehension`] has, and the names its value sees.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ComprehensionHeader {
+    /// `repeat count`.
+    Repeat(Expr),
+    /// `for` and what follows it, as in a loop.
+    For(ForHeader),
+}
+
 /// What a `for` loop walks.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ForIterable {
@@ -385,6 +402,9 @@ pub enum ExprKind {
     Tuple(Vec<Expr>),
     /// A homogeneous array literal `[a, b, ..]`.
     Array(Vec<Expr>),
+    /// An array whose elements one expression gives: `[0 repeat 64]` or
+    /// `[n * n for u64 n in 0 until 10]`.
+    Comprehension(Box<Comprehension>),
     /// `base[i]`, or the assignment-only selection `base[i, j, ..]`.
     Index {
         base: Box<Expr>,

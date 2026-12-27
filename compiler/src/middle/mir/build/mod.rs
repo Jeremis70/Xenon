@@ -37,6 +37,7 @@
 //! - this module: entry points, the `Builder`, and `Flow`;
 //! - `scope`: lexical scopes, storage markers, and loop frames;
 //! - `expr`: the expression categories;
+//! - `array`: arrays built element by element, in their destination;
 //! - `stmt`: blocks and statements;
 //! - `control_flow`: `if`, loops, `break`, `continue`, and `return`.
 
@@ -51,11 +52,14 @@ macro_rules! unpack {
     };
 }
 
+mod array;
 mod control_flow;
 mod expr;
 mod scope;
 mod stmt;
 mod walk;
+
+use std::collections::BTreeSet;
 
 use thiserror::Error;
 
@@ -114,6 +118,8 @@ pub enum LowerErrorKind {
     MalformedStruct(Type),
     #[error("array expression has non-array type `{0}`")]
     MalformedArray(Type),
+    #[error("array element outside of an array")]
+    ElementOutsideArray,
     #[error("`last` outside the brackets of elements")]
     LastOutsideBrackets,
     #[error("elements of type `{0}` used as a value")]
@@ -213,6 +219,11 @@ struct Builder<'thir> {
     /// The array or elements of each `[]` being lowered, innermost last,
     /// with its type: what `last` refers to.
     brackets: Vec<(super::Place, Type)>,
+    /// The destination of each array being built, innermost last.
+    arrays: Vec<super::Place>,
+    /// The bindings whose address is taken anywhere in the function, once
+    /// asked for.
+    address_taken: Option<BTreeSet<BindingId>>,
 }
 
 impl<'thir> Builder<'thir> {
@@ -235,6 +246,8 @@ impl<'thir> Builder<'thir> {
             locals,
             scopes: Scopes::new(),
             brackets: Vec::new(),
+            arrays: Vec::new(),
+            address_taken: None,
         }
     }
 

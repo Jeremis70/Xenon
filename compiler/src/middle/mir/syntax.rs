@@ -476,7 +476,7 @@ impl Constant {
     }
 
     /// The explicit elements of a tuple, struct, or array constant, each
-    /// with its type; `None` for malformed or compact zero constants.
+    /// with its type; `None` for malformed or compact constants.
     pub fn elems(&self, structs: &StructTable) -> Option<Vec<Constant>> {
         let ConstValue::Tuple(values) = &self.value else {
             return None;
@@ -562,6 +562,9 @@ pub enum ConstValue {
     ZeroSized,
     /// An all-zero array, without expanding its elements.
     ArrayZero,
+    /// An array of this one value, as many times as the constant's type
+    /// says.
+    Repeat(Box<ConstValue>),
     /// The bytes a `str` or `[]u8` constant refers to: static data, which
     /// lives as long as the program.
     Bytes(Arc<[u8]>),
@@ -598,6 +601,11 @@ pub enum Rvalue {
     /// Takes the address of a place, producing a `*T` or `&T`, or with
     /// [`Mutability::Mut`] a `*mut T` or `&mut T`.
     AddressOf(IndirectionKind, Mutability, Place),
+    /// An array of this type whose elements the statements that follow
+    /// write, every one of them, before it is read. It computes nothing:
+    /// it says that the array has a value from here on, and that what was
+    /// there before is gone.
+    Unfilled(Type),
     /// Builds a compound value from its elements, in one step. Its type is
     /// derived from the operands.
     Aggregate(AggregateKind, Vec<Operand>),
@@ -666,6 +674,14 @@ fn write_const_value(f: &mut fmt::Formatter<'_>, value: &ConstValue, ty: &Type) 
         ConstValue::Address(value) => write!(f, "@{value:#x}: {ty}"),
         ConstValue::ZeroSized => write!(f, "{ty}()"),
         ConstValue::ArrayZero => write!(f, "zero::<{ty}>"),
+        ConstValue::Repeat(value) => {
+            let Type::Array(elem, len) = ty else {
+                return write_untyped_value(f, value);
+            };
+            f.write_str("[")?;
+            write_const_value(f, value, elem)?;
+            write!(f, "; {len}]")
+        }
         ConstValue::Bytes(bytes) => write!(f, "{}: {ty}", BytesText(bytes)),
         ConstValue::Tuple(values) => {
             if let Type::Array(elem, _) = ty {
@@ -709,6 +725,11 @@ fn write_untyped_value(f: &mut fmt::Formatter<'_>, value: &ConstValue) -> fmt::R
         ConstValue::Address(value) => write!(f, "@{value:#x}"),
         ConstValue::ZeroSized => f.write_str("()"),
         ConstValue::ArrayZero => f.write_str("zero_array"),
+        ConstValue::Repeat(value) => {
+            f.write_str("[")?;
+            write_untyped_value(f, value)?;
+            f.write_str("; _]")
+        }
         ConstValue::Bytes(bytes) => write!(f, "{}", BytesText(bytes)),
         ConstValue::Tuple(values) => {
             f.write_str("(")?;
@@ -754,6 +775,7 @@ impl fmt::Display for Rvalue {
                 };
                 write!(f, "@{kind} {}{place}", mutability.prefix_str())
             }
+            Rvalue::Unfilled(ty) => write!(f, "unfilled {ty}"),
             Rvalue::Aggregate(kind, operands) => {
                 let array = matches!(kind, AggregateKind::Array(..));
                 if let AggregateKind::Struct(struct_ty) = kind {

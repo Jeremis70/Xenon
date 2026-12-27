@@ -8,10 +8,7 @@ from std.io.platform import write_buffer;
 /// Writes `value` in decimal and a newline to standard output. Partial
 /// writes are retried; write errors are ignored for now.
 pub fn print(i128 value) {
-    var [41]u8 buffer = [
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
-        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
-    ];
+    var [41]u8 buffer = [0 repeat 41];
     var usize start = 40;
     buffer[start] = 10;
 

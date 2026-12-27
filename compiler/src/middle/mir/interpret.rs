@@ -144,7 +144,7 @@ pub fn eval_rvalue(
             },
             None => EvalResult::Unknown,
         },
-        Rvalue::AddressOf(..) | Rvalue::Aggregate(..) => EvalResult::Unknown,
+        Rvalue::AddressOf(..) | Rvalue::Unfilled(_) | Rvalue::Aggregate(..) => EvalResult::Unknown,
     };
     Ok(result)
 }

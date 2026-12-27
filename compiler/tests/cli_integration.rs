@@ -163,7 +163,7 @@ fn arrays_snapshot_assignment_targets_and_broadcast_values_once() {
         fn value(&mut u32 log)->u8 { log = log * 10 + 3; return 7; }
         fn change(&mut i32 i)->u8 { i = 1; return 9; }
         #[entry] fn main()->u8 {
-            var [5]u8 a = [0, 0, 0, 0, 0];
+            var [5]u8 a = [0 repeat 5];
             var u32 log = 0;
             (*base(@a, @log))[index(@log, 0), index(@log, 2), index(@log, 4)] = value(@log);
             if log != 12223 { return 1; }
@@ -289,7 +289,7 @@ fn std_utf16_encoder_never_splits_a_character() {
         // stdout: 0 0
         // stdout: 6 4 104 55357 56832 33
         fn show([]u8 text, usize room) {
-            var [4]u16 units = [0, 0, 0, 0];
+            var [4]u16 units = [0 repeat 4];
             let (usize, usize) step = encode_utf16(text, @units[0 until room]);
             print(step.0 as i128);
             print(step.1 as i128);
@@ -637,7 +637,7 @@ fn range_places_run() {
         fn palindrome([]i32 s) -> bool { return s == s[last to 0]; }
         #[entry] fn main() {
             var [6]i32 a = [1, 2, 3, 4, 5, 6];
-            var [6]i32 b = [0, 0, 0, 0, 0, 0];
+            var [6]i32 b = [0 repeat 6];
             b[0 to last] = a[last to 0];
             show(@b);
             b[0 until 3] = a[0 until 6 by 2];
@@ -3406,4 +3406,55 @@ fn ranges_run_the_way_their_bounds_show() {
         );
         assert!(!status.success(), "`3 to 1` is out of range");
     }
+}
+
+/// Each element is evaluated once, in order, whatever the array is stored
+/// in, and an array its own value may read is not built over what it reads.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn arrays_are_built_element_by_element() {
+    prints_at_every_level(concat!(
+        "// stdout: 4321\n// stdout: 4\n// stdout: 7\n// stdout: 5\n// stdout: 76\n",
+        "// stdout: 8\n// stdout: 9410\n// stdout: 1202\n// stdout: 13579\n",
+        "// stdout: 123\n// stdout: 210\n// stdout: 111\n// stdout: 222\n// stdout: 444\n",
+        "// stdout: 0\n// stdout: -3\n// stdout: -3\n// stdout: 255\n// stdout: 3\n",
+        "// stdout: -1\n// stdout: 2\n// stdout: 9\n// stdout: 9\n",
+        "from std import print;\n",
+        "struct P { u8 a; i32 b; }\n",
+        "struct Buffer { [100]u8 data; u32 length; }\n",
+        "fn next(&mut i32 count) -> i32 { count += 1; return count; }\n",
+        "fn show([]i32 s) {\n",
+        "    var i32 n = 0;\n",
+        "    for i32 x in s[last to 0] { n = n * 10 + x; }\n",
+        "    print(n as i128);\n",
+        "}\n",
+        "fn squares() -> [4]i32 { return [n * n for i32 n in 0 until 4]; }\n",
+        "fn first(*[3]i32 p) -> i32 { return (*p)[0]; }\n",
+        "fn fill(&mut [3]i32 p) { p = [p[0] * 2 repeat 3]; }\n",
+        "#[entry] fn main() {\n",
+        "    var i32 count = 0;\n",
+        "    let [4]i32 a = [next(@count) repeat 4]; show(@a); print(count as i128);\n",
+        "    let [3][3]i32 sevens = [[7 repeat 3] repeat 3]; print(sevens[2][1] as i128);\n",
+        "    let (i32, [2]i32, i32) t = (next(@count), [next(@count) repeat 2], next(@count));\n",
+        "    print(t.0 as i128); show(@t.1); print(t.2 as i128);\n",
+        "    let [4]i32 q = squares(); show(@q);\n",
+        "    let [2][3]i32 grid = [[n + 100 * m for i32 n in 0 until 3] for i32 m in 6 to 12 by 6];\n",
+        "    print(grid[1][2] as i128);\n",
+        "    let [5]i32 down = [n for i32 n in 9 to 1 by -2]; show(@down);\n",
+        // Its own elements, read before they are written over.
+        "    var [3]i32 v = [1, 2, 3];\n",
+        "    v = [v[last - i] for i32 _ in v with usize i]; show(@v);\n",
+        "    v = [n for i32 n in 0 until 3]; show(@v);\n",
+        "    v = [first(@v) + 1 repeat 3]; show(@v);\n",
+        "    fill(@v); show(@v); fill(@v); show(@v);\n",
+        "    let [0]i32 none = [0 repeat 0]; print(none.length as i128);\n",
+        "    let [40000]i32 big = [-3 repeat 40000];\n",
+        "    print(big[0] as i128); print(big[39999] as i128);\n",
+        "    let Buffer b = Buffer(length = 3, data = [255 repeat 100]);\n",
+        "    print(b.data[99] as i128); print(b.length as i128);\n",
+        "    let [2]P ps = [P(b = -1, a = 1) repeat 2]; print(ps[1].b as i128);\n",
+        "    let [2]str names = [\"ab\" repeat 2]; print(names[1].length as i128);\n",
+        "    for u8 x in [9 repeat 2] { print(x as i128); }\n",
+        "}\n",
+    ));
 }

@@ -171,7 +171,7 @@ exclusive. Two slices of one array whose bounds are constants and do not
 overlap are separate places, as `a[0]` and `a[1]` are:
 
 ```xe
-var [8]i32 a = [0, 0, 0, 0, 0, 0, 0, 0];
+var [8]i32 a = [0 repeat 8];
 let []mut i32 low = @a[0 until 4];
 let []mut i32 high = @a[4 to last];
 low[0] = high[0];
@@ -193,7 +193,7 @@ is copied anywhere else first.
 ```xe
 //# from std import print;
 var [6]i32 a = [1, 2, 3, 4, 5, 6];
-var [6]i32 b = [0, 0, 0, 0, 0, 0];
+var [6]i32 b = [0 repeat 6];
 b[0 to last] = a[last to 0];         // 6 5 4 3 2 1
 b[0 until 3] = a[0 until 6 by 2];    // 1 3 5 3 2 1
 a[0 until 5] = a[1 until 6];         // overlap, same direction: 2 3 4 5 6 6

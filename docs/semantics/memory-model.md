@@ -288,7 +288,7 @@ fn reset(&mut List list) -> u32
     return 0;
 }
 
-var List list = List(items = [0, 0, 0, 0], length = 0);
+var List list = List(items = [0 repeat 4], length = 0);
 list.push(list.length);    // fine: `list` is only read before the call
 list.push(reset(@list));   // error: cannot borrow `list` exclusively (`&mut`) while it is borrowed
 ```
@@ -316,7 +316,7 @@ fn size(&List l) -> u32 { return l.length; }
 
 fn twice(&mut List a)
 {
-    var List list = List(items = [0, 0, 0, 0], length = 0);
+    var List list = List(items = [0 repeat 4], length = 0);
     add(@list, list.length);   // fine
     add(a, a.length);          // fine: `a` is passed on, reserved too
     add(a, size(a));           // fine: a call among the arguments may read it

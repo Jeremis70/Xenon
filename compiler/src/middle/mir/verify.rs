@@ -480,6 +480,16 @@ impl Checker<'_> {
                 }
                 return;
             }
+            ConstValue::Repeat(value) => {
+                match ty {
+                    Type::Array(elem, _) => self.check_constant(&Constant {
+                        ty: (**elem).clone(),
+                        value: (**value).clone(),
+                    }),
+                    _ => self.report(VerifyErrorKind::ConstantKindMismatch(ty.clone())),
+                }
+                return;
+            }
             ConstValue::Tuple(_) => {
                 match constant.elems(self.program.structs()) {
                     Some(elems) => elems.iter().for_each(|elem| self.check_constant(elem)),

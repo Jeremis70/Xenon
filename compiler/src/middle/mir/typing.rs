@@ -225,6 +225,7 @@ pub fn rvalue_ty(
         Rvalue::AddressOf(kind, mutability, place) => {
             Ok(kind.pointer_to(place_ty(place, decls, structs)?.into_owned(), *mutability))
         }
+        Rvalue::Unfilled(ty) => Ok(ty.clone()),
         Rvalue::Aggregate(AggregateKind::Tuple, operands) => Ok(Type::Tuple(
             operands
                 .iter()
@@ -277,7 +278,9 @@ pub fn computes_on_zero_sized(
     structs: &StructTable,
 ) -> Result<bool, TypingError> {
     let (first, second) = match rvalue {
-        Rvalue::Use(_) | Rvalue::AddressOf(..) | Rvalue::Aggregate(..) => return Ok(false),
+        Rvalue::Use(_) | Rvalue::AddressOf(..) | Rvalue::Unfilled(_) | Rvalue::Aggregate(..) => {
+            return Ok(false);
+        }
         Rvalue::UnaryOp(_, operand)
         | Rvalue::Cast(_, operand, _)
         | Rvalue::CastLoses(_, operand, _) => (operand, None),

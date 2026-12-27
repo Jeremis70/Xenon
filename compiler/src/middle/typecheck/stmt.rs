@@ -9,6 +9,7 @@ use crate::middle::thir::{
 use crate::source::Span;
 use crate::types::Type;
 
+use super::for_loop::Statements;
 use super::{FnCtxt, LoopFrame};
 
 impl FnCtxt<'_, '_> {
@@ -162,10 +163,10 @@ impl FnCtxt<'_, '_> {
                 header,
                 body,
             } => {
-                return self.check_for(label.as_ref(), header, body, span, out);
+                return self.check_for(label.as_ref(), header, &mut Statements(body), span, out);
             }
             AstStmt::Repeat { label, count, body } => {
-                return self.check_repeat(label.as_ref(), count, body, span, out);
+                return self.check_repeat(label.as_ref(), count, &mut Statements(body), span, out);
             }
             AstStmt::Break(label) => {
                 StmtKind::Break(self.jump_target(label.as_ref(), true, span)?)

@@ -216,6 +216,7 @@ impl Guards<'_> {
             | Rvalue::Overflows(..)
             | Rvalue::CastLoses(..)
             | Rvalue::AddressOf(..)
+            | Rvalue::Unfilled(_)
             | Rvalue::Aggregate(..) => Ok(()),
         }
     }

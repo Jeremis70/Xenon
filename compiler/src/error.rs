@@ -55,6 +55,18 @@ pub enum SemanticError {
         found: usize,
         span: Span,
     },
+    #[error("the number of elements must be a constant")]
+    ElementCountNotConstant { span: Span },
+    #[error(
+        "the length of a slice is not known at compile time: build the array from a `[N]T` \
+         array, or from a range with constant bounds"
+    )]
+    ElementsOfSlice { span: Span },
+    #[error(
+        "`{clause}` is not allowed in an array: the number of elements must be known at \
+         compile time"
+    )]
+    ArrayClause { clause: &'static str, span: Span },
     #[error("empty array literal requires an array type")]
     EmptyArrayWithoutType { span: Span },
     #[error("cannot index non-array type `{ty}`")]
@@ -754,6 +766,9 @@ impl SemanticError {
         match self {
             SemanticError::ConstantOutOfRange { span, .. }
             | SemanticError::ArrayLengthMismatch { span, .. }
+            | SemanticError::ElementCountNotConstant { span }
+            | SemanticError::ElementsOfSlice { span }
+            | SemanticError::ArrayClause { span, .. }
             | SemanticError::EmptyArrayWithoutType { span }
             | SemanticError::IndexOfNonArray { span, .. }
             | SemanticError::InvalidArrayIndex { span, .. }

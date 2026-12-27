@@ -522,6 +522,13 @@ pub(super) fn mentions_last(expr: &ast::Expr) -> bool {
             else_branch,
         } => mentions_last(condition) || mentions_last(then_branch) || mentions_last(else_branch),
         Ast::Tuple(elems) | Ast::Array(elems) | Ast::Call { args: elems, .. } => any(elems),
+        Ast::Comprehension(array) => {
+            mentions_last(&array.value)
+                || match &array.header {
+                    ast::ComprehensionHeader::Repeat(count) => mentions_last(count),
+                    ast::ComprehensionHeader::For(header) => for_mentions_last(header),
+                }
+        }
         Ast::NamedCall { args, .. } => args.iter().any(|arg| mentions_last(&arg.value)),
         Ast::MethodCall(call) => {
             mentions_last(&call.receiver)
@@ -536,6 +543,21 @@ pub(super) fn mentions_last(expr: &ast::Expr) -> bool {
         | Ast::Ident(_)
         | Ast::Wildcard => false,
     }
+}
+
+/// Whether an expression of `header` mentions `last`: see [`mentions_last`].
+fn for_mentions_last(header: &ast::ForHeader) -> bool {
+    let iterable = match &header.iterable {
+        ast::ForIterable::Range(range) => mentions_last(&range.start) || mentions_last(&range.end),
+        ast::ForIterable::Value(value) => mentions_last(value),
+    };
+    iterable
+        || header.clauses.iter().any(|clause| match clause {
+            ast::ForClause::With { .. } => false,
+            ast::ForClause::Where(condition) | ast::ForClause::While(condition) => {
+                mentions_last(condition)
+            }
+        })
 }
 
 /// `expr` converted to the integer type `ty`, which holds all its values.

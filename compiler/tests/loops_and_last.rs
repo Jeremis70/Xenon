@@ -149,7 +149,7 @@ fn a_range_is_not_a_value() {
 #[test]
 fn a_range_in_an_index_list_is_not_supported_yet() {
     assert_error_at(
-        "fn f() { var [8]u8 a = [0, 0, 0, 0, 0, 0, 0, 0]; a[0, 2 to 4] = 1; }",
+        "fn f() { var [8]u8 a = [0 repeat 8]; a[0, 2 to 4] = 1; }",
         "a range in an index list is not supported yet",
         "2 to 4",
     );
