@@ -1791,6 +1791,52 @@ fn a_loop_variable_ends_with_its_iteration() {
     );
 }
 
+/// The errors for `src`, in the default mode.
+fn errors(src: &str) -> Vec<String> {
+    let errors = analyze_program(&mut built(src), &TARGET).expect_err(src);
+    errors.0.iter().map(|e| e.kind.to_string()).collect()
+}
+
+/// The next iteration makes the local anew: that is no write of it, and
+/// the only mistake is the reference kept past the end of this one.
+#[test]
+fn a_reference_kept_into_the_next_iteration_is_one_error() {
+    let ends = "a reference to `l` is used after its block ends; declare `l` outside the block \
+                to keep it";
+    rejects(
+        &main_with("var &i32 r = @x; while c { var i32 l = 1; if r == 1 { } r = @l; }"),
+        ends,
+        &[
+            "`l` is borrowed here",
+            "`l` ends with this block",
+            "but the reference is used again here",
+        ],
+    );
+    for body in [
+        "var &i32 r = @x; while c { var i32 l = 1; if r == 1 { } r = @l; }",
+        "var &i32 r = @x; repeat 3 { let i32 l = r; r = @l; }",
+        "var &i32 r = @x; while c { var i32 l = 1; l += 1; y = r; if y > 3 { continue; } r = @l; }",
+        "var &i32 r = @x; while c { while c { var i32 l = 1; y = r; r = @l; } }",
+        "var Node o = n; var &i32 r = @x; while c { var Node l = o; l.other = 3; y = r; \
+         r = @l.other; }",
+    ] {
+        assert_eq!(errors(&main_with(body)), [ends], "{body}");
+    }
+    // Two mistakes are still two errors: `l` is also written while this
+    // iteration's reference to it is in use.
+    let two = "var &i32 r = @x; while c { var i32 l = 1; y = r; r = @l; l = 2; y = r; }";
+    assert_eq!(
+        errors(&main_with(two)),
+        [ends, "cannot write `l` while it is borrowed"]
+    );
+    // A variable outside the loop is written while borrowed.
+    let outside = "var i32 l = 0; var &i32 r = @x; while c { l = 1; y = r; r = @l; }";
+    assert_eq!(
+        errors(&main_with(outside)),
+        ["cannot write `l` while it is borrowed"]
+    );
+}
+
 #[test]
 fn a_returned_reference_to_a_local_points_at_the_return() {
     let src = "fn f() -> &i32\n{\n    let i32 x = 1;\n    let &i32 r = @x;\n    return r;\n}";
