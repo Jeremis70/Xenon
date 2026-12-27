@@ -450,41 +450,55 @@ fn mixed_sign_comparison_with_wider_signed_operand_uses_it() {
     );
 }
 
+/// The compiler's own integers may be a little wider than the widest a
+/// program can name, so nothing it does with that one is refused.
 #[test]
-fn mixed_sign_comparison_rejects_widening_beyond_the_supported_limit() {
+fn the_widest_integers_compare_index_and_step() {
     for (lhs, rhs) in [
         (format!("i{MAX_INT_WIDTH}"), format!("u{MAX_INT_WIDTH}")),
         (format!("u{MAX_INT_WIDTH}"), "isize".to_owned()),
     ] {
         for (lhs, rhs) in [(&lhs, &rhs), (&rhs, &lhs)] {
-            let err = error(&format!("fn f({lhs} a, {rhs} b)->bool {{ return a < b; }}"));
+            let dump = thir(&format!("fn f({lhs} a, {rhs} b)->bool {{ return a < b; }}"));
             assert!(
-                matches!(err, SemanticError::InvalidOperands { .. }),
-                "{err}"
-            );
-            assert!(
-                err.to_string().contains("requires an integer wider"),
-                "{err}"
+                dump.contains(&format!("as i{} [IntToInt]", MAX_INT_WIDTH + 1)),
+                "{dump}"
             );
         }
+    }
+    for sign in ["i", "u"] {
+        let wide = format!("{sign}{MAX_INT_WIDTH}");
+        assert_checks(&format!(
+            "fn f([]i32 s, i8 b, usize n, {wide} e) {{ \
+             let i32 x = s[e]; \
+             for i32 x in s[last until e] {{ }} for i32 x in s[n until e by -1] {{ }} \
+             for i32 x in s[b to e] {{ }} for i32 x in s[e until b by 3] {{ }} \
+             for {wide} i in 0 to e by 3 {{ }} for {wide} i in e to 0 by -3 {{ }} }}"
+        ));
     }
 }
 
 #[test]
-fn integer_comparison_can_widen_to_the_supported_limit() {
-    let unsigned_width = MAX_INT_WIDTH - 1;
-    let dump = thir(&format!(
-        "fn f(i32 a, u{unsigned_width} b)->bool {{ return a == b; }}"
-    ));
-    assert!(
-        dump.contains(&format!("as i{MAX_INT_WIDTH} [IntToInt]")),
-        "{dump}"
-    );
-    check(&format!(
-        "fn f(i{MAX_INT_WIDTH} a, u{unsigned_width} b)->bool {{ return a < b; }} \
-         fn g(u32 a, u{MAX_INT_WIDTH} b)->bool {{ return a < b; }}"
-    ))
-    .expect("comparisons at the maximum width should type-check");
+fn a_type_wider_than_the_limit_is_refused_where_it_is_written() {
+    for (src, ty) in [
+        ("fn f(u65536 e) { }", "u65536"),
+        ("fn f() { let i65536 x = 0; }", "i65536"),
+        ("struct S { [2]u8388608 a; }", "u8388608"),
+        (
+            "fn f(i32 x) { let usize y = x as u99999999999; }",
+            "u99999999999",
+        ),
+    ] {
+        let tokens = lex(src).expect("lexing should succeed");
+        let error = Parser::new(&tokens)
+            .parse_program()
+            .expect_err("the type is too wide");
+        assert_eq!(
+            error.message,
+            format!("`{ty}` is too wide: an integer type has at most 65535 bits")
+        );
+        assert_eq!(&src[error.span.start..error.span.end], ty);
+    }
 }
 
 #[test]

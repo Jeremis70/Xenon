@@ -7,6 +7,9 @@ This page documents currently listed primitive and numeric type ideas.
 - Signed forms: `iN` (examples: `i8`, `i16`, `i32`, `i64`, `i128`)
 - Unsigned forms: `uN` (examples: `u8`, `u16`, `u32`, `u64`, `u128`)
 
+Any width from 0 to 65535 bits may be written; a wider type is an error
+where it is named.
+
 ### Special integer notes (draft)
 
 - `u1` and `i1` are described as equivalent one-bit integer forms.

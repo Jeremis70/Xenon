@@ -41,8 +41,11 @@ pub type ParseResult<T> = Result<T, ParseError>;
 pub enum TypeError {
     #[error("unknown type: `{0}`")]
     Unknown(String),
-    #[error("invalid bit width in `{raw}`: {reason}")]
-    InvalidBitWidth { raw: String, reason: &'static str },
+    #[error(
+        "`{ty}` is too wide: an integer type has at most {} bits",
+        crate::types::MAX_INT_WIDTH
+    )]
+    IntegerTooWide { ty: String },
 }
 #[derive(Debug, thiserror::Error)]
 pub enum SemanticError {
@@ -65,11 +68,6 @@ pub enum SemanticError {
         bound: num_bigint::BigInt,
         span: Span,
     },
-    #[error(
-        "cannot check a `{ty}` index here: it takes an integer wider than {} bits",
-        crate::types::MAX_INT_WIDTH
-    )]
-    IndexTooWide { ty: Type, span: Span },
     #[error("array index {index} is out of bounds for length {len}")]
     ArrayIndexOutOfBounds {
         index: num_bigint::BigInt,
@@ -153,8 +151,6 @@ pub enum SemanticError {
     NonIntegerRange { ty: Type, span: Span },
     #[error("range step cannot be zero")]
     ZeroRangeStep { span: Span },
-    #[error("a `by` step other than 1 is not supported for `{ty}`")]
-    RangeStepUnsupported { ty: Type, span: Span },
     #[error("cannot loop over a value of type `{ty}`")]
     NotIterable { ty: Type, span: Span },
     #[error("loop variable is `{found}` but the elements are `{expected}`")]
@@ -761,7 +757,6 @@ impl SemanticError {
             | SemanticError::EmptyArrayWithoutType { span }
             | SemanticError::IndexOfNonArray { span, .. }
             | SemanticError::InvalidArrayIndex { span, .. }
-            | SemanticError::IndexTooWide { span, .. }
             | SemanticError::NegativeUntil { span, .. }
             | SemanticError::ArrayIndexOutOfBounds { span, .. }
             | SemanticError::MultiIndexAsValue { span }
@@ -817,7 +812,6 @@ impl SemanticError {
             | SemanticError::NonIntegerCounter { span, .. }
             | SemanticError::NotIterable { span, .. }
             | SemanticError::LoopVariableType { span, .. }
-            | SemanticError::RangeStepUnsupported { span, .. }
             | SemanticError::MultipleEntryPoints { span, .. }
             | SemanticError::EntryWithParams { span }
             | SemanticError::EntryWrongReturn { span, .. }

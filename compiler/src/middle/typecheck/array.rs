@@ -7,7 +7,7 @@ use crate::frontend::ast::{self, ExprKind as Ast};
 use crate::middle::ops::{BinOp, CastKind, IndirectionKind};
 use crate::middle::thir::{EmptyWalk, Expr, ExprKind, Literal, RangeEnd, Stmt, StmtKind};
 use crate::source::Span;
-use crate::types::{MAX_INT_WIDTH, Mutability, Type};
+use crate::types::{Mutability, Type};
 
 use super::expr::needs_context;
 use super::place::{deref_n, deref_to_elements, levels};
@@ -196,12 +196,6 @@ impl FnCtxt<'_, '_> {
             })?;
             let bits =
                 bits + u32::from(signed && !index.ty.is_signed_integer()) + u32::from(plus_one);
-            if bits > MAX_INT_WIDTH {
-                return Err(SemanticError::IndexTooWide {
-                    ty: index.ty.clone(),
-                    span: index.span,
-                });
-            }
             width = width.max(bits);
         }
         Ok(if signed {
