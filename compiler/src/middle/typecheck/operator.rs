@@ -13,7 +13,8 @@ use super::place::convert;
 
 /// What an operator does to its operands, for typing purposes.
 enum OpClass {
-    /// `+ - * / %`: one integer or float type.
+    /// `+ - * / %`: one integer or float type. `+% -% *%`: one integer
+    /// type.
     Arithmetic(BinOp),
     /// `& | ^`: one integer type.
     Bitwise(BinOp),
@@ -34,6 +35,9 @@ fn classify(op: &AstOp) -> OpClass {
         AstOp::Mul => OpClass::Arithmetic(BinOp::Mul),
         AstOp::Div => OpClass::Arithmetic(BinOp::Div),
         AstOp::Mod => OpClass::Arithmetic(BinOp::Rem),
+        AstOp::AddWrapping => OpClass::Arithmetic(BinOp::AddWrapping),
+        AstOp::SubWrapping => OpClass::Arithmetic(BinOp::SubWrapping),
+        AstOp::MulWrapping => OpClass::Arithmetic(BinOp::MulWrapping),
         AstOp::BitwiseAnd => OpClass::Bitwise(BinOp::BitAnd),
         AstOp::BitwiseOr => OpClass::Bitwise(BinOp::BitOr),
         AstOp::BitwiseXor => OpClass::Bitwise(BinOp::BitXor),

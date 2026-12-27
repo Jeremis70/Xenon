@@ -19,6 +19,13 @@ pub enum BinOp {
     Mul,
     Div,
     Rem,
+    /// Integer addition that keeps the low bits, whatever the overflow
+    /// mode: `+%`, and sums the compiler makes that are known to fit.
+    AddWrapping,
+    /// Integer subtraction that keeps the low bits: `-%`.
+    SubWrapping,
+    /// Integer multiplication that keeps the low bits: `*%`.
+    MulWrapping,
     BitAnd,
     BitOr,
     BitXor,
@@ -36,7 +43,7 @@ pub enum BinOp {
 }
 
 impl BinOp {
-    /// `+ - * / %`
+    /// `+ - * / %`, on integers and floats.
     pub fn is_arithmetic(self) -> bool {
         matches!(
             self,
@@ -75,6 +82,9 @@ impl BinOp {
             BinOp::Mul => "Mul",
             BinOp::Div => "Div",
             BinOp::Rem => "Rem",
+            BinOp::AddWrapping => "AddWrapping",
+            BinOp::SubWrapping => "SubWrapping",
+            BinOp::MulWrapping => "MulWrapping",
             BinOp::BitAnd => "BitAnd",
             BinOp::BitOr => "BitOr",
             BinOp::BitXor => "BitXor",

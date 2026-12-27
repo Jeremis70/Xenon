@@ -1344,10 +1344,14 @@ fn compile_fails_on_oversized_address_literal() {
         .failure();
 }
 
-/// Compiles `src` and runs the resulting binary, returning its exit code.
+/// Compiles `src` and runs the resulting binary, returning its exit code:
+/// the same without optimizations and at `-O 3`.
 #[cfg(feature = "llvm-backend")]
 fn compile_and_run(src: &str) -> i32 {
-    compile_and_run_with(src, &[])
+    let code = compile_and_run_with(src, &["-O", "0"]);
+    let optimized = compile_and_run_with(src, &["-O", "3"]);
+    assert_eq!(code, optimized, "`-O 3` changes the exit code of\n{src}");
+    code
 }
 
 #[cfg(feature = "llvm-backend")]
@@ -1393,10 +1397,14 @@ fn std_write_declaration() -> &'static str {
     "extern fn write(i32 fd, *u8 buffer, usize count) -> isize;\n"
 }
 
-/// Compiles `src` and runs the resulting binary, returning how it ended.
+/// Compiles `src` and runs the resulting binary, returning how it ended:
+/// the same way without optimizations and at `-O 3`.
 #[cfg(feature = "llvm-backend")]
 fn run_status(src: &str) -> std::process::ExitStatus {
-    run_status_with(src, &[])
+    let status = run_status_with(src, &["-O", "0"]);
+    let optimized = run_status_with(src, &["-O", "3"]);
+    assert_eq!(status, optimized, "`-O 3` changes how this ends:\n{src}");
+    status
 }
 
 /// Compiles `src` with the extra `compile` arguments `args` and runs the
@@ -3021,7 +3029,7 @@ fn constant_power_overflow_is_a_compile_error() {
 }
 
 /// `i1`, `i0` and `u0` cannot hold `1`: odd powers of `-1` and powers of
-/// `0` still work, and a result of `1` traps when checked and wraps at -O 3.
+/// `0` still work, and a result of `1` traps, and wraps with overflow checks off.
 #[cfg(feature = "llvm-backend")]
 #[test]
 fn powers_in_types_that_cannot_hold_one() {
@@ -3046,7 +3054,7 @@ fn powers_in_types_that_cannot_hold_one() {
         );
         // Wrapping: `1` truncates to the type's minimum.
         assert_eq!(
-            run_status_with(&source, &["-O", "3"]).code(),
+            run_status_with(&source, &["-C", "overflow-checks=off"]).code(),
             Some(0),
             "{call}"
         );
@@ -3511,5 +3519,228 @@ fn integer_conversions_run() {
             let status = run_status_with(&src, &["-O", level]);
             assert!(!status.success(), "`{call}` traps at -O {level}");
         }
+    }
+}
+
+/// Every plain operator on integers traps on overflow at every
+/// optimization level, and wraps only with `-C overflow-checks=off`, which
+/// leaves every other check in place.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn integer_overflow_traps_unless_turned_off() {
+    let items = "fn add(u8 a, u8 b) -> u8 { return a + b; }\n\
+        fn sub(u10 a, u10 b) -> u10 { return a - b; }\n\
+        fn mul(i64 a, i64 b) -> i64 { return a * b; }\n\
+        fn pow(i32 a, u32 b) -> i32 { return a ** b; }\n\
+        fn neg(i8 a) -> i8 { return -a; }\n\
+        fn add_to(u64 a, u64 b) -> u64 { var u64 x = a; x += b; return x; }\n\
+        fn sub_to(usize a, usize b) -> usize { var usize x = a; x -= b; return x; }\n\
+        fn mul_to(i128 a, i128 b) -> i128 { var i128 x = a; x *= b; return x; }\n\
+        fn pow_to(u16 a, u8 b) -> u16 { var u16 x = a; x **= b; return x; }\n\
+        fn inc(i8 a) -> i8 { var i8 x = a; x++; return x; }\n\
+        fn dec(u8 a) -> u8 { var u8 x = a; x--; return x; }\n\
+        fn at([]i32 s, usize i) -> i32 { return s[i]; }\n\
+        fn div(i32 a, i32 b) -> i32 { return a / b; }\n";
+    for (call, wrapped) in [
+        ("add(200, 56)", "0"),
+        ("sub(0, 1)", "1023"),
+        ("mul(4611686018427387904, 2)", "-9223372036854775808"),
+        ("pow(2, 31)", "-2147483648"),
+        ("neg(-128)", "-128"),
+        ("add_to(18446744073709551615, 2)", "1"),
+        ("sub_to(1, 2)", "usize.truncate(-1 as isize)"),
+        ("mul_to(170141183460469231731687303715884105727, 2)", "-2"),
+        ("pow_to(256, 2)", "0"),
+        ("inc(127)", "-128"),
+        ("dec(0)", "255"),
+    ] {
+        let src = format!(
+            "{items}#[entry] fn main() -> u8 {{ return 7 if {call} == {wrapped} else 1; }}"
+        );
+        for level in ["0", "1", "2", "3"] {
+            let status = run_status_with(&src, &["-O", level]);
+            assert!(
+                !matches!(status.code(), Some(1 | 7)),
+                "`{call}` traps at -O {level}: {status:?}"
+            );
+            let off = ["-O", level, "-C", "overflow-checks=off"];
+            assert_eq!(
+                run_status_with(&src, &off).code(),
+                Some(7),
+                "`{call}` at -O {level}"
+            );
+        }
+    }
+    // Turning overflow checks off keeps the others.
+    for call in ["at(@a, 2)", "div(1, 0)", "u8.checked(at(@a, 0))"] {
+        let src = format!(
+            "{items}#[entry] fn main() -> u8 {{ let [2]i32 a = [300, 2]; {call}; return 7; }}"
+        );
+        for level in ["0", "3"] {
+            let args = ["-O", level, "-C", "overflow-checks=off"];
+            let status = run_status_with(&src, &args);
+            assert_ne!(status.code(), Some(7), "`{call}` traps at -O {level}");
+        }
+    }
+}
+
+/// `+%`, `-%` and `*%` keep the low bits, at the edges of types of any
+/// width, whatever the options.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn wrapping_operators_wrap() {
+    let mut body = String::new();
+    let mut expected = String::new();
+    for (ty, min, max) in [
+        ("u8", "0", "255"),
+        ("i8", "-128", "127"),
+        ("u10", "0", "1023"),
+        ("u64", "0", "18446744073709551615"),
+        (
+            "i128",
+            "-170141183460469231731687303715884105728",
+            "170141183460469231731687303715884105727",
+        ),
+    ] {
+        body.push_str(&format!(
+            "if true {{ var {ty} low = {min}; var {ty} high = {max}; var {ty} two = 2;\n\
+             print((high +% 1) as i128); print((low -% 1) as i128);\n\
+             print((high *% two) as i128); print((low *% high) as i128);\n\
+             print((high *% high) as i128);\n\
+             high +%= 1; print(high as i128); high -%= 1; print(high as i128);\n\
+             high *%= 2; print(high as i128); }}\n"
+        ));
+        // `max * 2` is `-2`, and `max * max` is `1`.
+        let signed = min != "0";
+        let minus_two = if signed {
+            "-2".to_owned()
+        } else {
+            let max: u128 = max.parse().expect("a maximum");
+            (max - 1).to_string()
+        };
+        // `min * max` is `min` when signed (`max` is odd), and 0 otherwise.
+        for line in [min, max, &minus_two, min, "1", min, max, &minus_two] {
+            expected.push_str(&format!("// stdout: {line}\n"));
+        }
+    }
+    // As `+` and `*`: the same precedence, to the left, typed alike.
+    body.push_str(
+        "let u8 a = 250; let u8 b = 3; print((a +% b *% 2 -% 1) as i128);\n\
+         print((a -% b -% 250) as i128); print((1 +% 2 << 1) as i128);\n",
+    );
+    expected.push_str("// stdout: 255\n// stdout: 253\n// stdout: 6\n");
+    let src = format!("{expected}from std import print;\n#[entry] fn main() {{\n{body}}}\n");
+    prints_at_every_level(&src);
+    let off = ["-C", "overflow-checks=off"];
+    assert_eq!(compile_and_run_with(&src, &off), 0);
+}
+
+/// FNV-1a multiplies modulo 2^64 by design.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn fnv_1a_with_wrapping_multiplication() {
+    prints_at_every_level(concat!(
+        "// stdout: 14695981039346656037\n",
+        "// stdout: 12638187200555641996\n",
+        "// stdout: 9625390261332436968\n",
+        "from std import print;\n",
+        "fn fnv(str text) -> u64 {\n",
+        "    var u64 hash = 0xcbf29ce484222325;\n",
+        "    for u8 byte in text.bytes() {\n",
+        "        hash ^= byte as u64;\n",
+        "        hash *%= 0x100000001b3;\n",
+        "    }\n",
+        "    return hash;\n",
+        "}\n",
+        "#[entry] fn main() {\n",
+        "    print(fnv(\"\") as i128); print(fnv(\"a\") as i128); print(fnv(\"foobar\") as i128);\n",
+        "}\n",
+    ));
+}
+
+/// What the compiler computes for indices, ranges and loops does not
+/// depend on the overflow mode: nothing wraps into a valid range, and no
+/// range that fits traps.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn compiler_arithmetic_does_not_depend_on_the_mode() {
+    let modes = [
+        &["-O", "0"][..],
+        &["-O", "3"][..],
+        &["-O", "0", "-C", "overflow-checks=off"][..],
+        &["-O", "3", "-C", "overflow-checks=off"][..],
+    ];
+    let runs = concat!(
+        "// stdout: 256\n// stdout: 256\n// stdout: 2\n// stdout: 52\n// stdout: 2\n",
+        "// stdout: 4\n// stdout: 31\n// stdout: 0\n// stdout: 1\n",
+        "from std import print;\n",
+        "fn all(u8 end) -> i32 { var i32 n = 0; for u8 i in 0 to end { n += 1; } return n; }\n",
+        "fn signed(i8 a, i8 b) -> i32 { var i32 n = 0; for i8 i in b to a by -1 { n += 1; } return n; }\n",
+        "fn step(u64 end) -> i32 { var i32 n = 0; for u64 i in end - 5 to end by 4 { n += 1; } return n; }\n",
+        "fn wide(i8 a, i8 b) -> i32 { var i32 n = 0; for i8 i in a to b by 5 { n += 1; } return n; }\n",
+        "fn every([]i32 s, usize e) -> i32 { var i32 n = 0; for i32 x in s[0 to e by 3] { n += 1; } return n; }\n",
+        "fn down([]i32 s, usize e) -> i32 { var i32 n = 0; for i32 x in s[last to e by -1] { n += x; } return n; }\n",
+        "#[entry] fn main() {\n",
+        "    print(all(255) as i128); print(signed(-128, 127) as i128);\n",
+        "    print(step(18446744073709551615) as i128); print(wide(-128, 127) as i128);\n",
+        "    var [4]i32 a = [1, 2, 3, 4]; print(every(@a, 3) as i128);\n",
+        "    print(down(@a, 3) as i128);\n",
+        "    a[0 to last] = [3, 1, 0, 0]; print((a[0] * 10 + a[1]) as i128);\n",
+        "    let []i32 none = @a[4 until 4]; print(none.length as i128);\n",
+        "    print(1 if a == a[0 to last] else 0);\n",
+        "}\n",
+    );
+    for args in modes {
+        assert_eq!(compile_and_run_with(runs, args), 0, "{args:?}");
+    }
+    // Out of range, with bounds at the end of `usize`.
+    let items = "fn id(usize x) -> usize { exit(3); return x; }\n\
+         fn walk([]i32 s, usize b, usize e) { for i32 x in s[b until e by -1] { exit(4); } }\n\
+         fn slice([]i32 s, usize b, usize e) { let []i32 t = @s[b to e]; exit(4); }\n\
+         fn list([]mut i32 s) { s[id(last), 0] = 1; }\n\
+         extern fn exit(i32 code);\n";
+    for call in [
+        "walk(@a, 2, 18446744073709551615)",
+        "slice(@a, 0, 18446744073709551615)",
+        // `last` of no elements traps before the call that takes it.
+        "var [0]i32 none = []; list(@none)",
+    ] {
+        let src = format!("{items}#[entry] fn main() {{ let [4]i32 a = [1, 2, 3, 4]; {call}; }}");
+        for args in modes {
+            let status = run_status_with(&src, args);
+            assert!(
+                !matches!(status.code(), Some(0 | 3 | 4)),
+                "`{call}` traps with {args:?}: {status:?}"
+            );
+        }
+    }
+}
+
+/// `-C` takes `overflow-checks=on` or `=off`, and nothing else silently.
+#[test]
+fn unknown_codegen_options_are_errors() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("prog.xe");
+    std::fs::write(&path, "#[entry] fn main() {}\n").expect("write");
+    let compile = |option: &str| {
+        xenonc()
+            .args(["compile", path.to_str().expect("utf8 path"), "-C", option])
+            .args(["--stage", "mir", "--emit", "mir", "--out-dir"])
+            .arg(dir.path())
+            .assert()
+    };
+    compile("overflow-checks=on").success();
+    compile("overflow-checks=off").success();
+    for (option, message) in [
+        (
+            "overflow-checks=of",
+            "`overflow-checks` takes `on` or `off`",
+        ),
+        ("overflow-checks", "`overflow-checks` takes `on` or `off`"),
+        ("target-cpu=native", "unknown codegen option `target-cpu`"),
+    ] {
+        compile(option)
+            .failure()
+            .stderr(predicates::str::contains(message));
     }
 }

@@ -721,7 +721,7 @@ fn zero_sized_struct_trees_compile_without_being_expanded() {
 }
 
 /// The optimized LLVM IR of `source` (without an entry point), compiled as
-/// `-O 3` does: arithmetic wraps and LLVM runs its full pipeline.
+/// `-O 3` does: overflow traps and LLVM runs its full pipeline.
 fn optimized_ir(source: &str) -> String {
     let tokens = lex(source).expect("source should lex");
     let ast = Parser::new(&tokens)
@@ -732,7 +732,7 @@ fn optimized_ir(source: &str) -> String {
     let mut mir = build_mir(&thir).expect("THIR should lower");
     analyze_program(&mut mir, &target).expect("MIR flow analysis should pass");
     let policy = RuntimeCheckPolicy {
-        overflow: OverflowMode::Wrapping,
+        overflow: OverflowMode::Checked,
     };
     normalize_runtime_checks(&mut mir, &target, policy).expect("runtime checks should normalize");
 
@@ -910,13 +910,15 @@ fn with_counter_is_zero_cost() {
 }
 
 /// A `usize` counter over an array costs nothing over a hand-written index.
+/// The sum wraps: LLVM drops the check of `i * x` only when `i` is the
+/// index itself.
 #[test]
 fn with_counter_over_array_is_zero_cost() {
     let ir = optimized_ir(
-        "fn a(&[64]u32 v) -> usize { var usize s = 0; for x in v with i { s += i * x as usize; } return s; }\n\
+        "fn a(&[64]u32 v) -> usize { var usize s = 0; for x in v with i { s +%= i *% x as usize; } return s; }\n\
          fn b(&[64]u32 v) -> usize {\n\
              var usize s = 0; var usize i = 0;\n\
-             while i < 64 { s += i * v[i] as usize; i += 1; }\n\
+             while i < 64 { s +%= i *% v[i] as usize; i += 1; }\n\
              return s;\n\
          }\n",
     );
@@ -1051,4 +1053,25 @@ fn repeated_constants_are_written_at_once() {
     let big = function_ir(&ir, "big");
     assert!(big.contains("br i1") && !big.contains("@llvm.mem"), "{big}");
     assert!(!function_ir(&ir, "none").contains("@llvm.mem"));
+}
+
+/// A hash or a sum with `+%` and `*%` has no check that keeps LLVM from
+/// working on several elements at once, and a loop's own counter none
+/// either: only the program's plain `+` is checked.
+#[test]
+fn wrapping_reductions_vectorize() {
+    let ir = optimized_ir(
+        "fn sum([]u32 s) -> u32 { var u32 h = 0; for u32 x in s { h +%= x; } return h; }\n\
+         fn product([]u32 s) -> u32 { var u32 h = 1; for u32 x in s { h = h *% x; } return h; }\n\
+         fn counted([]u32 s) -> u32 { var u32 h = 0; \
+             for usize i in 0 until s.length { h ^= s[i]; } return h; }\n\
+         fn checked([]u32 s) -> u32 { var u32 h = 0; for u32 x in s { h += x; } return h; }",
+    );
+    for name in ["sum", "product", "counted"] {
+        let body = function_ir(&ir, name);
+        assert!(body.contains(" x i32>"), "{name}:\n{body}");
+        assert!(!body.contains("@llvm.trap"), "{name}:\n{body}");
+    }
+    let body = function_ir(&ir, "checked");
+    assert_eq!(body.matches("@llvm.trap").count(), 1, "{body}");
 }

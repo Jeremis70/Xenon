@@ -587,6 +587,12 @@ pub enum BinOp {
     Mul,
     Div,
     Mod,
+    /// `+%`
+    AddWrapping,
+    /// `-%`
+    SubWrapping,
+    /// `*%`
+    MulWrapping,
     Eq,
     NotEq,
     Lt,
@@ -613,6 +619,9 @@ impl BinOp {
             TokenKind::PlusEq => Some(BinOp::Add),
             TokenKind::MinusEq => Some(BinOp::Sub),
             TokenKind::StarEq => Some(BinOp::Mul),
+            TokenKind::PlusPercentEq => Some(BinOp::AddWrapping),
+            TokenKind::MinusPercentEq => Some(BinOp::SubWrapping),
+            TokenKind::StarPercentEq => Some(BinOp::MulWrapping),
             TokenKind::SlashEq => Some(BinOp::Div),
             TokenKind::PercentEq => Some(BinOp::Mod),
             TokenKind::AmpersandEq => Some(BinOp::BitwiseAnd),

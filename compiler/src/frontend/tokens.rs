@@ -10,6 +10,9 @@ impl TokenKind {
             self,
             TokenKind::Eq
                 | TokenKind::PlusEq
+                | TokenKind::PlusPercentEq
+                | TokenKind::MinusPercentEq
+                | TokenKind::StarPercentEq
                 | TokenKind::MinusEq
                 | TokenKind::StarEq
                 | TokenKind::SlashEq
@@ -137,6 +140,18 @@ pub enum TokenKind {
     /// `_`: the discard pattern. Longer names such as `_x` are identifiers.
     Underscore,
     // Multi-char operators
+    /// `+%`, wrapping.
+    PlusPercent,
+    /// `+%=`
+    PlusPercentEq,
+    /// `-%`, wrapping.
+    MinusPercent,
+    /// `-%=`
+    MinusPercentEq,
+    /// `*%`, wrapping.
+    StarPercent,
+    /// `*%=`
+    StarPercentEq,
     PlusEq,
     MinusEq,
     StarEq,
@@ -356,6 +371,22 @@ enum RawKind {
     Hash,
 
     // ---------- Multi-char operators (put before single-char) ----------
+    #[token("+%")]
+    PlusPercent,
+    #[token("+%=")]
+    PlusPercentEq,
+    #[token("-%")]
+    MinusPercent,
+    #[token("-%=")]
+    MinusPercentEq,
+    #[token("*%")]
+    StarPercent,
+    #[token("*%=")]
+    StarPercentEq,
+    /// `+|` and `+?`, their `-` and `*` forms, and the assignments: kept
+    /// for the saturating and overflow-reporting operators.
+    #[regex(r"[+*\-][|?]=?")]
+    ReservedOp,
     #[token("<<=")]
     LShiftEq,
     #[token(">>=")]
@@ -525,6 +556,12 @@ fn into_token_parts(raw: RawKind) -> (TokenKind, Option<TokenValue>) {
         RawKind::Period => (TokenKind::Period, None),
         RawKind::Hash => (TokenKind::Hash, None),
         RawKind::Underscore => (TokenKind::Underscore, None),
+        RawKind::PlusPercent => (TokenKind::PlusPercent, None),
+        RawKind::PlusPercentEq => (TokenKind::PlusPercentEq, None),
+        RawKind::MinusPercent => (TokenKind::MinusPercent, None),
+        RawKind::MinusPercentEq => (TokenKind::MinusPercentEq, None),
+        RawKind::StarPercent => (TokenKind::StarPercent, None),
+        RawKind::StarPercentEq => (TokenKind::StarPercentEq, None),
         RawKind::PlusEq => (TokenKind::PlusEq, None),
         RawKind::MinusEq => (TokenKind::MinusEq, None),
         RawKind::StarEq => (TokenKind::StarEq, None),
@@ -563,6 +600,7 @@ fn into_token_parts(raw: RawKind) -> (TokenKind, Option<TokenValue>) {
         RawKind::Ident(s) => (TokenKind::Ident, Some(TokenValue::Ident(s))),
         RawKind::Int(v) => (TokenKind::Int, Some(TokenValue::Int(v))),
         RawKind::Quote => unreachable!("string literals are scanned by `tokenize`"),
+        RawKind::ReservedOp => unreachable!("`tokenize` refuses reserved operators"),
         RawKind::LineComment => unreachable!("line comments are skipped by Logos"),
     }
 }
@@ -582,6 +620,18 @@ pub fn tokenize(input: &str) -> Result<Vec<Token>, LexError> {
                     value: Some(TokenValue::Str(bytes)),
                     span: Span::new(open, end),
                 });
+            }
+            Ok(RawKind::ReservedOp) => {
+                let op = lexer.slice();
+                let result = if op.contains('|') {
+                    "it will saturate, giving the closest value of the type"
+                } else {
+                    "it will give the wrapped result and a `bool`, whether it overflowed"
+                };
+                return Err(LexError::new(
+                    format!("`{op}` is not supported yet: {result}"),
+                    lexer.span().into(),
+                ));
             }
             Ok(raw) => {
                 let (kind, value) = into_token_parts(raw);

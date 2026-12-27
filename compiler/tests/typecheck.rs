@@ -2738,3 +2738,31 @@ fn conditionals_are_assigned_at_the_level_of_their_branches() {
     let dump = thir("fn f(bool c, &mut i32 r) { r = 1 if c else 2; }");
     assert!(dump.contains("(*r@b1) = (if c@b0"), "{dump}");
 }
+
+/// `+%` is typed as `+` is, on integers only.
+#[test]
+fn wrapping_operators_are_typed_as_plain_ones() {
+    for ty in ["u8", "i8", "u10", "usize", "i128"] {
+        let dump = thir(&format!(
+            "fn f({ty} a) -> {ty} {{ var {ty} b = 1 +% a *% 2; b -%= 3; return b; }}"
+        ));
+        assert!(dump.contains("AddWrapping(1_"), "{dump}");
+        assert!(dump.contains("MulWrapping(a@b0, 2_"), "{dump}");
+    }
+    // Literals take the type of the context.
+    thir("fn f() -> u8 { return 200 +% 100; }");
+    assert_error(
+        "fn f(u8 a, i8 b) -> u8 { return a +% b; }",
+        &error("fn f(u8 a, i8 b) -> u8 { return a + b; }")
+            .to_string()
+            .replace("Add", "AddWrapping"),
+    );
+    for src in [
+        "fn f(f32 a) -> f32 { return a +% a; }",
+        "fn f(bool a) -> bool { return a *% a; }",
+        "fn f(f64 a) { var f64 b = a; b -%= a; }",
+    ] {
+        let message = error(src).to_string();
+        assert!(message.contains("integer operands required"), "{message}");
+    }
+}

@@ -349,6 +349,7 @@ pub fn binary_op_ty(op: BinOp, lhs: &Type, rhs: &Type) -> Result<Type, TypingErr
         BinOp::Add | BinOp::Sub | BinOp::Mul | BinOp::Div | BinOp::Rem => {
             lhs.is_integer() || lhs.is_float()
         }
+        BinOp::AddWrapping | BinOp::SubWrapping | BinOp::MulWrapping => lhs.is_integer(),
         BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor => lhs.is_integer() || lhs.is_bool(),
         // Compound values have no comparison: MIR construction compares
         // tuples element by element.

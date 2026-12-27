@@ -98,7 +98,7 @@ impl Builder<'_> {
                 let some = self.cfg.new_block();
                 let next = self.cfg.new_block();
                 self.switch_bool(block, Operand::Copy(empty.into()), next, some, span);
-                let before = self.arithmetic(some, BinOp::Sub, len.into(), 1, span);
+                let before = self.arithmetic(some, BinOp::SubWrapping, len.into(), 1, span);
                 let quotient = self.cfg.new_temp(Type::USize, span);
                 self.cfg.push_assign(
                     some,
@@ -115,7 +115,7 @@ impl Builder<'_> {
                     source_info,
                     count.into(),
                     Rvalue::binary(
-                        BinOp::Add,
+                        BinOp::AddWrapping,
                         Operand::Copy(quotient.into()),
                         Operand::constant(Constant::int(1, Type::USize)),
                     ),
@@ -163,7 +163,7 @@ impl Builder<'_> {
                     source_info,
                     offset.into(),
                     Rvalue::binary(
-                        BinOp::Mul,
+                        BinOp::MulWrapping,
                         Operand::Copy(k.into()),
                         Operand::Copy(step.into()),
                     ),
@@ -172,14 +172,14 @@ impl Builder<'_> {
             }
         };
         let index = if walk.descending {
-            let last = self.arithmetic(block, BinOp::Sub, walk.len.into(), 1, span);
+            let last = self.arithmetic(block, BinOp::SubWrapping, walk.len.into(), 1, span);
             let index = self.cfg.new_temp(Type::USize, span);
             self.cfg.push_assign(
                 block,
                 source_info,
                 index.into(),
                 Rvalue::binary(
-                    BinOp::Sub,
+                    BinOp::SubWrapping,
                     Operand::Copy(last.into()),
                     Operand::Copy(offset.into()),
                 ),
@@ -366,14 +366,14 @@ impl Builder<'_> {
         self.switch_bool(head, Operand::Copy(more.into()), inside, exit, span);
         let k = if backward {
             // `count - 1 - i`: below `count`, as `i` is.
-            let last = self.arithmetic(inside, BinOp::Sub, count.into(), 1, span);
+            let last = self.arithmetic(inside, BinOp::SubWrapping, count.into(), 1, span);
             let k = self.cfg.new_temp(Type::USize, span);
             self.cfg.push_assign(
                 inside,
                 source_info,
                 k.into(),
                 Rvalue::binary(
-                    BinOp::Sub,
+                    BinOp::SubWrapping,
                     Operand::Copy(last.into()),
                     Operand::Copy(i.into()),
                 ),
@@ -388,7 +388,7 @@ impl Builder<'_> {
             source_info,
             i.into(),
             Rvalue::binary(
-                BinOp::Add,
+                BinOp::AddWrapping,
                 Operand::Copy(i.into()),
                 Operand::constant(Constant::int(1, Type::USize)),
             ),

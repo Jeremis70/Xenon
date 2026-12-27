@@ -151,16 +151,15 @@ impl FnCtxt<'_, '_> {
                 Some(&LastOf::Array(_, len)) => {
                     self.int_literal(BigInt::from(len - 1), Type::USize, span)
                 }
-                // `length - 1`: no elements trap on the subtraction.
+                // `length - 1`, computed where -1 fits: of no elements, the
+                // conversion back traps, whatever the overflow mode.
                 Some(LastOf::Length(length)) => {
-                    let one = self.int_literal(BigInt::from(1), Type::USize, span)?;
-                    Ok(super::operator::binary(
-                        crate::middle::ops::BinOp::Sub,
-                        Type::USize,
-                        length.clone(),
-                        one,
-                        span,
-                    ))
+                    let wide = Type::Int(self.target().pointer_width() + 1);
+                    let length = super::operator::widen(length.clone(), &wide);
+                    let one = self.int_literal(BigInt::from(1), wide.clone(), span)?;
+                    let op = crate::middle::ops::BinOp::SubWrapping;
+                    let last = super::operator::binary(op, wide, length, one, span);
+                    Ok(super::operator::widen(last, &Type::USize))
                 }
                 Some(LastOf::Elements) => Ok(Expr {
                     kind: ExprKind::LastIndex { or_zero: false },

@@ -331,7 +331,7 @@ impl FnCtxt<'_, '_> {
                     end
                 } else {
                     let span = end.span;
-                    super::operator::binary(BinOp::Add, wide.clone(), end, one(span), span)
+                    super::operator::binary(BinOp::AddWrapping, wide.clone(), end, one(span), span)
                 };
                 let high = if from_last {
                     RangeEnd::Length

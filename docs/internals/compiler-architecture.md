@@ -47,8 +47,9 @@ until target-machine selection is implemented.
 Runtime MIR without invoking LLVM. Unsupported stage/emit combinations fail
 explicitly.
 
-The driver selects checked integer overflow behavior at `-O0` and wrapping
-behavior at higher optimization levels. Division/remainder by zero and
+Integer overflow traps at every optimization level; only
+`-C overflow-checks=off` makes the driver select wrapping behavior.
+Division/remainder by zero and
 out-of-range shifts are guarded in Runtime MIR independently of LLVM.
 
 The pipeline's shared backend contract lives in `backend/contract.rs`.

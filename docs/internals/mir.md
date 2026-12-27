@@ -139,7 +139,7 @@ A verification error is a compiler bug, never a user error.
 | `program.rs` | `MirProgram`: function declarations (`FnDecl`) and bodies, in `DefId` order. |
 | `typing.rs` | `place_ty`, `operand_ty`, `rvalue_ty`: the only typing rules. |
 | `interpret.rs` | `eval_rvalue`: the only evaluation rules for operations on constants. |
-| `../cast.rs` | `cast_kind` and `is_lossless`: which casts exist and which need a runtime check. |
+| `../cast.rs` | `cast_kind` and `cannot_trap`: which casts exist and which need a runtime check. |
 | `builder.rs` | `BodyBuilder`, the only way to create a `Body`. |
 | `visit.rs` | `Visitor` and `MutVisitor`, generated from a single macro, with `PlaceContext`. |
 | `traversal.rs` | `preorder`, `postorder`, `reverse_postorder`, `reachable_set`. |
@@ -402,7 +402,7 @@ pointer width.
 `analysis::check_known_panics` reads Checked MIR and reports every reachable
 operation that traps whenever it executes: division or remainder by zero,
 signed `MIN / -1`, integer overflow, out-of-range shifts, array bounds checks, and casts that
-cannot represent their value exactly (`300_i32 as u8`, `2.5_f64 as i32`). These are
+cannot represent their value exactly (`u8.checked(300_i32)`, `2.5_f64 as i32`). These are
 errors, whatever the overflow mode, so diagnostics do not depend on the
 optimization level. Constants propagate through locals defined exactly once
 and never address-taken, and zero-sized integers are always `0`. Branches on
@@ -426,12 +426,18 @@ terminators:
 - Shift counts trap when negative or at least the left operand's target bit
   width. The comparison widens the count so the width itself is representable.
 - `OverflowMode::Checked` adds overflow guards for integer add, subtract,
-  multiply, and negation. `OverflowMode::Wrapping` leaves those operations
-  wrapping. This policy is passed explicitly and is independent of
-  optimization level.
+  multiply, and negation, and is the default. `OverflowMode::Wrapping`
+  (`-C overflow-checks=off`) leaves those operations wrapping. This policy
+  is passed explicitly and is independent of optimization level.
+- `AddWrapping`, `SubWrapping` and `MulWrapping` never get a guard. They are
+  the operators `+%`, `-%` and `*%`, and the arithmetic of the compiler's
+  own indices, ranges, lengths and loop counters. That arithmetic must not
+  depend on the mode, so each use follows a check, or is done in a type wide
+  enough, that makes the result fit; new code must do the same, and never
+  use `Add` for a sum the program did not write.
 - Floating-point division follows IEEE behavior and is not guarded as integer
   division.
-- A `Cast` that `cast::is_lossless` cannot prove lossless on the target gets
+- A `Cast` that `cast::cannot_trap` cannot prove lossless on the target gets
   a `CastLoses` guard and traps with `LossyCast`, whatever the overflow mode.
   Losslessness uses the target's real `usize`/`isize` width, so `u32 as
   usize` is unguarded on 64-bit targets. Backends must compute `CastLoses`

@@ -782,9 +782,9 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     rhs
                 };
                 match op {
-                    BinOp::Add => builder.build_int_add(lhs, rhs, "add"),
-                    BinOp::Sub => builder.build_int_sub(lhs, rhs, "sub"),
-                    BinOp::Mul => builder.build_int_mul(lhs, rhs, "mul"),
+                    BinOp::Add | BinOp::AddWrapping => builder.build_int_add(lhs, rhs, "add"),
+                    BinOp::Sub | BinOp::SubWrapping => builder.build_int_sub(lhs, rhs, "sub"),
+                    BinOp::Mul | BinOp::MulWrapping => builder.build_int_mul(lhs, rhs, "mul"),
                     BinOp::Div if signed => builder.build_int_signed_div(lhs, rhs, "sdiv"),
                     BinOp::Div => builder.build_int_unsigned_div(lhs, rhs, "udiv"),
                     BinOp::Rem if signed => builder.build_int_signed_rem(lhs, rhs, "srem"),

@@ -34,6 +34,10 @@ This page tracks long-term goals currently listed in project notes.
    `[]`, reference loop variables, slices `[]T` / `[]mut T`, `str` and
    string literals, range places. Done on the `slices-strings` branch; see
    [Slices and text, later](#slices-and-text-later).
+4b. **Fixes and small features before enums:** short-circuit `and` / `or`,
+   results that copy a stored view, `[0 repeat 64]` and `[.. for ..]`,
+   lossless `as` with `T.checked` / `T.truncate`, overflow that traps in
+   every build with `+%` for wrapping. Done on the `before-enums` branch.
 5. **Enums and `is` narrowing.**
 6. **Generics and traits.**
 7. **Comptime.**

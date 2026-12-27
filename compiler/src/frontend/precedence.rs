@@ -101,6 +101,21 @@ pub(crate) fn infix_info(kind: &TokenKind) -> Option<OpInfo> {
             right_bp: 18,
             op: BinOp::RShift,
         }),
+        TokenKind::PlusPercent => Some(OpInfo {
+            left_bp: 19,
+            right_bp: 20,
+            op: BinOp::AddWrapping,
+        }),
+        TokenKind::MinusPercent => Some(OpInfo {
+            left_bp: 19,
+            right_bp: 20,
+            op: BinOp::SubWrapping,
+        }),
+        TokenKind::StarPercent => Some(OpInfo {
+            left_bp: 21,
+            right_bp: 22,
+            op: BinOp::MulWrapping,
+        }),
         TokenKind::Plus => Some(OpInfo {
             left_bp: 19,
             right_bp: 20,

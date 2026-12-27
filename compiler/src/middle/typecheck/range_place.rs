@@ -417,7 +417,7 @@ fn constant_hull(hull: &Expr) -> Option<(BigInt, BigInt)> {
 }
 
 /// The value of `expr` when it is a constant integer, through widening
-/// casts and the `+ 1` of a range run down.
+/// casts and sums.
 fn constant(expr: &Expr) -> Option<BigInt> {
     match &expr.kind {
         ExprKind::Cast {
@@ -429,6 +429,16 @@ fn constant(expr: &Expr) -> Option<BigInt> {
             lhs,
             rhs,
         } => Some(constant(lhs)? + constant(rhs)?),
+        // The `+ 1` of a range run down, or a `+%` that does not wrap.
+        ExprKind::Binary {
+            op: crate::middle::ops::BinOp::AddWrapping,
+            lhs,
+            rhs,
+        } => {
+            let sum = constant(lhs)? + constant(rhs)?;
+            let (min, max) = expr.ty.bounds()?;
+            (min <= sum && sum <= max).then_some(sum)
+        }
         _ => expr.as_int().cloned(),
     }
 }

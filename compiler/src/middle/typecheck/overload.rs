@@ -418,6 +418,9 @@ fn shaped(expr: &ast::Expr) -> bool {
             | Op::Mul
             | Op::Div
             | Op::Mod
+            | Op::AddWrapping
+            | Op::SubWrapping
+            | Op::MulWrapping
             | Op::BitwiseAnd
             | Op::BitwiseOr
             | Op::BitwiseXor
