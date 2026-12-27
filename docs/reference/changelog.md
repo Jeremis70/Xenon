@@ -23,8 +23,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   [Functions](../language/functions.md#overloading).
 - `last` inside `[]`, the last index of what is indexed (innermost
   brackets), and ranges inside `[]`: `a[i until j]`, `a[i to j]`,
-  `a[i to last]`, with `by` and directions as in `for` ranges; a start
-  that mentions `last` runs down (`a[last to 0]`). A bare `last` bound
+  `a[i to last]`, with `by` and directions as in `for` ranges. A bare `last` bound
   computes no index, so `a[last to last]` of nothing is empty (the other
   bound is still checked: `a[last to 5]` of nothing traps), and an
   empty range is valid whenever its bounds are at most the length, in
@@ -200,6 +199,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Changed
 
+- One rule gives the direction of a range, in `for` loops and inside `[]`,
+  and a range whose bounds don't show it no longer runs up silently.
+  Newly rejected without a `by`: a start that is not a literal with the
+  end `0` (`n to 0`, `a[k to 0]`), and a start computed from `last` with
+  an end that is neither a literal, a bare `last` nor `last` and a
+  constant (`a[last - 1 to k]`). `a[last - 1 to last - 3]` and `a[last to
+  last - 2]` now run down; they used to trap. `a[last - 3 to last - 1]`
+  still runs up. Slices always run up and never need a `by`.
 - In a `for` range with two literal bounds, a `by` against their
   direction is an error naming the fix: `for u8 i in 10 to 0 by 2` gives
   "this range runs down, but its step is positive: write `by -2`". Such a

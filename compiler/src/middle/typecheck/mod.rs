@@ -597,6 +597,9 @@ struct FnCtxt<'g, 'a> {
     /// Whether the indices of an index list are being checked: `last` in
     /// them reads the length of their base again, see [`LastOf::Length`].
     index_list: bool,
+    /// Whether the place being checked is the operand of an `@`: a range in
+    /// it is a slice, which only runs up.
+    slicing: bool,
     /// The parts of the arguments of the calls being resolved that have a
     /// type of their own, typed once: by the address of their syntax, and
     /// whether they were checked as a place (the operand of `@`).
@@ -618,6 +621,7 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             element_copies: std::collections::BTreeSet::new(),
             speculating: false,
             index_list: false,
+            slicing: false,
             typed_once: std::collections::HashMap::new(),
         }
     }

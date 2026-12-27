@@ -146,10 +146,12 @@ impl FnCtxt<'_, '_> {
             }
             _ => LastOf::Elements,
         });
-        // Brackets inside an index are no index list.
+        // Brackets inside an index are no index list, and no slice.
         let index_list = std::mem::replace(&mut self.index_list, false);
+        let slicing = std::mem::replace(&mut self.slicing, false);
         let result = f(self);
         self.index_list = index_list;
+        self.slicing = slicing;
         self.lasts.pop();
         result
     }
@@ -213,10 +215,9 @@ impl FnCtxt<'_, '_> {
     ///
     /// A range that runs up one element at a time is an
     /// [`ExprKind::Range`]: a place that can be sliced. Any other is an
-    /// [`ExprKind::Walk`] of the ascending range it lies in. A written `by`
-    /// gives the direction by its sign, as in a `for` range. Without one a
-    /// range runs down when its start alone mentions `last`, or when both
-    /// bounds are constants and the start is past the end.
+    /// [`ExprKind::Walk`] of the ascending range it lies in. The direction
+    /// is the one a `for` loop over the range has:
+    /// [`range_direction`](super::for_loop::range_direction).
     fn check_range(
         &mut self,
         base: Expr,
@@ -225,11 +226,8 @@ impl FnCtxt<'_, '_> {
         span: Span,
     ) -> SemanticResult<Expr> {
         let ty = base.ty.subrange_ty().expect("checked by the caller");
-        let step = match &range.step {
-            Some(_) => Some(super::for_loop::range_direction(range)?),
-            None => None,
-        };
-        let by_last = mentions_last(&range.start) && !mentions_last(&range.end);
+        let direction = super::for_loop::range_direction(range, range_span, self.slicing)?;
+        let descending = direction.descending;
         // Down from a bare `last`: the hull runs to the end, and no `last`
         // is computed, so a walk of no elements is empty.
         let from_last = matches!(range.start.kind, Ast::Last);
@@ -285,24 +283,6 @@ impl FnCtxt<'_, '_> {
             start.as_int().cloned(),
             end.as_ref().and_then(Expr::as_int).cloned(),
         );
-        let runs_down = by_last || matches!(&constants, (Some(first), Some(last)) if first > last);
-        let runs_up = matches!(&constants, (Some(first), Some(last)) if first < last)
-            || (to_end && !matches!(range.start.kind, Ast::Last));
-        let descending = match &step {
-            // A step against the way the bounds run would make the range
-            // empty, or a trap: it is a mistaken sign.
-            Some(direction)
-                if (runs_down && !direction.descending) || (runs_up && direction.descending) =>
-            {
-                return Err(SemanticError::RangeStepDirection {
-                    step: direction.magnitude.clone(),
-                    descending: runs_down,
-                    span: range.step.as_ref().map_or(range_span, |step| step.span),
-                });
-            }
-            Some(direction) => direction.descending,
-            None => runs_down,
-        };
         // `last until -1`, as a loop over numbers would be written.
         if descending
             && !range.inclusive
@@ -320,7 +300,13 @@ impl FnCtxt<'_, '_> {
             && let (Some(first), Some(last)) = &constants
             && first > last
         {
-            return Err(SemanticError::SliceNotAscending { span: range_span });
+            // Constants the source does not show, such as an array's
+            // length: `a[b.length to 2]`.
+            return Err(if self.slicing || range.step.is_some() {
+                SemanticError::SliceNotAscending { span: range_span }
+            } else {
+                SemanticError::RangeNeedsStep { span: range_span }
+            });
         }
         let bounds: Vec<&Expr> = std::iter::once(&start).chain(&end).collect();
         // `s until e` down starts at `e + 1`: one more bit holds it for any
@@ -372,9 +358,7 @@ impl FnCtxt<'_, '_> {
             ty: ty.clone(),
             span,
         };
-        let step = step
-            .map(|direction| direction.magnitude)
-            .filter(|magnitude| *magnitude != BigInt::from(1));
+        let step = Some(direction.magnitude).filter(|magnitude| *magnitude != BigInt::from(1));
         if !descending && step.is_none() {
             return Ok(hull);
         }
@@ -523,7 +507,7 @@ impl FnCtxt<'_, '_> {
 ///
 /// Every kind is listed, with no catch-all, so that a new one that holds
 /// expressions does not compile until it is searched too.
-fn mentions_last(expr: &ast::Expr) -> bool {
+pub(super) fn mentions_last(expr: &ast::Expr) -> bool {
     let any = |exprs: &[ast::Expr]| exprs.iter().any(mentions_last);
     match &expr.kind {
         Ast::Last => true,

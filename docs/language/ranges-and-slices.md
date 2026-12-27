@@ -27,20 +27,43 @@ first. `by` takes a non-zero integer literal that fits that type.
 ### Direction
 
 The direction of a range is always known at compile time, so a loop never
-pays to find it out:
+pays to find it out. One rule gives it, for loops and for ranges inside
+`[]` (where [`last`](#last) may appear):
 
-- When both bounds are integer literals, the range runs from the first to
-  the second: `for u8 i in 10 to 0` counts down. A `by` must agree with
-  them: `10 to 0 by 2` would be empty, so it is an error, and so is
-  `0 to 10 by -2`.
-- Otherwise, with `by`, the sign of the step is the direction.
-- Otherwise the range counts up by one. A start past the end is an empty
-  range: `for i in 0 until n` does nothing when `n` is zero or negative.
-  Write `by -1` to count down between two runtime bounds.
+| Bounds | Direction |
+|---|---|
+| two literals | from the first to the second: `10 to 0` runs down |
+| `last` and a constant on each side | compared the same way: `last - 1 to last - 3` runs down |
+| a bare `last` as the start | down, whatever the end is: `last to k` |
+| a bare `last` as the end | up, whatever the start is: `k to last` |
+| `last` in the start, a literal end | down: `last - k to 0` |
+| any other start with `last` in it | none shown: a `by` is required (`last - k to n`) |
+| a start that is not a literal, and the end `0` | none shown: a `by` is required (`n to 0`) |
+| anything else | up, unless a `by` says otherwise: `0 until n`, `i until j` |
+
+A `by` gives the direction by its sign. It must agree with the bounds when
+they show one: `10 to 0 by 2` would be empty, so it is an error, and so is
+`0 to 10 by -2`.
 
 ```xe fails
 for u8 i in 10 to 0 by 2 { }   // error: this range runs down, but its step is positive: write `by -2`
 ```
+
+A range from a runtime bound to 0 was nearly always meant to count down,
+and counting up it would be silently empty, so it says which it is:
+
+```xe fails
+fn down(u32 n) {
+    for u32 i in n to 0 { }   // error: these bounds don't show which way the range runs: write `by -1` after them to run down, or `by 1` to run up
+}
+```
+
+A range that counts up from a start past its end is empty: `for i in 0
+until n` does nothing when `n` is zero or negative. Write `by -1` to count
+down between two runtime bounds.
+
+A slice, `@a[i until j]`, always runs up: it never needs a `by`, and a
+range that shows it runs down is an error.
 
 A range never leaves its type: `for u8 i in 0 to 255` visits every `u8`
 without overflowing, and a step stops at the last value it can reach
@@ -74,9 +97,8 @@ Inside `[]`, a range picks elements:
 - `a[i to last]`: from `i` to the end. `a[0 to last]` is every element,
   and it is empty, not an error, when there are none.
 
-The same direction rules apply, with `last` counting as a known bound: a
-range whose start mentions `last` and whose end does not runs down, so
-`a[last to 0]` is the elements from the last to the first.
+The [direction](#direction) follows the same rule as in a loop, so `a[last
+to 0]` is the elements from the last to the first.
 
 A bare `last` as a bound computes no index: when there are no elements,
 `a[last to last]`, `a[last to 0]` and `a[0 to last]` are empty, of a slice
@@ -87,8 +109,8 @@ error, as `a[last]` is.
 
 An empty range is valid whenever its bounds are within the elements or at
 their end, whichever way it runs: `a[j until j]` and `a[j until j by -1]`
-are empty for every `j` from 0 to `a.length`. As in a loop, a `by` must agree with the bounds
-when they show a direction:
+are empty for every `j` from 0 to `a.length`. As in a loop, a `by` must
+agree with the bounds when they show a direction:
 
 ```xe fails
 let [8]i32 a = [1, 2, 3, 4, 5, 6, 7, 8];

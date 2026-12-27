@@ -178,7 +178,7 @@ impl FnCtxt<'_, '_> {
             Ast::AddressOf(operand) => {
                 // The destination picks the flavor, `&T`, `&mut T`, `*T`
                 // or `*mut T`, as it picks the type of a literal.
-                let place = self.check_place(operand)?;
+                let place = self.check_addressed_place(operand)?;
                 self.address_of(place, expected, span)
             }
             Ast::UnaryOp { op, operand } => self.check_unary(op, operand, expected, span),
@@ -331,6 +331,15 @@ impl FnCtxt<'_, '_> {
                 self.check_expr(rhs, expected)?,
             )),
         }
+    }
+
+    /// [`Self::check_place`] for the operand of an `@`: a range in it is a
+    /// slice.
+    pub(super) fn check_addressed_place(&mut self, expr: &ast::Expr) -> SemanticResult<Expr> {
+        let slicing = std::mem::replace(&mut self.slicing, true);
+        let place = self.check_place(expr);
+        self.slicing = slicing;
+        place
     }
 
     /// Checks an expression that must denote a memory location, which it
