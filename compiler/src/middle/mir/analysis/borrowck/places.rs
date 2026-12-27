@@ -6,6 +6,7 @@
 //! ([`Elem::Index`]): `a[0]` and `a[1]` are disjoint, as distinct fields of
 //! a tuple or struct are, at every depth. [`constant_indices`] finds them.
 
+use std::collections::BTreeSet;
 use std::fmt;
 
 use crate::index::IndexVec;
@@ -15,7 +16,7 @@ use crate::middle::mir::syntax::{
 };
 use crate::middle::mir::visit::MutVisitor;
 use crate::middle::target::TargetSpec;
-use crate::types::{StructTable, Type};
+use crate::types::{StructId, StructTable, Type};
 
 use super::super::known_panics::constant_locals;
 
@@ -338,6 +339,70 @@ pub(super) fn mut_reference_paths(ty: &Type, structs: &StructTable) -> Vec<Vec<E
             .collect(),
         // A struct cannot contain itself by value, so this terminates.
         _ => Vec::new(),
+    }
+}
+
+/// A reference inside a value, not behind another reference.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ReferenceLeaf {
+    /// Where it is; an array holding references is one leaf, at its path.
+    pub path: Path,
+    /// Whether it is a shared view that a copy fully describes: a `&T`,
+    /// `[]T` or `str` in a field, with no `&mut` anywhere it leads to.
+    pub shared_view: bool,
+}
+
+/// Every reference in a value of type `ty`, or `None` if `ty` is a tree of
+/// more fields than is worth walking.
+pub(super) fn reference_leaves(ty: &Type, structs: &StructTable) -> Option<Vec<ReferenceLeaf>> {
+    fn walk(
+        ty: &Type,
+        path: &mut Path,
+        structs: &StructTable,
+        budget: &mut u32,
+        leaves: &mut Vec<ReferenceLeaf>,
+    ) -> Option<()> {
+        *budget = budget.checked_sub(1)?;
+        if !ty.contains_reference(structs) {
+            return Some(());
+        }
+        match ty {
+            Type::Tuple(_) | Type::Struct(_) => {
+                for (index, field) in structs.field_tys(ty)?.iter().enumerate() {
+                    path.push(Elem::Field(u32::try_from(index).ok()?));
+                    walk(field, path, structs, budget, leaves)?;
+                    path.pop();
+                }
+            }
+            _ => leaves.push(ReferenceLeaf {
+                path: path.clone(),
+                shared_view: matches!(ty, Type::Reference(inner, mutability)
+                    if !mutability.is_mut() && !leads_to_mut(inner, structs, &mut BTreeSet::new())),
+            }),
+        }
+        Some(())
+    }
+    let mut leaves = Vec::new();
+    walk(ty, &mut Path::new(), structs, &mut 256, &mut leaves)?;
+    Some(leaves)
+}
+
+/// Whether a value of type `ty` holds a `&mut`, or leads to one through
+/// any number of references. `seen` holds the structs looked at already: a
+/// struct may refer to itself.
+fn leads_to_mut(ty: &Type, structs: &StructTable, seen: &mut BTreeSet<StructId>) -> bool {
+    match ty {
+        Type::Reference(inner, mutability) => {
+            mutability.is_mut() || leads_to_mut(inner, structs, seen)
+        }
+        Type::Array(elem, _) | Type::Elements(elem) => leads_to_mut(elem, structs, seen),
+        Type::Struct(struct_ty) if !seen.insert(struct_ty.id) => false,
+        Type::Tuple(_) | Type::Struct(_) => structs
+            .field_tys(ty)
+            .unwrap_or_default()
+            .iter()
+            .any(|field| leads_to_mut(field, structs, seen)),
+        _ => false,
     }
 }
 

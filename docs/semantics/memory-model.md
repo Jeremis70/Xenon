@@ -635,6 +635,21 @@ reference parameter may be returned or stored (`return @p.items[i];` with
 `p` a `&T`), and so may one carried in by a view parameter. For a by-value
 parameter the fix is to take the parameter by reference.
 
+A call's result borrows the part of an argument it may point into. A copy
+of a `&T`, `[]T` or `str` the argument only stores borrows what that view
+refers to instead, so the argument is free again after the call:
+
+```xe
+struct Lexer { str src; usize pos; }
+impl Lexer { fn word(&mut self) -> str { self.pos += 1; return self.src; } }
+fn two_words() {
+    var Lexer l = Lexer(src = "ab", pos = 0);
+    let str a = l.word();
+    let str b = l.word();   // fine: `a` points into the text, not into `l`
+    let str c = a;
+}
+```
+
 ### Raw pointers
 
 Raw pointers are not tracked. Taking one (`@x` into a `*T` or `*mut T`, or

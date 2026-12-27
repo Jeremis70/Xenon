@@ -3340,3 +3340,35 @@ fn and_or_short_circuit_in_every_kind_of_condition() {
         "}\n",
     ));
 }
+
+/// The pattern of every lexer: a method moves on in the text and returns
+/// the word it passed, and the words stay usable.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn a_lexer_returns_views_of_its_text() {
+    prints_at_every_level(concat!(
+        "// stdout: let\n// stdout: x\n// stdout: two\n// stdout: two\n// stdout: 10\n",
+        "from std import print;\n",
+        "struct Token { str text; usize start; }\n",
+        "struct Lexer { str src; usize pos; Token last_token; }\n",
+        "impl Lexer {\n",
+        "    fn next(&mut self) -> Token {\n",
+        "        let []u8 bytes = self.src.bytes();\n",
+        "        while self.pos < bytes.length and bytes[self.pos] == 32 { self.pos += 1; }\n",
+        "        let usize start = self.pos;\n",
+        "        while self.pos < bytes.length and bytes[self.pos] != 32 { self.pos += 1; }\n",
+        "        self.last_token = Token(text = @self.src[start until self.pos], start = start);\n",
+        "        return self.last_token;\n",
+        "    }\n",
+        "}\n",
+        "#[entry] fn main() {\n",
+        "    var Lexer lexer = Lexer(src = \"let  x two\", pos = 0, last_token = Token(text = \"\", start = 0));\n",
+        "    let Token a = lexer.next();\n",
+        "    let Token b = lexer.next();\n",
+        "    let Token c = lexer.next();\n",
+        "    print(a.text); print(b.text); print(c.text);\n",
+        "    print(lexer.last_token.text);\n",
+        "    print(lexer.pos as i128);\n",
+        "}\n",
+    ));
+}

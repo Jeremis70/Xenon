@@ -173,6 +173,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 
 ### Fixed
 
+- A method returning a view it only stores, such as a lexer returning
+  `self.src` or `@self.src[i until j]`, no longer keeps `self` borrowed:
+  the result borrows what the stored `&T`, `[]T` or `str` refers to. The
+  same holds for a view a method moves to another field of `self`, and for
+  a reference made behind a `&`. A stored `&mut` or `[]mut` still keeps
+  `self` borrowed.
 - `and` and `or` evaluate their right side only when the left one does not
   decide the result, so `j > 0 and a[j - 1] > a[j]` no longer traps when
   `j` is 0. Both sides used to be evaluated always. `xor` still needs both.

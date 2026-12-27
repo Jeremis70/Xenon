@@ -113,12 +113,13 @@ This page tracks long-term goals currently listed in project notes.
   it is live. A summary keeps `[_]` too: a call writing `a[1]` conflicts
   with a loan of `a[0]`.
 - **Results through a reference parameter's own reference fields.** A
-  result read from a reference field of an argument (`return h.r;`)
-  covers that field and everything behind it, so writing the field
-  itself (`h.r = @x`) while the result is used is refused, though the
-  result points elsewhere. A result whose argument loan is not exactly
-  what the argument refers to (a reference reached through another
-  reference) is not narrowed.
+  result that copies a shared view out of a field of an argument (`return
+  h.r;`, `return @self.src[i until j];`) borrows what the view refers to,
+  not the argument. It still counts as a borrow of the argument when the
+  view leads to a `&mut`, is reached through another reference or in an
+  array element, or when the argument is not known to refer to one place
+  (a reference loaded from a field: `self.lexer.next()` with a `&mut Lexer
+  lexer`).
 - **Spans for closing braces.** The AST keeps no span for a block's braces,
   so an error about the end of a block cannot point at its `}`: the borrow
   check labels the block's statements instead. Blocks should record where

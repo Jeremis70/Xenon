@@ -165,6 +165,61 @@ const NEWLY_ACCEPTED: &[(&str, &str)] = &[
         "result_loaded_from_a_field",
         "`get` returns what `h.r` holds, a loan of `x` and nothing of `h.k`",
     ),
+    // Held views: a result, or a reference stored by a callee, that is a
+    // copy of a shared view found in an argument's target borrows what the
+    // view does, not the argument.
+    (
+        "field_replaced_after_a_copy_of_it",
+        "`get` returns a copy of `h.r`: it points to `x`, wherever `h.r` points later",
+    ),
+    (
+        "held_str",
+        "`word` returns a copy of `p.src`, a literal: nothing done to `p` changes the text",
+    ),
+    (
+        "held_reference",
+        "`next` returns a copy of `p.r`, which points to `x`; only `p.pos` is written",
+    ),
+    (
+        "held_part_of_a_view",
+        "`@self.src[i until j]` points into the text `p.src` views, not into `p`",
+    ),
+    (
+        "held_in_a_struct",
+        "the `Token` holds part of the text `p.src` views, and nothing of `p`",
+    ),
+    (
+        "held_through_a_mut_parameter",
+        "`p` is a `&mut P` itself: the caller's caller lent the text, and `p` keeps nothing",
+    ),
+    (
+        "held_view_moved_to_another_field",
+        "`mark` copies `p.src` into `p.tok`: `p` holds the text twice, never itself",
+    ),
+    (
+        "held_view_advanced",
+        "`p.src = @p.src[1 to last]` points into the text, so `p` does not refer to itself",
+    ),
+    (
+        "held_token_stored_and_returned",
+        "`self.tok` is a copy of a view of the text, and the result a copy of `self.tok`",
+    ),
+    (
+        "held_by_an_embedded_struct",
+        "`self.lex.src` is a field of a field: the result is a copy of the view there",
+    ),
+    (
+        "held_through_recursion",
+        "every `return` of `skip` is a copy of `self.src`, directly or by calling itself",
+    ),
+    (
+        "held_returned_after_the_struct_ends",
+        "the text outlives `p`: `first` returns what it was given, not a part of `p`",
+    ),
+    (
+        "view_behind_a_reference_beside_a_mut_call",
+        "`t` points into the text: `p.bump()` changes `p`, which leads there, not the text",
+    ),
     // Probes of `tests/borrowck_probes`.
     ("field_pair_other_unused", "as `pair_other_field_unused`"),
     ("field_view_replace", "as `reference_field_replaced`"),
@@ -1515,7 +1570,7 @@ fn a_view_built_from_two_parameters_borrows_one_part_of_each() {
 }
 
 #[test]
-fn a_result_loaded_through_a_reference_field_covers_that_field() {
+fn a_result_loaded_through_a_reference_field_borrows_what_the_field_does() {
     let main = |body: &str| {
         format!(
             "{RESULTS}fn use_ref(&i32 r) {{}}\n\
@@ -1524,27 +1579,33 @@ fn a_result_loaded_through_a_reference_field_covers_that_field() {
         )
     };
     accepts_newly("result_loaded_from_a_field", &main("h.k = 2;"));
-    // What the field points to, and the field itself, which the result
-    // covers with everything behind it.
+    // The result is a copy of the field: replacing the field leaves it as
+    // it is, writing what it points to does not.
+    accepts_newly("field_replaced_after_a_copy_of_it", &main("h.r = @x;"));
     rejects_result(&main("x = 2;"), "x");
-    rejects_result(&main("h.r = @x;"), "h.r");
 }
 
-#[test]
-fn a_callee_without_a_body_returns_into_all_of_its_argument() {
-    // `count_ref` without its body: only its signature is known.
-    let src = with_result("let &u32 r = b.count_ref(); b.items = other;", "&u32");
-    let full = built(&src);
+/// `src` with the body of `function` left out: only its signature is known.
+fn without_body(src: &str, function: &str) -> MirProgram {
+    let full = built(src);
     let mut program = MirProgram::new();
     program.set_structs(full.structs().clone());
     for decl in full.decls().iter() {
         program.declare(decl.clone());
     }
     for body in full.bodies() {
-        if full.fn_name(body.def_id()) != "Bag.count_ref" {
+        if full.fn_name(body.def_id()) != function {
             program.set_body(body.clone()).expect("declared");
         }
     }
+    program
+}
+
+#[test]
+fn a_callee_without_a_body_returns_into_all_of_its_argument() {
+    // `count_ref` without its body: only its signature is known.
+    let src = with_result("let &u32 r = b.count_ref(); b.items = other;", "&u32");
+    let mut program = without_body(&src, "Bag.count_ref");
     let errors = analyze_program(&mut program, &TARGET).expect_err("expected an error");
     let error = &errors.0[0];
     assert_eq!(
@@ -2768,5 +2829,268 @@ fn an_array_length_reads_the_pointer_to_the_array() {
     accepts(
         "fn f(&mut [4]i32 p) { let []mut i32 a = @p[0 until 2]; \
          let []mut i32 b = @p[2 until p.length]; a[0] = 1; b[0] = 2; }",
+    );
+}
+
+// ── Copies of views stored in an argument's target ────────────────────────────
+
+/// The first error for `src`, which the old whole-value mode must reject
+/// too, maybe elsewhere: it keeps the argument of a call borrowed, so it
+/// reports the next use of that argument first.
+fn first_error_newly_placed(src: &str) -> String {
+    let mut program = built(src);
+    let errors =
+        analyze_program(&mut program, &TARGET).expect_err(&format!("expected an error in\n{src}"));
+    assert!(!accepted_in(src, BorrowMode::Whole), "{src}");
+    let error = errors.0.into_iter().next().expect("at least one error");
+    error.kind.to_string()
+}
+
+/// A lexer over `src`, with the methods the tests below call.
+const LEXER: &str = "struct Token { str text; i32 kind; }\n\
+    struct Lex { str src; str tok; Token last_token; usize pos; }\n\
+    impl Lex {\n\
+        fn word(&mut self) -> str { self.pos += 1; return self.src; }\n\
+        fn part(&mut self, usize i, usize j) -> str { self.pos = j; return @self.src[i until j]; }\n\
+        fn token(&mut self) -> Token { self.pos += 1; return Token(text = @self.src[0 until self.pos], kind = 1); }\n\
+        fn keep(&mut self) -> Token { self.last_token = self.token(); return self.last_token; }\n\
+        fn mark(&mut self) { self.tok = self.src; }\n\
+        fn advance(&mut self) { self.src = @self.src[1 to last]; self.pos += 1; }\n\
+        fn bump(&mut self) { self.pos += 1; }\n\
+        fn skip(&mut self, usize n) -> str { if n == 0 { return self.src; } self.pos += 1; return self.skip(n - 1); }\n\
+        fn even(&mut self, usize n) -> str { if n == 0 { return self.src; } return self.odd(n - 1); }\n\
+        fn odd(&mut self, usize n) -> str { if n == 0 { return self.tok; } return self.even(n - 1); }\n\
+        fn swap_in(&mut self, str t) -> str { let str old = self.src; self.src = t; return old; }\n\
+        fn set(&mut self, str t) -> str { self.src = t; return self.src; }\n\
+        fn pos_ref(&mut self) -> &usize { return @self.pos; }\n\
+    }\n\
+    fn make(str s) -> Lex { return Lex(src = s, tok = \"\", last_token = Token(text = \"\", kind = 0), pos = 0); }\n\
+    fn use_str(str s) {}\n\
+    fn use_token(Token t) {}\n";
+
+#[test]
+fn a_copy_of_a_stored_view_does_not_keep_its_holder_borrowed() {
+    let lexer = |body: &str| format!("{LEXER}fn main() {{ var Lex p = make(\"ab\"); {body} }}");
+    accepts_newly(
+        "held_str",
+        &lexer("let str a = p.word(); let str b = p.word(); use_str(a); use_str(b);"),
+    );
+    accepts_newly(
+        "held_part_of_a_view",
+        &lexer(
+            "let str a = p.part(0, 1); let str b = p.part(1, 2); p.src = \"\"; \
+             use_str(a); use_str(b);",
+        ),
+    );
+    accepts_newly(
+        "held_in_a_struct",
+        &lexer("let Token a = p.token(); let Token b = p.token(); use_token(a); use_token(b);"),
+    );
+    accepts_newly(
+        "held_view_moved_to_another_field",
+        &lexer("p.mark(); p.mark(); use_str(p.tok);"),
+    );
+    accepts_newly(
+        "held_view_advanced",
+        &lexer("let str a = p.word(); p.advance(); p.advance(); use_str(a); use_str(p.src);"),
+    );
+    accepts_newly(
+        "held_token_stored_and_returned",
+        &lexer("let Token a = p.keep(); let Token b = p.keep(); use_token(a); use_token(b);"),
+    );
+    accepts_newly(
+        "held_through_recursion",
+        &lexer(
+            "let str a = p.skip(3); let str b = p.even(2); let str c = p.odd(2); p.bump(); \
+             use_str(a); use_str(b); use_str(c);",
+        ),
+    );
+    accepts_newly(
+        "view_behind_a_reference_beside_a_mut_call",
+        &lexer("let str t = @p.src[0 until 1]; p.bump(); p.word(); use_str(t);"),
+    );
+    accepts_newly(
+        "held_reference",
+        "struct R { &i32 r; usize pos; } \
+         impl R { fn next(&mut self) -> &i32 { self.pos += 1; return self.r; } } \
+         fn main() -> i32 { let i32 x = 4; var R p = R(r = @x, pos = 0); \
+         let &i32 a = p.next(); let &i32 b = p.next(); return a + b; }",
+    );
+    accepts_newly(
+        "held_through_a_mut_parameter",
+        &format!(
+            "{LEXER}fn two(&mut Lex p) -> Token {{ let str a = p.word(); let str b = p.part(0, 1); \
+             use_str(a); use_str(b); return p.token(); }} \
+             fn main() {{ var Lex p = make(\"ab\"); let Token a = two(@p); let Token b = two(@p); \
+             use_token(a); use_token(b); }}"
+        ),
+    );
+    accepts_newly(
+        "held_by_an_embedded_struct",
+        &format!(
+            "{LEXER}struct Parser {{ i32 depth; Lex lex; }} \
+             impl Parser {{ fn next(&mut self) -> str {{ self.depth += 1; return self.lex.word(); }} }} \
+             fn main() {{ var Parser q = Parser(depth = 0, lex = make(\"ab\")); \
+             let str a = q.next(); let str b = q.next(); use_str(a); use_str(b); }}"
+        ),
+    );
+    accepts_newly(
+        "held_returned_after_the_struct_ends",
+        &format!(
+            "{LEXER}fn first(str text) -> str {{ var Lex p = make(text); p.bump(); return p.word(); }} \
+             fn main() {{ let str a = first(\"ab\"); use_str(a); }}"
+        ),
+    );
+}
+
+/// The source of every program below is text on the stack, viewed by
+/// `p.src`: each keeps a view of it too long, or changes it meanwhile.
+#[test]
+fn a_copy_of_a_stored_view_borrows_what_the_view_does() {
+    // A slice of `buf` in place of `str`, so that the text can change.
+    const VIEW: &str = "struct S { []u8 src; []u8 tok; usize pos; }\n\
+        impl S {\n\
+            fn word(&mut self) -> []u8 { self.pos += 1; return self.src; }\n\
+            fn part(&mut self) -> []u8 { self.pos += 1; return @self.src[0 until self.pos]; }\n\
+            fn mark(&mut self) { self.tok = self.src; }\n\
+            fn set(&mut self, []u8 t) -> []u8 { self.src = t; return self.src; }\n\
+            fn swap_in(&mut self, []u8 t) -> []u8 { let []u8 old = self.src; self.src = t; return old; }\n\
+            fn even(&mut self, usize n) -> []u8 { if n == 0 { return self.src; } return self.odd(n - 1); }\n\
+            fn odd(&mut self, usize n) -> []u8 { if n == 0 { return self.tok; } return self.even(n - 1); }\n\
+            fn skip(&mut self, usize n) -> []u8 { if n == 0 { return self.src; } return self.skip(n - 1); }\n\
+        }\n\
+        fn through(&mut S s) -> []u8 { return s.word(); }\n\
+        fn use_it([]u8 s) {}\n";
+    let rejected = |body: &str, message: &str| {
+        let src = format!(
+            "{VIEW}fn main(bool c) {{ let [2]u8 other = [3, 4]; var [2]u8 buf = [1, 2]; \
+             var S p = S(src = @buf, tok = @other, pos = 0); {body} }}"
+        );
+        let error = first_error_newly_placed(&src);
+        assert!(error.contains(message), "{error}\n{src}");
+    };
+    let written = "cannot write `buf[0]` while `buf` is borrowed";
+    for method in ["word()", "part()", "skip(2)", "even(3)", "odd(3)"] {
+        rejected(
+            &format!("let []u8 a = p.{method}; buf[0] = 9; use_it(a);"),
+            written,
+        );
+    }
+    rejected("let []u8 a = through(@p); buf[0] = 9; use_it(a);", written);
+    // Moved to another field, then read there.
+    rejected(
+        "p.mark(); p.src = @other; buf[0] = 9; use_it(p.tok);",
+        written,
+    );
+    // Replaced before it is read, and after: both views reach the result.
+    let ends = "a reference to `l` is used after its block ends";
+    rejected(
+        "var []u8 a = @other; if c { let [2]u8 l = [5, 6]; a = p.set(@l); p.src = @other; } \
+         use_it(a);",
+        ends,
+    );
+    rejected(
+        "if c { let [2]u8 l = [5, 6]; let []u8 a = p.swap_in(@l); } use_it(p.src);",
+        ends,
+    );
+    rejected(
+        "let []u8 a = p.swap_in(@other); buf[0] = 9; use_it(a);",
+        written,
+    );
+    // The text ends before the result, which outlives the holder too.
+    rejected(
+        "var []u8 a = @other; if c { let [2]u8 l = [5, 6]; \
+         var S q = S(src = @l, tok = @other, pos = 0); a = q.word(); } use_it(a);",
+        ends,
+    );
+    let src = format!(
+        "{VIEW}fn f() -> []u8 {{ let [2]u8 l = [5, 6]; \
+         var S q = S(src = @l, tok = @l, pos = 0); return q.word(); }}"
+    );
+    let error = first_error_newly_placed(&src);
+    assert!(
+        error.contains("cannot return a reference to `l`"),
+        "{error}"
+    );
+}
+
+/// What stays a borrow of the argument: its own storage, a `&mut` or
+/// `[]mut` stored there, and views reached through one, through another
+/// reference, or in an array.
+#[test]
+fn a_result_that_is_not_a_copy_of_a_field_view_keeps_the_argument_borrowed() {
+    let kept = |items: &str, setup: &str, again: &str| {
+        let src = format!(
+            "fn use_i(i32 x) {{}} fn use_z(usize x) {{}} {items} fn main() {{ {setup} {again} }}"
+        );
+        let error = first_error_newly_placed(&src);
+        assert!(error.starts_with("cannot "), "{error}\n{src}");
+    };
+    kept(
+        "struct Lex { str src; usize pos; } \
+         impl Lex { fn at(&mut self) -> &usize { return @self.pos; } fn bump(&mut self) { self.pos += 1; } }",
+        "var Lex p = Lex(src = \"ab\", pos = 0); let &usize a = p.at(); p.bump();",
+        "use_z(a);",
+    );
+    kept(
+        "struct HM { &mut i32 r; } impl HM { fn get(&mut self) -> &mut i32 { return self.r; } }",
+        "var i32 x = 1; var HM m = HM(r = @x); let &mut i32 a = m.get(); let &mut i32 b = m.get();",
+        "a = 1; b = 2;",
+    );
+    kept(
+        "struct HM { &mut i32 r; } impl HM { fn get(&mut self) -> &i32 { return self.r; } \
+         fn put(&mut self) { self.r = 5; } }",
+        "var i32 x = 1; var HM m = HM(r = @x); let &i32 a = m.get(); m.put();",
+        "use_i(a);",
+    );
+    kept(
+        "struct HM { []mut i32 s; } impl HM { fn get(&mut self) -> []i32 { return @self.s[0 until 1]; } \
+         fn put(&mut self) { self.s[0] = 5; } }",
+        "var [2]i32 x = [1, 2]; var HM m = HM(s = @x); let []i32 a = m.get(); m.put();",
+        "use_i(a[0]);",
+    );
+    // A view reached through a stored `&mut`.
+    kept(
+        "struct HV { &i32 r; } struct HM { &mut HV v; } \
+         impl HM { fn get(&mut self) -> &i32 { return self.v.r; } \
+         fn put(&mut self, &i32 o) { self.v.r = o; } }",
+        "var i32 x = 1; let i32 y = 2; var HV v = HV(r = @x); var HM m = HM(v = @v); \
+         let &i32 a = m.get(); x = 5;",
+        "use_i(a);",
+    );
+    // Two levels of references, a tuple and an array.
+    kept(
+        "struct HV { &&i32 r; } impl HV { fn get(&mut self) -> &i32 { return self.r; } }",
+        "var i32 x = 1; let &i32 rx = @x; var HV v = HV(r = @rx); let &i32 a = v.get(); x = 5;",
+        "use_i(a);",
+    );
+    kept(
+        "struct HV { (i32, &i32) t; } impl HV { fn get(&mut self) -> (i32, &i32) { return self.t; } }",
+        "var i32 x = 1; var HV v = HV(t = (1, @x)); let (i32, &i32) a = v.get(); x = 5;",
+        "use_i(a.1);",
+    );
+    kept(
+        "struct HV { [2]&i32 t; } impl HV { fn get(&mut self, usize i) -> &i32 { return self.t[i]; } }",
+        "var i32 x = 1; let i32 y = 2; var HV v = HV(t = [@x, @y]); let &i32 a = v.get(0); x = 5;",
+        "use_i(a);",
+    );
+}
+
+/// Only a body shows that a result is a copy of a stored view.
+#[test]
+fn a_callee_without_a_body_keeps_the_holder_of_a_view_borrowed() {
+    let src = format!(
+        "{LEXER}fn main() {{ var Lex p = make(\"ab\"); \
+         let str a = p.word(); let str b = p.word(); use_str(a); use_str(b); }}"
+    );
+    analyze_program(&mut built(&src), &TARGET).expect("accepted with the body");
+    let errors = analyze_program(&mut without_body(&src, "Lex.word"), &TARGET)
+        .expect_err("refused without it");
+    assert!(
+        errors.0[0]
+            .kind
+            .to_string()
+            .starts_with("cannot borrow `p` exclusively"),
+        "{errors}"
     );
 }

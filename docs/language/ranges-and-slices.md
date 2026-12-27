@@ -157,7 +157,10 @@ low[0] = high[0];
 
 Runtime bounds may overlap anything. A function returning a slice of a
 parameter, `@p[0 until 4]`, is summarized as returning part of all of `p`:
-the caller cannot change any of `p` while the result is used.
+the caller cannot change any of `p` while the result is used. A slice or
+`str` only stored in a parameter is different: a method returning
+`@self.src[i until j]`, where `src` is a `str` field, returns a view of the
+text, so `self` may change while the result is used, and the text may not.
 
 ## Range places
 

@@ -32,6 +32,21 @@
 //! place, and to what the references there point to; a load reads all of
 //! that.
 //!
+//! A *held* loan is a parameter loan too. The parameter loan narrowed to
+//! `src` says "points into `(*p).src`, or behind it"; the held loan of
+//! `src` says "is a copy of the shared view stored at `(*p).src`", or was
+//! made through one. A value carrying it depends on what that view refers
+//! to and not on `p`: a call gives the result the loans the view holds in
+//! the caller. Only a shared view in a field, leading to no `&mut`, has one
+//! ([`reference_leaves`]); a copy of any other reference stored there
+//! carries the deep twin of the narrowed parameter loan.
+//!
+//! A loan of a place *behind a `&`* (`@(*(*p).src)[1 until 3]`) borrows
+//! nothing of the way there: a `&` can be copied out and used on its own,
+//! so nothing done to the places leading to it invalidates the reference.
+//! What it depends on are the loans of that `&`, which it carries. Such a
+//! loan never conflicts.
+//!
 //! Narrowed loans are made here, ahead of the analysis: for every call,
 //! every argument, and every part the callee's result may point into; and
 //! for every parameter loan and every path below a reference in the body.
@@ -53,7 +68,7 @@ use crate::source::Span;
 use crate::types::{Mutability, StructTable, Type};
 
 use super::BorrowMode;
-use super::places::{Elem, LoanPlace, Path, mut_reference_paths, path_ty};
+use super::places::{Elem, LoanPlace, Path, mut_reference_paths, path_ty, reference_leaves};
 use super::summary::{self, FnSummary};
 
 newtype_index! {
@@ -92,6 +107,20 @@ pub(super) struct Loan {
     /// Whether this is the deep twin of the loan it narrows, see the
     /// module documentation.
     pub deep: bool,
+    /// Whether this is the held loan of a parameter, see the module
+    /// documentation: its place is what the view stored there refers to.
+    pub held: bool,
+    /// Whether the place is reached through a `&`, see the module
+    /// documentation: the loan conflicts with nothing.
+    pub behind_shared: bool,
+}
+
+impl Loan {
+    /// Whether the loan stands for what the caller lent, or borrows
+    /// nothing on its own: no access conflicts with it.
+    pub fn never_conflicts(&self) -> bool {
+        self.param || self.behind_shared
+    }
 }
 
 /// What holds a two-phase loan while it is reserved.
@@ -145,6 +174,9 @@ pub(super) struct Loans {
     /// The locals that only hold a reference into the target of a
     /// reference parameter, see [`summary::aliases`].
     pub aliases: BTreeMap<Local, summary::Into>,
+    /// The references in what each reference parameter refers to, by path,
+    /// with the held loan of those that have one.
+    views: BTreeMap<Local, Vec<(Path, Option<LoanId>)>>,
 }
 
 impl Loans {
@@ -171,6 +203,7 @@ impl Loans {
                     && matches!(body.local_decls()[local].ty, Type::Reference(..)))
                 .then(|| local.index() - 1)
             }),
+            views: BTreeMap::new(),
         };
         for arg in body.args_iter() {
             if body.local_decls()[arg].ty.contains_reference(structs) {
@@ -186,6 +219,8 @@ impl Loans {
                     param: true,
                     narrows: None,
                     deep: false,
+                    held: false,
+                    behind_shared: false,
                 });
                 loans.params.insert(arg, id);
             }
@@ -221,6 +256,8 @@ impl Loans {
                         param: false,
                         narrows: None,
                         deep: false,
+                        held: false,
+                        behind_shared: false,
                     });
                     let site = LoanSite {
                         location,
@@ -343,6 +380,12 @@ impl Loans {
             }
         }
         if mode == BorrowMode::Places {
+            for loan in loans.loans.iter_mut() {
+                loan.behind_shared = !loan.param
+                    && loan.kind == LoanKind::Shared
+                    && is_behind_shared(&loan.place, body, structs);
+            }
+            loans.hold_views(body, structs);
             loans.narrow_params(body, structs);
             loans.narrow_results(body, summaries);
         }
@@ -356,6 +399,57 @@ impl Loans {
             loans.deep.insert(id, twin);
         }
         loans
+    }
+
+    /// Makes the held loan of each shared view in what a reference
+    /// parameter refers to.
+    fn hold_views(&mut self, body: &Body, structs: &StructTable) {
+        let params: Vec<(Local, LoanId)> = self.params.iter().map(|(l, id)| (*l, *id)).collect();
+        for (param, base) in params {
+            let Type::Reference(pointee, _) = &body.local_decls()[param].ty else {
+                continue;
+            };
+            let Some(leaves) = reference_leaves(pointee, structs) else {
+                continue;
+            };
+            let views = leaves
+                .into_iter()
+                .map(|leaf| {
+                    let held = leaf.shared_view.then(|| {
+                        let base = &self.loans[base];
+                        let loan = Loan {
+                            place: base.place.join(&leaf.path).join(&[Elem::Deref]),
+                            held: true,
+                            ..base.clone()
+                        };
+                        self.loans.push(loan)
+                    });
+                    (leaf.path, held)
+                })
+                .collect();
+            self.views.insert(param, views);
+        }
+    }
+
+    /// The references in the part at `path` of what `param` refers to, each
+    /// with its path below that part and its held loan, if it is a shared
+    /// view; empty if the part is not one the references are known in.
+    pub fn views_under(
+        &self,
+        param: Local,
+        path: &[Elem],
+    ) -> impl Iterator<Item = (&[Elem], Option<LoanId>)> {
+        self.views
+            .get(&param)
+            .into_iter()
+            .flatten()
+            .filter_map(move |(leaf, held)| Some((leaf.strip_prefix(path)?, *held)))
+    }
+
+    /// The held loan of the view at `path` in what `param` refers to.
+    pub fn held(&self, param: Local, path: &[Elem]) -> Option<LoanId> {
+        let views = self.views.get(&param)?;
+        views.iter().find(|(leaf, _)| leaf == path)?.1
     }
 
     /// Narrows each parameter loan to every path below a reference in the
@@ -418,14 +512,14 @@ impl Loans {
                 continue;
             };
             for returned in &summary.returns_from {
-                let Some(arg) = args.get(returned.param) else {
+                let Some(arg) = args.get(returned.from.param) else {
                     continue;
                 };
-                if returned.target.is_empty() {
+                if returned.from.path().is_empty() {
                     continue;
                 }
                 for pointee in self.pointees(arg) {
-                    wanted.push((pointee, returned.target.clone()));
+                    wanted.push((pointee, returned.from.path().clone()));
                 }
             }
         }
@@ -593,6 +687,8 @@ impl Loans {
                 param: false,
                 narrows: None,
                 deep: false,
+                held: false,
+                behind_shared: false,
             });
             let site = LoanSite {
                 location,
@@ -604,6 +700,24 @@ impl Loans {
         }
         created
     }
+}
+
+/// Whether `place` is reached through a `&`.
+fn is_behind_shared(place: &LoanPlace, body: &Body, structs: &StructTable) -> bool {
+    let mut ty = body.local_decls()[place.local].ty.clone();
+    for elem in &place.elems {
+        ty = match (elem, ty) {
+            (Elem::Deref, Type::Reference(_, mutability)) if !mutability.is_mut() => return true,
+            (Elem::Deref, Type::Reference(inner, _)) => *inner,
+            // Behind a raw pointer nothing is tracked.
+            (Elem::Deref, _) => return false,
+            (elem, ty) => match path_ty(&ty, &[*elem], structs) {
+                Some(ty) => ty,
+                None => return false,
+            },
+        };
+    }
+    false
 }
 
 /// How to reborrow a whole `&mut` copied into a compiler temporary.
