@@ -346,14 +346,12 @@ pub enum SemanticError {
         span: Span,
     },
     #[error(
-        "`{first}` and `{second}` differ only in `mut`: an argument for the `mut` one fits \
-         the other too, so no call could choose; give them different names, as `{name}` and \
-         `{name}_mut`"
+        "`{never}` could never be chosen: arguments of its parameter types also fit \
+         `{other}`; give the two functions different names"
     )]
-    OverloadsDifferInMut {
-        name: String,
-        first: String,
-        second: String,
+    OverloadNeverChosen {
+        never: String,
+        other: String,
         first_span: Span,
         span: Span,
     },
@@ -853,7 +851,7 @@ impl SemanticError {
             | SemanticError::PropertyCalled { span, .. }
             | SemanticError::DuplicateFunction { span, .. }
             | SemanticError::DuplicateOverload { span, .. }
-            | SemanticError::OverloadsDifferInMut { span, .. }
+            | SemanticError::OverloadNeverChosen { span, .. }
             | SemanticError::ConflictingExtern { span, .. }
             | SemanticError::ExternEntrySymbolConflict { span }
             | SemanticError::SymbolClash { span, .. }
@@ -907,7 +905,7 @@ impl SemanticError {
             | SemanticError::DuplicateOverload {
                 first_span, span, ..
             }
-            | SemanticError::OverloadsDifferInMut {
+            | SemanticError::OverloadNeverChosen {
                 first_span, span, ..
             }
             | SemanticError::DuplicateStruct {

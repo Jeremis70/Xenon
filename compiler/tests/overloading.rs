@@ -216,18 +216,18 @@ fn every_kind_of_context_argument_is_tried() {
 
 #[test]
 fn an_at_place_takes_mut_only_from_a_writable_place() {
-    let set = "fn f(&mut [2]i32 r) -> bool { return true; }\n\
-               fn f([]i32 r) -> u16 { return 2; }\n";
-    // A `let` cannot be borrowed `&mut`: only `f([]i32)` fits.
+    let set = "fn f([]mut i32 r) -> bool { return true; }\n\
+               fn f(&[2]i32 r) -> u16 { return 2; }\n";
+    // A `let` cannot be borrowed `&mut`: only `f(&[2]i32)` fits.
     assert_checks(&format!(
         "{set}fn g() {{ let [2]i32 x = [1, 2]; let u16 a = f(@x); }}"
     ));
     // A `var` can be both.
     assert_error_at(
         &format!("{set}fn g() {{ var [2]i32 x = [1, 2]; f(@x); }}"),
-        "the call of `f` is ambiguous: `f(&mut [2]i32)` and `f([]i32)` both take these \
+        "the call of `f` is ambiguous: `f([]mut i32)` and `f(&[2]i32)` both take these \
          arguments; give that argument a type of its own with a typed variable, as \
-         `let &mut [2]i32 x = ...;`, and pass `x`",
+         `let []mut i32 x = ...;`, and pass `x`",
         "f(@x)",
     );
 }
@@ -436,8 +436,8 @@ fn properties_cannot_be_overloaded() {
 
 #[test]
 fn the_ambiguity_hint_names_a_type_that_picks_one() {
-    // Three candidates; then a typed argument that converts to a slice: no
-    // typed variable helps.
+    // Three candidates; then a typed argument that converts to both types:
+    // no typed variable helps.
     assert_error_at(
         "fn f(i32 a) {}\nfn f(u8 a) {}\nfn f(i8 a) {}\nfn g() { f(5); }",
         "the call of `f` is ambiguous: `f(i32)`, `f(u8)` and `f(i8)` all take these \
@@ -446,8 +446,8 @@ fn the_ambiguity_hint_names_a_type_that_picks_one() {
         "f(5)",
     );
     assert_error_at(
-        "fn f([]i32 a) {}\nfn f(&[3]i32 a) {}\nfn g(&[3]i32 r) { f(r); }",
-        "the call of `f` is ambiguous: `f([]i32)` and `f(&[3]i32)` both take these \
+        "fn f([]mut i32 a) {}\nfn f(&[3]i32 a) {}\nfn g(&mut [3]i32 r) { f(r); }",
+        "the call of `f` is ambiguous: `f([]mut i32)` and `f(&[3]i32)` both take these \
          arguments; no argument tells them apart, since each passes where all of them expect \
          it",
         "f(r)",
@@ -455,25 +455,95 @@ fn the_ambiguity_hint_names_a_type_that_picks_one() {
 }
 
 #[test]
-fn overloads_differing_only_in_mut_are_refused() {
-    for (first, second, shown) in [
-        ("&i32", "&mut i32", "`get(&i32)` and `get(&mut i32)`"),
-        ("[]i32", "[]mut i32", "`get([]i32)` and `get([]mut i32)`"),
-        ("*u8", "*mut u8", "`get(*u8)` and `get(*mut u8)`"),
+fn an_overload_no_call_could_choose_is_refused() {
+    // Each argument for `never` fits `other` too.
+    for (never, other) in [
+        ("&mut i32", "&i32"),
+        ("[]mut i32", "[]i32"),
+        ("*mut u8", "*u8"),
+        ("&i32", "i32"),
+        ("&mut i32", "i32"),
+        ("&&i32", "&i32"),
+        ("&&i32", "i32"),
+        ("&[3]i32", "[]i32"),
+        ("&mut [3]i32", "[]i32"),
+        ("&mut [3]i32", "[]mut i32"),
+        ("&str", "str"),
+        ("&[]i32", "[]i32"),
+        ("&[3]i32", "[3]i32"),
+        // Alone, and beside equal parameters.
+        ("&i32 x, u8", "i32 x, u8"),
+        ("u8 x, &str", "u8 x, str"),
+        // In both parameters, the same way.
+        ("&i32 x, &[2]u8", "i32 x, []u8"),
     ] {
-        assert_error_at(
-            &format!("fn get({first} a) {{}}\nfn get({second} a) {{}}\n"),
-            &format!(
-                "{shown} differ only in `mut`: an argument for the `mut` one fits the other \
-                 too, so no call could choose; give them different names, as `get` and \
-                 `get_mut`"
-            ),
-            &format!("fn get({second} a) {{}}"),
-        );
+        let shown = |params: &str| format!("`get({})`", params.replace(" x,", ","));
+        for (first, second) in [(never, other), (other, never)] {
+            assert_error_at(
+                &format!("fn get({first} a) {{}}\nfn get({second} a) {{}}\n"),
+                &format!(
+                    "{} could never be chosen: arguments of its parameter types also fit {}; \
+                     give the two functions different names",
+                    shown(never),
+                    shown(other)
+                ),
+                &format!("fn get({second} a) {{}}"),
+            );
+        }
     }
-    // A difference elsewhere, or inside the type, still tells them apart.
-    assert!(check("fn get(&i32 a, u8 b) {}\nfn get(&mut i32 a, i8 b) {}\n").is_ok());
-    assert!(check("fn get(&&i32 a) {}\nfn get(&&mut i32 a) {}\n").is_ok());
+    // Among three, and among methods, whatever they take `self` by.
+    assert!(matches!(
+        check("fn get(u8 a) {}\nfn get(&bool a) {}\nfn get(bool a) {}\n"),
+        Err(SemanticError::OverloadNeverChosen { .. })
+    ));
+    assert!(matches!(
+        check(
+            "struct S { i32 x; }\n\
+             impl S { fn get(&self, &i32 a) {} fn get(&mut self, i32 a) {} }\n"
+        ),
+        Err(SemanticError::OverloadNeverChosen { .. })
+    ));
+}
+
+#[test]
+fn overloads_some_call_can_choose_are_allowed() {
+    for (first, second) in [
+        // A `[N]T` is copied, a `[]T` is not made from it without `@`.
+        ("[3]i32", "[]i32"),
+        ("str", "[]u8"),
+        ("&i32", "&u8"),
+        ("&[2]i32", "&[3]i32"),
+        ("[]mut i32", "&[3]i32"),
+        // Only the outer level converts.
+        ("&&i32", "&&mut i32"),
+        ("(&i32, u8)", "(i32, u8)"),
+        // A pointer is never followed, nor made from a reference.
+        ("*i32", "i32"),
+        ("*i32", "&i32"),
+        // Another number of parameters, or another type beside.
+        ("&i32", "i32 x, u8"),
+        ("&i32 x, u8", "&mut i32 x, i8"),
+        // Opposite ways: `(i32, &i32)` and `(&i32, i32)`.
+        ("i32 x, &i32", "&i32 x, i32"),
+    ] {
+        let src = format!("fn get({first} a) {{}}\nfn get({second} a) {{}}\n");
+        if let Err(error) = check(&src) {
+            panic!("{src}{error}");
+        }
+    }
+    // A call that fits both of an opposite pair is ambiguous.
+    let set = "fn f(i32 a, &i32 b) -> bool { return true; }\n\
+               fn f(&i32 a, i32 b) -> u16 { return 2; }\n";
+    assert_checks(&format!(
+        "{set}fn g(i32 v, &i32 r) {{ let bool a = f(v, r); let u16 b = f(r, v); }}"
+    ));
+    assert_error_at(
+        &format!("{set}fn g(&i32 r) {{ f(r, r); }}"),
+        "the call of `f` is ambiguous: `f(i32, &i32)` and `f(&i32, i32)` both take these \
+         arguments; no argument tells them apart, since each passes where all of them expect \
+         it",
+        "f(r, r)",
+    );
 }
 
 /// How many expressions checking `src` types.
