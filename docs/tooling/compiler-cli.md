@@ -78,8 +78,10 @@ The `llvm-backend` Cargo feature is enabled by default. Builds made with
 feature-required diagnostic.
 
 `compile` currently supports `--emit=link` (the default), `--emit=obj`,
-`--emit=ir`, and `--emit=mir`. A normal linked build also writes `out.o` and
-`out.ll` in the output directory. `compile --emit=mir` writes `out.mir`
+`--emit=ir`, and `--emit=mir`. A linked build writes only the executable: its
+object file is temporary and private to the build, so builds may run at once
+in one folder. `--emit=link,obj,ir` also keeps `out.o` and `out.ll` in the
+output directory. `compile --emit=mir` writes `out.mir`
 without initializing the backend. The `check` command supports MIR output
 and metadata's default no-op selection; other advertised check emit kinds
 are not implemented yet. Native code generation currently targets the host;

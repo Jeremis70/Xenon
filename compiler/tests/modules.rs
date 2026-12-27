@@ -226,7 +226,7 @@ fn run(entry: &Path, case: &Path, expected: &Expectation) -> Vec<String> {
         .arg("compile")
         .args(&expected.args)
         .arg(relative(entry, case))
-        .arg("--out-dir")
+        .args(["--emit", "link,obj", "--out-dir"])
         .arg(out.path())
         .output()
         .expect("run xenonc");
@@ -386,7 +386,7 @@ fn copy_case(name: &str, to: &Path, reversed: bool) {
 fn build_outputs(dir: &Path, entry: &str) -> (Vec<u8>, Vec<u8>, Vec<u8>) {
     fs::create_dir_all(dir.join("build")).expect("create the output folder");
     let compiled = xenonc(dir)
-        .args(["compile", entry, "--out-dir", "build"])
+        .args(["compile", entry, "--emit", "obj,ir", "--out-dir", "build"])
         .output()
         .expect("run xenonc");
     assert!(

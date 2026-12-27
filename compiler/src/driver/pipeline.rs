@@ -62,8 +62,8 @@ fn run_compile(session: &Session) -> Result<(), Failure> {
     }
     let emits = |kind| session.compile_emit.contains(&kind);
     let wants_link = emits(CompileEmitKind::Link);
-    let wants_object = wants_link || emits(CompileEmitKind::Obj);
-    let wants_ir = wants_link || emits(CompileEmitKind::Ir);
+    let wants_object = emits(CompileEmitKind::Obj);
+    let wants_ir = emits(CompileEmitKind::Ir);
     let wants_mir = emits(CompileEmitKind::Mir);
     let single_artifact = [wants_object, wants_ir, wants_mir]
         .into_iter()
@@ -133,11 +133,22 @@ fn run_compile(session: &Session) -> Result<(), Failure> {
         std::fs::write(&mir_path, mir_program_to_string(&mir))
             .map_err(|error| internal("output", format!("failed to write MIR output: {error}")))?;
     }
+    // An object file that is only a step towards the executable gets a
+    // folder of its own, so builds running at once never share one. It is
+    // deleted when `link_dir` is dropped, whether or not linking succeeds.
+    let link_dir = (wants_link && !wants_object)
+        .then(|| tempfile::Builder::new().prefix("xenonc-").tempdir())
+        .transpose()
+        .map_err(|error| internal("output", format!("no temporary folder: {error}")))?;
+    let link_obj = link_dir
+        .as_ref()
+        .map_or_else(|| obj_path.clone(), |dir| dir.path().join("out.o"));
+
     let mut outputs = Vec::new();
-    if wants_object {
+    if wants_link || wants_object {
         outputs.push(OutputRequest {
             kind: ArtifactKind::Object,
-            path: obj_path.clone(),
+            path: link_obj.clone(),
         });
     }
     if wants_ir {
@@ -150,7 +161,7 @@ fn run_compile(session: &Session) -> Result<(), Failure> {
         emit_native(session, &mir, &target, &outputs)?;
     }
     if wants_link {
-        link_executable(&obj_path, &exe_path, relocation_model(session))
+        link_executable(&link_obj, &exe_path, relocation_model(session))
             .map_err(|error| internal("link", format!("link error: {error}")))?;
     }
 
