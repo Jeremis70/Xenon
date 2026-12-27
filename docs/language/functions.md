@@ -31,8 +31,8 @@ A call picks its function in two steps, with no ranking:
    the parameter's type, or convert to it as any argument does: references
    are followed, a `&mut T` passes where a `&T` is expected, a `*mut T`
    where a `*T` is, and a `&[N]T`, `&mut [N]T` or `[]mut T` where a `[]T`
-   is. An exact match does not beat a conversion: with `f([]i32)` and
-   `f(&[3]i32)`, a `&[3]i32` argument fits both, and the call is
+   is. An exact match does not beat a conversion: with `f([]mut i32)` and
+   `f(&[3]i32)`, a `&mut [3]i32` argument fits both, and the call is
    ambiguous. An argument that takes
    its type from context (an integer, float or address literal, `@place`,
    or a tuple, array or `if` made of them) fits a parameter whose type it
@@ -103,15 +103,20 @@ the receiver: two methods of one name whose parameters differ only by
 `self`, `&self` or `&mut self` are a duplicate, since `x.f()` could not
 tell them apart. Properties cannot be overloaded.
 
-For the same reason, two functions whose parameters differ only in a
-`mut`, `&T` and `&mut T`, `[]T` and `[]mut T` or `*T` and `*mut T`, are an
-error where they are declared: a `&mut` argument fits a `&` parameter
-too, so no call could pick the `&` one. Give them two names:
+Two overloads are also an error where they are declared when one could
+never be chosen: when, for every parameter, the types are equal or an
+argument for the first one's also passes where the other's is expected.
+That is `&T` beside `T`, `&mut T` beside `&T`, `&[N]T` or `[]mut T` beside
+`[]T`, `&str` beside `str` and `*mut T` beside `*T`. Give them two names:
 
 ```xe fails
 fn get(&i32 r) -> i32 { return r; }
-fn get(&mut i32 r) -> i32 { return r; }   // error: `get(&i32)` and `get(&mut i32)` differ only in `mut`: an argument for the `mut` one fits the other too, so no call could choose; give them different names, as `get` and `get_mut`
+fn get(&mut i32 r) -> i32 { return r; }   // error: `get(&mut i32)` could never be chosen: arguments of its parameter types also fit `get(&i32)`; give the two functions different names
 ```
+
+`[N]T` beside `[]T` is fine, since an array is no slice without `@`. So are
+two overloads that differ in opposite ways, `f(i32, &i32)` and
+`f(&i32, i32)`; a call that fits both is ambiguous.
 
 The symbol of a function in a set of two or more carries its parameter
 types; see [Extern functions, symbols, and `print`](../reference/externs-mangling-and-print.md#internal-symbols).

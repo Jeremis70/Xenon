@@ -251,24 +251,33 @@ fn name_overloads(
                 });
             }
         }
-        // A `&mut T`, `[]mut T` or `*mut T` argument passes where the
-        // shared one is expected: overloads differing only there could not
-        // be told apart by any call.
-        let shared = |key: &[Type]| key.iter().map(shared_top).collect::<Vec<_>>();
+        // When each argument one overload takes passes in the other too, no
+        // call could choose the first.
+        let hidden_by = |one: &[Type], other: &[Type]| {
+            one.len() == other.len()
+                && one
+                    .iter()
+                    .zip(other)
+                    .all(|(from, to)| place::passes_as(from, to))
+        };
         for (index, &def) in set.iter().enumerate() {
-            if let Some(first) = keys[..index]
-                .iter()
-                .position(|key| shared(key) == shared(keys[index]))
-            {
+            for (&first, first_key) in set[..index].iter().zip(&keys) {
+                let key = keys[index];
                 let signature = |def: DefId, key: &[Type]| {
                     let params: Vec<String> = key.iter().map(Type::to_string).collect();
                     format!("{}({})", items[def].name, params.join(", "))
                 };
-                return Err(SemanticError::OverloadsDifferInMut {
-                    name: items[def].name.to_string(),
-                    first: signature(set[first], keys[first]),
-                    second: signature(def, keys[index]),
-                    first_span: items[set[first]].span,
+                let (never, other) = if hidden_by(key, first_key) {
+                    (signature(def, key), signature(first, first_key))
+                } else if hidden_by(first_key, key) {
+                    (signature(first, first_key), signature(def, key))
+                } else {
+                    continue;
+                };
+                return Err(SemanticError::OverloadNeverChosen {
+                    never,
+                    other,
+                    first_span: items[first].span,
                     span: items[def].span,
                 });
             }
@@ -783,14 +792,5 @@ impl<'g, 'a> FnCtxt<'g, 'a> {
             (Some(first), Some(last)) => first.span.to(last.span),
             _ => fallback,
         }
-    }
-}
-
-/// `ty` with its outer reference or pointer, if any, made shared.
-fn shared_top(ty: &Type) -> Type {
-    match ty {
-        Type::Reference(inner, _) => Type::Reference(inner.clone(), Mutability::Not),
-        Type::Pointer(inner, _) => Type::Pointer(inner.clone(), Mutability::Not),
-        other => other.clone(),
     }
 }

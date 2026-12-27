@@ -78,14 +78,26 @@ pub(super) fn deref_to_elements(expr: Expr) -> Expr {
     }
 }
 
+/// How many references to follow from a value of type `from` to pass it
+/// where `to` is expected: until the type is `to` or converts to it. `None`
+/// when it cannot be passed there.
+fn passing_level(from: &Type, to: &Type) -> Option<usize> {
+    levels(from)
+        .iter()
+        .position(|ty| ty == to || ty.coerces_to(to))
+}
+
+/// Whether a value of type `from` may be passed where `to` is expected.
+pub(super) fn passes_as(from: &Type, to: &Type) -> bool {
+    passing_level(from, to).is_some()
+}
+
 /// Follows references from `expr` until its type is `expected` or converts
 /// to it implicitly (`&mut T` to `&T`). Without such a level, or without an
 /// expectation, every reference is followed: a read gets the value.
 pub(super) fn deref_to(expr: Expr, expected: Option<&Type>) -> Expr {
     if let Some(expected) = expected
-        && let Some(level) = levels(&expr.ty)
-            .iter()
-            .position(|ty| ty == expected || ty.coerces_to(expected))
+        && let Some(level) = passing_level(&expr.ty, expected)
     {
         return deref_n(expr, level);
     }

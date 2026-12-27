@@ -32,7 +32,7 @@ use crate::types::Type;
 
 use super::FnCtxt;
 use super::expr::needs_context;
-use super::place::{convert, deref_to};
+use super::place::{convert, deref_to, passes_as};
 
 /// An argument as resolution sees it.
 enum Arg {
@@ -144,7 +144,7 @@ impl FnCtxt<'_, '_> {
             for ((arg, typed), param) in args.iter().zip(&typed).zip(&params) {
                 match typed {
                     Arg::Typed(expr) => {
-                        if !takes(expr, param) {
+                        if !passes_as(&expr.ty, param) {
                             fits = false;
                             break;
                         }
@@ -444,12 +444,6 @@ fn shaped(expr: &ast::Expr) -> bool {
         | Ast::NamedCall { .. }
         | Ast::Cast { .. } => false,
     }
-}
-
-/// Whether an argument typed without context, `expr`, has the parameter's
-/// type `param`, following references as a checked argument does.
-fn takes(expr: &Expr, param: &Type) -> bool {
-    convert(deref_to(expr.clone(), Some(param)), param).ty == *param
 }
 
 /// Whether two errors are the same error at the same place.
