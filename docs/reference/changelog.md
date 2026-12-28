@@ -242,7 +242,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   panic.
 - Integer types are at most 65535 bits wide (it was 8388608), and a wider
   one is an error where it is written: `u65536` "is too wide: an integer
-  type has at most 65535 bits". Very wide types took minutes to compile.
+  type has at most 65535 bits". Multiplying or dividing integers near that
+  width still takes LLVM from half a minute to several.
 - One rule gives the direction of a range, in `for` loops and inside `[]`,
   and a range whose bounds don't show it no longer runs up silently.
   Newly rejected without a `by`: a start that is not a literal with the

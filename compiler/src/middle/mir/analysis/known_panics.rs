@@ -11,8 +11,8 @@
 //! checked. Results come from [`interpret`](crate::middle::mir::interpret),
 //! so they agree with what the program computes at runtime.
 //!
-//! Overflow is reported whatever the overflow mode, so that diagnostics do
-//! not depend on the optimization level.
+//! Overflow is reported whatever the overflow mode, so that a program is
+//! valid or not whatever the options it is built with.
 
 use std::fmt;
 

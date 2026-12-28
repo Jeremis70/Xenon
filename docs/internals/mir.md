@@ -403,8 +403,8 @@ pointer width.
 operation that traps whenever it executes: division or remainder by zero,
 signed `MIN / -1`, integer overflow, out-of-range shifts, array bounds checks, and casts that
 cannot represent their value exactly (`u8.checked(300_i32)`, `2.5_f64 as i32`). These are
-errors, whatever the overflow mode, so diagnostics do not depend on the
-optimization level. Constants propagate through locals defined exactly once
+errors, whatever the overflow mode, so a program is valid or not whatever
+the options it is built with. Constants propagate through locals defined exactly once
 and never address-taken, and zero-sized integers are always `0`. Branches on
 known values only follow the edge they select, so `if false { 1 / 0 }` is
 accepted.

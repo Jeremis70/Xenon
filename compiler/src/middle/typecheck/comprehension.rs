@@ -44,16 +44,19 @@ struct Elements<'ast> {
 impl LoopBody for Elements<'_> {
     fn count(&mut self, count: SemanticResult<BigInt>) -> SemanticResult<()> {
         let count = count?;
-        let expected = self.expected.as_ref().map_or(u32::MAX, |(_, len)| *len);
-        self.count = u32::try_from(&count).unwrap_or(u32::MAX);
-        let fits = BigInt::from(self.count) == count;
-        if !fits || self.expected.is_some() && self.count != expected {
+        if let Some((_, expected)) = &self.expected
+            && BigInt::from(*expected) != count
+        {
             return Err(SemanticError::ArrayLengthMismatch {
-                expected,
+                expected: *expected,
                 found: usize::try_from(count).unwrap_or(usize::MAX),
                 span: self.span,
             });
         }
+        self.count = u32::try_from(&count).map_err(|_| SemanticError::ArrayTooLong {
+            count,
+            span: self.span,
+        })?;
         Ok(())
     }
 

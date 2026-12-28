@@ -65,7 +65,7 @@ AST ──typecheck::check_program──▶ THIR ──mir::build_mir──▶ M
   widths (`cast::cannot_trap`). `T.checked(x)` is the same `IntToInt` cast
   without that condition, and `T.truncate(x)` a `Truncate`: both parse as a
   method call on the name `T`, which `check_method_call` finds to be a
-  built-in type. A variable or module of that name comes first. Whether a
+  built-in type. A declaration of the program with that name comes first. Whether a
   cast needs a runtime check is decided later, on MIR.
 - **Logical operators** `and`, `or`, and `xor` take `bool` operands. MIR
   lowers `xor` to `BitXor`, and `and` and `or` to branches that evaluate the

@@ -229,10 +229,15 @@ impl Expr {
             ExprKind::Unary {
                 op: UnOp::Neg,
                 operand,
-            } => matches!(
-                operand.kind,
-                ExprKind::Literal(Literal::Int(_) | Literal::Float(_))
-            ),
+            } => match &operand.kind {
+                ExprKind::Literal(Literal::Float(_)) => true,
+                // `-(-128)` in an `i8` overflows, as does `-1` in a `u8`:
+                // those are evaluated, and reported.
+                ExprKind::Literal(Literal::Int(value)) => {
+                    operand.ty.is_signed_integer() && value.sign() != num_bigint::Sign::Minus
+                }
+                _ => false,
+            },
             ExprKind::Tuple(elems) | ExprKind::Array(elems) => elems.iter().all(Expr::is_constant),
             ExprKind::Struct { fields } => fields.iter().all(|(_, value)| value.is_constant()),
             _ => false,

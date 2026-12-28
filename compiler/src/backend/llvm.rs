@@ -1367,13 +1367,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             )
         }
         .map_err(llvm_error("fill element"))?;
-        if let ConstValue::Repeat(_) = elem.value {
-            self.fill(slot, &elem)?;
-        } else {
-            self.builder
-                .build_store(slot, self.constant(&elem)?)
-                .map_err(llvm_error("store element"))?;
-        }
+        self.store_constant(slot, &elem)?;
         let next = self
             .builder
             .build_int_nuw_add(at, usize_type.const_int(1, false), "fill.next")
@@ -1396,6 +1390,48 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
             .map_err(llvm_error("fill loop"))?;
         index.add_incoming(&[(&usize_type.const_zero(), before), (&next, end)]);
         self.builder.position_at_end(after);
+        Ok(())
+    }
+
+    /// Writes `constant` to `destination`, the arrays of one value in it
+    /// with [`Self::fill`]: LLVM takes minutes to store a large array as one
+    /// value.
+    fn store_constant(
+        &self,
+        destination: PointerValue<'ctx>,
+        constant: &Constant,
+    ) -> Result<(), BackendError> {
+        fn holds_repeat(value: &ConstValue) -> bool {
+            match value {
+                ConstValue::Repeat(_) => true,
+                ConstValue::Tuple(values) => values.iter().any(holds_repeat),
+                _ => false,
+            }
+        }
+        if let ConstValue::Repeat(_) = constant.value {
+            return self.fill(destination, constant);
+        }
+        if !holds_repeat(&constant.value) {
+            self.builder
+                .build_store(destination, self.constant(constant)?)
+                .map_err(llvm_error("store constant"))?;
+            return Ok(());
+        }
+        let elems = constant
+            .elems(&self.structs)
+            .ok_or_else(|| invalid_mir(format!("malformed constant `{constant}`")))?;
+        let ty = self.llvm_type(&constant.ty)?;
+        let i32_type = self.context.i32_type();
+        for (index, elem) in (0..).zip(&elems) {
+            let indices = [i32_type.const_zero(), i32_type.const_int(index, false)];
+            // SAFETY: `index` is that of a part of `ty`.
+            let part = unsafe {
+                self.builder
+                    .build_in_bounds_gep(ty, destination, &indices, "part")
+            }
+            .map_err(llvm_error("constant part"))?;
+            self.store_constant(part, elem)?;
+        }
         Ok(())
     }
 

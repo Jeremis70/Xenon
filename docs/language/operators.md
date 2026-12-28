@@ -207,7 +207,9 @@ fn fnv_1a([]u8 bytes) -> u64 {
 
 `-C overflow-checks=off` makes the plain operators wrap instead of
 panicking, in the whole program. It is a choice of its own: `-O` never makes
-it. Every other check stays: bounds, division by zero, shifts, casts. An
+it. A constant that overflows is a compile error with this option too, so
+that a program does not become invalid when it is removed. Every other check
+stays: bounds, division by zero, shifts, casts. An
 index, a range or a loop counter never wraps into a valid one, whatever the
 option.
 

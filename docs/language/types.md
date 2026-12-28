@@ -252,8 +252,9 @@ as the elements of a literal do. The variables of `for` and `with` exist in
 it only.
 
 The number of elements must be known at compile time, and be the array's
-length. `repeat` takes a constant, and `for` a range with constant bounds
-or an `[N]T` array. A slice's length is not known, and `where` and `while`
+length. `repeat` takes a constant, made of integer literals, lengths of
+arrays and `+ - * / %`, and `for` a range with such bounds or an `[N]T`
+array. A slice's length is not known, and `where` and `while`
 would skip elements, so those are errors:
 
 ```xe fails
@@ -271,7 +272,8 @@ let [4]u8 a = [n for u8 n in 0 until 8 where n % 2 == 0];   // error: `where` is
 ```
 
 Elements that borrow borrow together: `[@x repeat 2]` cannot be a
-`[2]&mut i32`, since both would be `&mut` to `x`.
+`[2]&mut i32`, since both would be `&mut` to `x`. `for` is taken to run
+more than once, whatever its range.
 
 The array is built where it is stored, without a copy, and a constant
 element is written all at once at every optimization level.

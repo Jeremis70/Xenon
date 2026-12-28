@@ -1075,3 +1075,23 @@ fn wrapping_reductions_vectorize() {
     let body = function_ir(&ir, "checked");
     assert_eq!(body.matches("@llvm.trap").count(), 1, "{body}");
 }
+
+/// A large repeated array inside a repeated value is written in place too,
+/// never as one value, which takes LLVM minutes.
+#[test]
+fn a_large_array_in_a_repeated_value_is_filled() {
+    let ir = ir_for(
+        "struct S { i32 n; [40000]i32 a; }\n\
+         fn f() { let [2]([40000]i32, i32) a = [([2 repeat 40000], 9) repeat 2]; }\n\
+         fn g() { let [2]S a = [S(a = [2 repeat 40000], n = 1) repeat 2]; }\n\
+         fn h() { let [2][2][40000]i32 a = [[[2 repeat 40000], [3 repeat 40000]] repeat 2]; }",
+    );
+    for name in ["f", "g", "h"] {
+        let body = function_ir(&ir, name);
+        assert!(
+            !body.contains("store { ") && !body.contains("store ["),
+            "{body}"
+        );
+        assert!(body.contains("store i32 2"), "{body}");
+    }
+}

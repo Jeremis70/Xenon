@@ -1206,6 +1206,14 @@ fn known_panics_are_compile_errors() {
             "attempt to add with overflow",
         ),
         (
+            "#[entry] fn main() { let [2]i8 a = [-(-128) repeat 2]; }",
+            "attempt to subtract with overflow",
+        ),
+        (
+            "#[entry] fn main() { let [2](i8, i32) a = [(-(-128), 1) repeat 2]; }",
+            "attempt to subtract with overflow",
+        ),
+        (
             "#[entry] fn main() -> u8 { let u8 z = 0; return 7 % z; }",
             "attempt to calculate the remainder with a divisor of zero",
         ),
@@ -3633,6 +3641,24 @@ fn wrapping_operators_wrap() {
     prints_at_every_level(&src);
     let off = ["-C", "overflow-checks=off"];
     assert_eq!(compile_and_run_with(&src, &off), 0);
+}
+
+/// Every part of a large repeated value has its own constant.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn large_repeated_values_run() {
+    prints_at_every_level(concat!(
+        "// stdout: 2\n// stdout: 9\n// stdout: 1\n// stdout: 3\n// stdout: -127\n",
+        "from std import print;\n",
+        "struct S { i8 n; [40000]i32 a; }\n",
+        "#[entry] fn main() {\n",
+        "    let [2]([40000]i32, i32) a = [([2 repeat 40000], 9) repeat 2];\n",
+        "    print(a[1].0[39999] as i128); print(a[0].1 as i128);\n",
+        "    let [2]S b = [S(a = [3 repeat 40000], n = 1) repeat 2];\n",
+        "    print(b[1].n as i128); print(b[0].a[39999] as i128);\n",
+        "    let [2]i8 c = [-(127) repeat 2]; print(c[1] as i128);\n",
+        "}\n",
+    ));
 }
 
 /// FNV-1a multiplies modulo 2^64 by design.
