@@ -112,6 +112,15 @@ fn the_count_must_be_a_constant() {
 }
 
 #[test]
+fn an_array_has_a_largest_length() {
+    assert_error_at(
+        "fn f() -> usize { return [1 repeat 5000000000].length; }",
+        "an array has at most 4294967295 elements, this one 5000000000",
+        "[1 repeat 5000000000]",
+    );
+}
+
+#[test]
 fn a_slice_has_no_known_length() {
     for slice in ["s", "a[0 until 2]"] {
         assert_error_at(

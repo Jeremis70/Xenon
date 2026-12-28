@@ -16,13 +16,12 @@ impl FnCtxt<'_, '_> {
     /// Checks `operand as ty`.
     ///
     /// A reference operand cast to a pointer, `&T as *T` or
-    /// `&mut T as *mut T`, gives the address it holds. An untyped literal
-    /// Between integers, the target must hold every value of the operand's
-    /// type: such a cast cannot fail. An untyped literal
-    /// operand takes the target type when it can, so
-    /// `300 as u8` is range-checked like `let u8 x = 300;`. Any other
-    /// operand is checked without expectation: the cast does not reach into
-    /// it.
+    /// `&mut T as *mut T`, gives the address it holds. Between
+    /// integers, the target must hold every value of the operand's type:
+    /// such a cast cannot fail. An untyped literal operand takes the target
+    /// type when it can, so `300 as u8` is range-checked like
+    /// `let u8 x = 300;`. Any other operand is checked without expectation:
+    /// the cast does not reach into it.
     pub(super) fn check_cast(
         &mut self,
         operand: &ast::Expr,

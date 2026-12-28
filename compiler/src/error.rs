@@ -196,6 +196,11 @@ pub enum SemanticError {
     DuplicateLabel { name: String, span: Span },
     #[error("`repeat` count must be an integer, found `{ty}`")]
     NonIntegerRepeatCount { ty: Type, span: Span },
+    #[error("an array has at most 4294967295 elements, this one {count}")]
+    ArrayTooLong {
+        count: num_bigint::BigInt,
+        span: Span,
+    },
     #[error("`repeat` count cannot be negative")]
     NegativeRepeatCount { span: Span },
     #[error("cannot tell the type of this range; write it: `for i32 i in ..`")]
@@ -867,6 +872,7 @@ impl SemanticError {
             | SemanticError::DuplicateLabel { span, .. }
             | SemanticError::NonIntegerRepeatCount { span, .. }
             | SemanticError::NegativeRepeatCount { span }
+            | SemanticError::ArrayTooLong { span, .. }
             | SemanticError::RangeTypeUnknown { span }
             | SemanticError::NonIntegerRange { span, .. }
             | SemanticError::ZeroRangeStep { span }
