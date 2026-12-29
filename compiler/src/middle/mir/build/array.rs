@@ -29,19 +29,25 @@ impl Builder<'_> {
         let flow = self.lower_block(block, elements);
         self.arrays.pop();
         let (block, ()) = unpack!(flow);
-        // Each element is written at an index only known at runtime, which
-        // keeps the loans of the others. Referring to the whole array here
-        // makes it used after every write, so two elements holding a `&mut`
-        // to one place conflict even if the array is never read.
+        self.use_whole(block, destination, expr);
+        Ok(Flow::Continue(block, ()))
+    }
+
+    /// Uses all of `destination`, where the parts of `expr` were written
+    /// one by one, if it holds a `&mut`: two parts holding one to the same
+    /// place then conflict even if the value is never read, as they do in a
+    /// value built at once. (An element written at an index only known at
+    /// runtime keeps the loans of the others.)
+    fn use_whole(&mut self, block: BasicBlock, destination: Place, expr: &Expr) {
         if expr.ty.contains_mut_reference(self.structs) {
             let ty = Type::Reference(Box::new(expr.ty.clone()), Mutability::Not);
             let whole = self.cfg.new_temp(ty, expr.span);
             let whole_ref =
                 Rvalue::AddressOf(IndirectionKind::Reference, Mutability::Not, destination);
+            let source_info = self.source_info(expr.span);
             self.cfg
                 .push_assign(block, source_info, whole.into(), whole_ref);
         }
-        Ok(Flow::Continue(block, ()))
     }
 
     /// Lowers `value` as element `index` of the array being built. The loop
@@ -88,6 +94,7 @@ impl Builder<'_> {
         for (place, part) in parts {
             (block, ()) = unpack!(self.into(block, place, part));
         }
+        self.use_whole(block, destination, expr);
         Ok(Flow::Continue(block, ()))
     }
 

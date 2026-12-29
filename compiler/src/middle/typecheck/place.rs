@@ -283,7 +283,7 @@ impl FnCtxt<'_, '_> {
             return self.finish_assignment(place, level, value);
         }
         if let Ast::AddressOf(operand) = &value.kind {
-            let target = self.check_place(operand)?;
+            let target = self.check_addressed_place(operand)?;
             let level = address_level(&chain, &target.ty);
             let value = self.address_of(target, Some(&chain[level]), value.span)?;
             let value = self.coerce(value, &chain[level])?;
@@ -353,7 +353,9 @@ impl FnCtxt<'_, '_> {
     fn context_level(&mut self, chain: &[Type], value: &ast::Expr) -> SemanticResult<usize> {
         let value_level = chain.len() - 1;
         Ok(match &value.kind {
-            Ast::AddressOf(operand) => address_level(chain, &self.check_place(operand)?.ty),
+            Ast::AddressOf(operand) => {
+                address_level(chain, &self.check_addressed_place(operand)?.ty)
+            }
             Ast::IfElse { then_branch, .. } => self.context_level(chain, then_branch)?,
             _ => value_level,
         })

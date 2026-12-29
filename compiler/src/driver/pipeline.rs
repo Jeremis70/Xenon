@@ -133,10 +133,11 @@ fn run_compile(session: &Session) -> Result<(), Failure> {
         std::fs::write(&mir_path, mir_program_to_string(&mir))
             .map_err(|error| internal("output", format!("failed to write MIR output: {error}")))?;
     }
-    // An object file that is only a step towards the executable gets a
-    // folder of its own, so builds running at once never share one. It is
-    // deleted when `link_dir` is dropped, whether or not linking succeeds.
-    let link_dir = (wants_link && !wants_object)
+    // The object file linked into the executable is in a folder of its own,
+    // so builds running at once never link each other's; a requested one is
+    // a copy of it. The folder is deleted when `link_dir` is dropped,
+    // whether or not linking succeeds.
+    let link_dir = wants_link
         .then(|| tempfile::Builder::new().prefix("xenonc-").tempdir())
         .transpose()
         .map_err(|error| internal("output", format!("no temporary folder: {error}")))?;
@@ -159,6 +160,11 @@ fn run_compile(session: &Session) -> Result<(), Failure> {
     }
     if !outputs.is_empty() {
         emit_native(session, &mir, &target, &outputs)?;
+    }
+    if wants_link && wants_object {
+        std::fs::copy(&link_obj, &obj_path).map_err(|error| {
+            internal("output", format!("failed to write {obj_path:?}: {error}"))
+        })?;
     }
     if wants_link {
         link_executable(&link_obj, &exe_path, relocation_model(session))

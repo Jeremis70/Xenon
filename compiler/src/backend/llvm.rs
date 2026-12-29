@@ -1220,6 +1220,8 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                     .into()
             }
             ConstValue::ZeroSized | ConstValue::ArrayZero => ty.const_zero(),
+            // However many elements without data it repeats.
+            ConstValue::Repeat(_) if constant.ty.is_zero_sized(&self.structs) => ty.const_zero(),
             ConstValue::Repeat(_) => {
                 let (elem, len) = repeated(constant)?;
                 self.repeated_constant(&elem, len)?
@@ -1401,6 +1403,10 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         destination: PointerValue<'ctx>,
         constant: &Constant,
     ) -> Result<(), BackendError> {
+        // Nothing to write, and its LLVM type may not have its parts.
+        if constant.ty.is_zero_sized(&self.structs) {
+            return Ok(());
+        }
         fn holds_repeat(value: &ConstValue) -> bool {
             match value {
                 ConstValue::Repeat(_) => true,
