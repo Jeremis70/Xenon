@@ -1095,3 +1095,28 @@ fn a_large_array_in_a_repeated_value_is_filled() {
         assert!(body.contains("store i32 2"), "{body}");
     }
 }
+
+/// `*` and signed `+` and `-` are checked by LLVM's intrinsics, which give
+/// the result too: nothing is computed twice.
+#[test]
+fn overflow_intrinsics_give_the_result() {
+    for (ty, expr, intrinsic, plain) in [
+        ("u64", "a * b", "llvm.umul.with.overflow.i64", " mul "),
+        ("i64", "a * b", "llvm.smul.with.overflow.i64", " mul "),
+        ("i32", "a + b", "llvm.sadd.with.overflow.i32", " add "),
+        ("i10", "a - b", "llvm.ssub.with.overflow.i10", " sub "),
+        ("i32", "-a", "llvm.ssub.with.overflow.i32", " sub "),
+    ] {
+        let ir = ir_for(&format!(
+            "fn f({ty} a, {ty} b) -> {ty} {{ return {expr}; }}"
+        ));
+        let body = function_ir(&ir, "f");
+        assert!(body.contains(intrinsic), "{ty} {expr}: {body}");
+        assert!(!body.contains(plain), "{ty} {expr}: {body}");
+    }
+    let ir = ir_for("fn f(u64 a, u64 b) -> u64 { return a + b - b; }");
+    assert!(!ir.contains("with.overflow"), "{ir}");
+    // No integer is twice as wide as these.
+    let ir = ir_for("fn f(u8388608 a, u8388608 b) -> u8388608 { return a + b - b; }");
+    assert_eq!(ir.matches("icmp ult i8388608").count(), 2, "{ir}");
+}
