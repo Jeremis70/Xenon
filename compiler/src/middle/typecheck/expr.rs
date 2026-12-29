@@ -378,7 +378,11 @@ impl FnCtxt<'_, '_> {
                 })
             }
             Ast::Deref(operand) => {
-                let raw = self.check_expr_raw(operand, None)?;
+                // The pointer is a value: a range in it is not what `@` takes.
+                let slicing = std::mem::replace(&mut self.slicing, false);
+                let raw = self.check_expr_raw(operand, None);
+                self.slicing = slicing;
+                let raw = raw?;
                 let refers = matches!(raw.ty, Type::Reference(..));
                 let pointer = deref_all(raw);
                 if pointer.ty.is_view() {

@@ -536,6 +536,26 @@ fn an_assigned_slice_runs_up_as_a_declared_one() {
     }
 }
 
+/// Only the range `@` takes is a slice, not one in the expression that
+/// gives the pointer it goes through.
+#[test]
+fn a_range_compared_inside_an_address_needs_its_direction() {
+    for (ty, operand) in [
+        ("*S", "*ptr(p, s[k to 0] == s[0 to last])"),
+        ("*i32", "(*ptr(p, s[k to 0] == s[0 to last])).x"),
+    ] {
+        assert_error_at(
+            &format!(
+                "struct S {{ i32 x; }} fn ptr(*S p, bool b) -> *S {{ return p; }} \
+                 fn f([]i32 s, *S p, usize k) {{ let {ty} q = @{operand}; }}"
+            ),
+            "these bounds don't show which way the range runs: write `by -1` after them to run \
+             down, or `by 1` to run up",
+            "k to 0",
+        );
+    }
+}
+
 #[test]
 fn a_constant_negative_bound_down_suggests_to_0() {
     for base in ["[]i32", "[3]i32"] {
