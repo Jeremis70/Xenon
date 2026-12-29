@@ -3192,6 +3192,8 @@ fn parallel_builds_in_one_folder_do_not_mix() {
                     xenonc()
                         .current_dir(dir)
                         .args(["compile", &format!("p{index}.xe"), "-o", &exe])
+                        // Asking for the object file as well changes nothing.
+                        .args((round % 2 == 1).then_some("--emit=link,obj"))
                         .assert()
                         .success();
                     let status = std::process::Command::new(dir.join(&exe))
@@ -3769,4 +3771,79 @@ fn unknown_codegen_options_are_errors() {
             .failure()
             .stderr(predicates::str::contains(message));
     }
+}
+
+/// A value built in place holds its `&mut`s all at once, as any other
+/// does, even if nothing reads it.
+#[test]
+fn a_value_built_in_place_holds_a_mut_reference_once() {
+    let main = "fn k() -> u8 { return 1; }\n\
+        struct S { [2]u8 z; &mut i32 a; &mut i32 b; }\n\
+        #[entry] fn main() { var i32 x = 1; var i32 y = 2;";
+    for value in [
+        "([2]u8, &mut i32, &mut i32) a = ([0 repeat 2], @x, @x)",
+        "([2]u8, &mut i32, &mut i32) a = ([k() repeat 2], @x, @x)",
+        "S a = S(z = [0 repeat 2], a = @x, b = @x)",
+        "[2]([2]u8, &mut i32) a = [([0 repeat 2], @x), ([0 repeat 2], @x)]",
+    ] {
+        let diagnostic = single_json_diagnostic("check", &format!("{main} let {value}; }}"));
+        let message = diagnostic["message"].as_str().expect("message");
+        let expected = "cannot borrow `x` exclusively (`&mut`) while it is already borrowed";
+        assert!(message.contains(expected), "{value}: {message}");
+        let distinct = value.replacen("@x", "@y", 1);
+        let src = format!("{main} let {distinct}; }}");
+        #[cfg(feature = "llvm-backend")]
+        assert_eq!(compile_and_run(&src), 0, "{distinct}");
+        #[cfg(not(feature = "llvm-backend"))]
+        let _ = src;
+    }
+}
+
+/// The length of an array behind a reference is a constant, but takes a
+/// reference that is initialized.
+#[test]
+fn the_count_of_an_array_reads_what_it_is_the_length_of() {
+    for value in [
+        "[4]u8 a = [0 for usize n in 0 until p.length]",
+        "[4]u8 a = [0 repeat p.length]",
+        "[4]u8 a = [x repeat p.length]",
+        "[1]u8 a = [x repeat p.length - 3]",
+        "[0]u8 a = [x repeat p.length - 4]",
+    ] {
+        let body = format!("let u8 x = 1; let {value};");
+        let src = format!("#[entry] fn main() {{ let &[4]u8 p; {body} }}");
+        let diagnostic = single_json_diagnostic("check", &src);
+        let message = diagnostic["message"].as_str().expect("message");
+        assert!(
+            message.ends_with("local `p` may be used before it is initialized"),
+            "{value}: {message}"
+        );
+        #[cfg(feature = "llvm-backend")]
+        assert_eq!(
+            compile_and_run(&format!(
+                "#[entry] fn main() -> u8 {{ let [4]u8 q = [1, 2, 3, 4]; let &[4]u8 p = @q; {body} \
+                 for u8 e in a {{ if e > 1 {{ return 1; }} }} return 0; }}"
+            )),
+            0,
+            "{value}"
+        );
+    }
+}
+
+/// Elements without data take no memory in the compiler either, and a
+/// struct without data is written as nothing.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn repeated_values_without_data() {
+    let code = compile_and_run(
+        "struct Z { [2]u0 a; }\n\
+         struct S { Z z; i32 n; }\n\
+         #[entry] fn main() -> u8 {\n\
+             let [1]([1000000000]u0, i32) a = [([0 repeat 1000000000], 1) repeat 1];\n\
+             let [1000000000]u0 b = [0 repeat 1000000000];\n\
+             let [20000]S c = [S(z = Z(a = [0 repeat 2]), n = 7) repeat 20000];\n\
+             return 7 if a[0].1 == 1 and c[19999].n == 7 else 1;\n\
+         }",
+    );
+    assert_eq!(code, 7);
 }

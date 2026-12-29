@@ -498,6 +498,17 @@ fn the_length_of_an_array_behind_a_reference_is_a_constant() {
     assert!(check("fn f(&mut [4]i32 p) { p[0 until p.length] = [1, 2, 3]; }").is_err());
 }
 
+/// What `@` takes is a slice, which only runs up, in an assignment as in a
+/// declaration.
+#[test]
+fn an_assigned_slice_runs_up_as_a_declared_one() {
+    for value in ["@s[k until 0]", "@s[k until 0] if c else @s[0 until k]"] {
+        assert_checks(&format!(
+            "fn f([]i32 s, usize k, bool c) {{ let []i32 u = {value}; var []i32 t = s; t = {value}; }}"
+        ));
+    }
+}
+
 #[test]
 fn a_constant_negative_bound_down_suggests_to_0() {
     for base in ["[]i32", "[3]i32"] {

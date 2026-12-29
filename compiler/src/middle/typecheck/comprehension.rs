@@ -18,6 +18,7 @@ use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast::{self, ComprehensionHeader as Header};
 use crate::middle::ids::BindingId;
 use crate::middle::ops::{BinOp, CastKind, UnOp};
+use crate::middle::thir::visit::{Visitor, walk_expr};
 use crate::middle::thir::{Block, Expr, ExprKind, Stmt, StmtKind};
 use crate::source::Span;
 use crate::types::Type;
@@ -127,7 +128,12 @@ impl FnCtxt<'_, '_> {
         };
         let value = elements.checked.expect("the body of the loop was checked");
         let ty = Type::Array(Box::new(value.ty.clone()), elements.count);
-        let kind = if only_counts && value.is_constant() {
+        // The length of an array behind a reference reads the reference,
+        // which must be initialized.
+        let mut lengths = LengthFinder(false);
+        stmts.iter().for_each(|stmt| lengths.visit_stmt(stmt));
+        let reads = lengths.0;
+        let kind = if only_counts && value.is_constant() && !reads {
             ExprKind::Repeat {
                 value: Box::new(value),
             }
@@ -135,7 +141,19 @@ impl FnCtxt<'_, '_> {
             // `[]` or `[value]`: the borrow check would take a loop to run
             // more than once, and refuse `[@x repeat 1]`.
             let count = elements.count as usize;
-            ExprKind::Array(std::iter::once(value).take(count).collect())
+            if reads {
+                stmts.pop();
+                stmts.extend((count == 1).then_some(Stmt {
+                    kind: StmtKind::Element {
+                        index: position,
+                        value,
+                    },
+                    span,
+                }));
+                ExprKind::Comprehension(Block { stmts, span })
+            } else {
+                ExprKind::Array(std::iter::once(value).take(count).collect())
+            }
         } else {
             ExprKind::Comprehension(Block { stmts, span })
         };
@@ -147,7 +165,9 @@ impl FnCtxt<'_, '_> {
         let mut count = CountOnly::default();
         let span = array.value.span;
         self.speculate(|cx| match &array.header {
-            Header::Repeat(repeated) => count.count(cx.repeat_count(repeated)),
+            Header::Repeat(repeated) => {
+                count.count(cx.repeat_count(repeated).map(|(count, _)| count))
+            }
             Header::For(header) => cx.for_elements(header, &mut count, span, &mut Vec::new()),
         })
         .ok()?;
@@ -186,8 +206,13 @@ impl FnCtxt<'_, '_> {
         span: Span,
         out: &mut Vec<Stmt>,
     ) -> SemanticResult<()> {
-        let count = self.repeat_count(count)?;
+        let (count, written) = self.repeat_count(count)?;
         body.count(Ok(count.clone()))?;
+        let mut finder = LengthFinder(false);
+        finder.visit_expr(&written);
+        if finder.0 {
+            self.let_temp(written, out);
+        }
         let limit = self.int_literal(count, Type::USize, span)?;
         let condition = binary(
             BinOp::Lt,
@@ -201,8 +226,8 @@ impl FnCtxt<'_, '_> {
         Ok(())
     }
 
-    /// The value of the constant after `repeat`.
-    fn repeat_count(&mut self, count: &ast::Expr) -> SemanticResult<BigInt> {
+    /// The value of the constant after `repeat`, and the expression.
+    fn repeat_count(&mut self, count: &ast::Expr) -> SemanticResult<(BigInt, Expr)> {
         let negative = Err(SemanticError::NegativeRepeatCount { span: count.span });
         if literal_value(count).is_some_and(|value| value < BigInt::ZERO) {
             return negative;
@@ -217,7 +242,7 @@ impl FnCtxt<'_, '_> {
         }
         match self.constant_int(&checked) {
             Some(value) if value < BigInt::ZERO => negative,
-            Some(value) => Ok(value),
+            Some(value) => Ok((value, checked)),
             None => Err(SemanticError::ElementCountNotConstant { span: count.span }),
         }
     }
@@ -253,5 +278,15 @@ impl FnCtxt<'_, '_> {
         };
         let (min, max) = self.target().int_bounds(&expr.ty)?;
         (min <= value && value <= max).then_some(value)
+    }
+}
+
+/// Whether what it visits has the length of an array in it.
+struct LengthFinder(bool);
+
+impl<'thir> Visitor<'thir> for LengthFinder {
+    fn visit_expr(&mut self, expr: &'thir Expr) {
+        self.0 |= matches!(expr.kind, ExprKind::ArrayLength { .. });
+        walk_expr(self, expr);
     }
 }
