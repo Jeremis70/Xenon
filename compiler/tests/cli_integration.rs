@@ -3212,6 +3212,16 @@ fn parallel_builds_in_one_folder_do_not_mix() {
             }
         });
     }
+    // The object file is that of one build, and no partial one is left.
+    let mut objects = Vec::new();
+    for entry in std::fs::read_dir(dir.path()).expect("read dir") {
+        let name = entry.expect("entry").file_name();
+        let name = name.to_string_lossy().into_owned();
+        if name.contains(".o") {
+            objects.push(name);
+        }
+    }
+    assert_eq!(objects, ["out.o"]);
 }
 
 /// Builds `program.xe` in `dir` with `args`, with the system's temporary
