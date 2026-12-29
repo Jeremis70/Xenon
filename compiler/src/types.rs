@@ -14,10 +14,10 @@ use std::collections::HashMap;
 use std::str::FromStr;
 use std::sync::Arc;
 
-/// The widest integer type a program may name. The compiler makes wider
-/// ones of its own, a few bits at most, to compare or subtract without
-/// overflow; LLVM's limit, 2^23, is far from those.
-pub const MAX_INT_WIDTH: u32 = 65535;
+/// The widest integer type: LLVM's `IntegerType::MAX_INT_BITS`. Where the
+/// compiler needs a wider one of its own, to compare or subtract without
+/// overflow, the program is refused.
+pub const MAX_INT_WIDTH: u32 = 1 << 23;
 
 /// A fully resolved Xenon type.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]

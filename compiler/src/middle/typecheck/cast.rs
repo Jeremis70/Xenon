@@ -6,7 +6,7 @@ use crate::middle::cast::{cannot_trap, cast_kind};
 use crate::middle::ops::CastKind;
 use crate::middle::thir::{Expr, ExprKind};
 use crate::source::Span;
-use crate::types::{StructTable, Type};
+use crate::types::{MAX_INT_WIDTH, StructTable, Type};
 
 use super::FnCtxt;
 use super::literal::literal_class;
@@ -162,6 +162,18 @@ impl FnCtxt<'_, '_> {
                 instead,
                 span,
             });
+        }
+        // The check compares in a type one bit wider than both.
+        if kind == CastKind::IntToInt && !cannot_trap(kind, from, &ty, self.target()) {
+            for wide in [from, &ty] {
+                if self.width(wide) == MAX_INT_WIDTH {
+                    return Err(SemanticError::CheckTooWide {
+                        what: "conversion",
+                        ty: wide.clone(),
+                        span,
+                    });
+                }
+            }
         }
         Ok(converted(operand, kind, &ty, span))
     }

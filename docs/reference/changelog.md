@@ -240,10 +240,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   an error that names `u8.checked(x)`, what the cast did until now, and
   `u8.truncate(x)`. Casts to and from floats are unchanged: some can still
   panic.
-- Integer types are at most 65535 bits wide (it was 8388608), and a wider
-  one is an error where it is written: `u65536` "is too wide: an integer
-  type has at most 65535 bits". Multiplying or dividing integers near that
-  width still takes LLVM from half a minute to several.
+- An integer type wider than 8388608 bits is an error where it is written,
+  that names the limit: `u8388609` "is too wide: an integer type has at most
+  8388608 bits".
+- `*`, `*%` and `**` on integers wider than 4096 bits give a warning:
+  compiling them can take minutes.
+- A constant overflow says that the result does not fit in its type, and
+  names the operator that wraps, instead of saying that it will panic.
 - One rule gives the direction of a range, in `for` loops and inside `[]`,
   and a range whose bounds don't show it no longer runs up silently.
   Newly rejected without a `by`: a start that is not a literal with the

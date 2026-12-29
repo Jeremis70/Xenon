@@ -14,6 +14,7 @@
 //! Overflow is reported whatever the overflow mode, so that a program is
 //! valid or not whatever the options it is built with.
 
+use std::borrow::Cow;
 use std::fmt;
 
 use thiserror::Error;
@@ -23,13 +24,16 @@ use crate::middle::ids::DefId;
 use crate::middle::mir::body::{BasicBlock, Body, Local, Location, MirPhase, START_BLOCK};
 use crate::middle::mir::interpret::{EvalResult, eval_rvalue, known_operand};
 use crate::middle::mir::program::MirProgram;
-use crate::middle::mir::syntax::{AssertKind, ConstValue, Constant, StatementKind, TerminatorKind};
+use crate::middle::mir::syntax::{
+    AssertKind, ConstValue, Constant, Rvalue, StatementKind, TerminatorKind,
+};
 use crate::middle::mir::traversal::reverse_postorder;
-use crate::middle::mir::typing::TypingError;
+use crate::middle::mir::typing::{TypingError, operand_ty};
 use crate::middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
+use crate::middle::ops::BinOp;
 use crate::middle::target::TargetSpec;
 use crate::source::Span;
-use crate::types::StructTable;
+use crate::types::{StructTable, Type};
 
 use super::flow::executable_successors_with;
 
@@ -46,10 +50,22 @@ pub struct KnownPanic {
     pub span: Span,
     /// The runtime check the operation always fails.
     pub kind: AssertKind,
+    /// For an overflow, the type its result does not fit in.
+    pub overflowed: Option<Type>,
+    /// For an overflow, how to write the operation so that it wraps.
+    pub wrapping: Option<&'static str>,
 }
 
 impl fmt::Display for KnownPanic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Whether an overflow panics depends on `-C overflow-checks`.
+        if let Some(ty) = &self.overflowed {
+            write!(f, "the result of this operation doesn't fit in `{ty}`")?;
+            if let Some(wrapping) = self.wrapping {
+                write!(f, ": use `{wrapping}` if it should wrap around")?;
+            }
+            return Ok(());
+        }
         write!(
             f,
             "this operation will panic at runtime: {}",
@@ -88,14 +104,11 @@ pub fn check_known_panics(
             });
         }
         let mut found = check_body(body, program.structs(), target)?;
-        found.sort_by_key(|(location, _, _)| *location);
-        panics.extend(found.into_iter().map(|(location, span, kind)| KnownPanic {
-            function: program.fn_name(body.def_id()),
-            def_id: body.def_id(),
-            location,
-            span,
-            kind,
-        }));
+        found.sort_by_key(|panic| panic.location);
+        for panic in &mut found {
+            panic.function = program.fn_name(body.def_id());
+        }
+        panics.append(&mut found);
     }
     Ok(panics)
 }
@@ -104,7 +117,7 @@ fn check_body(
     body: &Body,
     structs: &StructTable,
     target: &TargetSpec,
-) -> Result<Vec<(Location, Span, AssertKind)>, TypingError> {
+) -> Result<Vec<KnownPanic>, TypingError> {
     let propagatable = propagatable_locals(body);
     let mut known: IndexVec<Local, Option<Constant>> =
         IndexVec::from_elem_n(None, body.local_decls().len());
@@ -132,7 +145,33 @@ fn check_body(
                         block,
                         statement_index,
                     };
-                    found.push((location, statement.source_info.span, kind));
+                    let (overflowed, wrapping) = match (kind, rvalue) {
+                        (AssertKind::Overflow(_), Rvalue::BinaryOp(op, operands)) => {
+                            let wrapping = match op {
+                                BinOp::Add => Some("+%"),
+                                BinOp::Sub => Some("-%"),
+                                BinOp::Mul => Some("*%"),
+                                _ => None,
+                            };
+                            (Some(&operands.0), wrapping)
+                        }
+                        (AssertKind::Overflow(_), Rvalue::UnaryOp(_, operand)) => {
+                            (Some(operand), Some("0 -% x"))
+                        }
+                        _ => (None, None),
+                    };
+                    let overflowed = overflowed
+                        .map(|operand| operand_ty(operand, body, structs))
+                        .transpose()?;
+                    found.push(KnownPanic {
+                        function: String::new(),
+                        def_id: body.def_id(),
+                        location,
+                        span: statement.source_info.span,
+                        kind,
+                        overflowed: overflowed.map(Cow::into_owned),
+                        wrapping,
+                    });
                 }
                 EvalResult::Value(constant) => {
                     if let Some(local) = place.as_local()
@@ -155,11 +194,15 @@ fn check_body(
         } = &data.terminator.kind
             && value_of(cond) == Some(ConstValue::Bool(!*expected))
         {
-            found.push((
-                data.terminator_location(block),
-                data.terminator.source_info.span,
-                *kind,
-            ));
+            found.push(KnownPanic {
+                function: String::new(),
+                def_id: body.def_id(),
+                location: data.terminator_location(block),
+                span: data.terminator.source_info.span,
+                kind: *kind,
+                overflowed: None,
+                wrapping: None,
+            });
         }
         for successor in executable_successors_with(&data.terminator.kind, value_of) {
             mark_live(&mut live, successor);

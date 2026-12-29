@@ -80,6 +80,16 @@ pub enum SemanticError {
         bound: num_bigint::BigInt,
         span: Span,
     },
+    /// `what` is what has the type `ty`: an index, a step or a conversion.
+    #[error(
+        "cannot check a `{ty}` {what} here: it takes an integer wider than {} bits",
+        crate::types::MAX_INT_WIDTH
+    )]
+    CheckTooWide {
+        what: &'static str,
+        ty: Type,
+        span: Span,
+    },
     #[error("array index {index} is out of bounds for length {len}")]
     ArrayIndexOutOfBounds {
         index: num_bigint::BigInt,
@@ -818,6 +828,7 @@ impl SemanticError {
             | SemanticError::EmptyArrayWithoutType { span }
             | SemanticError::IndexOfNonArray { span, .. }
             | SemanticError::InvalidArrayIndex { span, .. }
+            | SemanticError::CheckTooWide { span, .. }
             | SemanticError::NegativeUntil { span, .. }
             | SemanticError::ArrayIndexOutOfBounds { span, .. }
             | SemanticError::MultiIndexAsValue { span }
