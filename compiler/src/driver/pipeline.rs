@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::backend::contract::{self, ArtifactKind, OutputRequest};
 use crate::backend::link::link_executable;
@@ -162,7 +162,7 @@ fn run_compile(session: &Session) -> Result<(), Failure> {
         emit_native(session, &mir, &target, &outputs)?;
     }
     if wants_link && wants_object {
-        std::fs::copy(&link_obj, &obj_path).map_err(|error| {
+        publish(&link_obj, &obj_path).map_err(|error| {
             internal("output", format!("failed to write {obj_path:?}: {error}"))
         })?;
     }
@@ -183,6 +183,35 @@ fn run_compile(session: &Session) -> Result<(), Failure> {
         }
     }
     Ok(())
+}
+
+/// Copies the file `from` to `to` in one step: builds running at once that
+/// write the same file leave that of one of them, whole.
+fn publish(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut partial = to.as_os_str().to_owned();
+    partial.push(format!(".{}.tmp", std::process::id()));
+    let result = std::fs::copy(from, &partial).and_then(|_| {
+        // Windows refuses to replace a file another build is replacing.
+        let mut tries = 0;
+        loop {
+            match std::fs::rename(&partial, to) {
+                Err(error)
+                    if cfg!(windows)
+                        && error.kind() == std::io::ErrorKind::PermissionDenied
+                        && tries < 50 =>
+                {
+                    tries += 1;
+                    std::thread::sleep(std::time::Duration::from_millis(10));
+                }
+                result => return result,
+            }
+        }
+    });
+    if result.is_err() {
+        // The first error is the one to report.
+        let _ = std::fs::remove_file(&partial);
+    }
+    result
 }
 
 fn run_check(session: &Session) -> Result<(), Failure> {
