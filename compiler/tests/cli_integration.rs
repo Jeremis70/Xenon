@@ -3875,3 +3875,129 @@ fn repeated_values_without_data() {
     );
     assert_eq!(code, 7);
 }
+
+/// The last results that fit and the first that don't, for every way the
+/// check is computed: `with.overflow` intrinsics for `*` and signed types,
+/// a wider integer for unsigned `+` and `-`.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn overflow_is_found_at_the_edges_of_each_type() {
+    let mut fits = Vec::new();
+    let mut traps = Vec::new();
+    for width in [1_u32, 2, 7, 8, 10, 16, 32, 33, 64, 65, 128, 129, 300] {
+        let max = (num_bigint::BigInt::from(1) << width) - 1;
+        let half: num_bigint::BigInt = (&max + 1) / 2;
+        let ty = format!("u{width}");
+        fits.push((
+            ty.clone(),
+            format!(
+                "if v({max}) + v(0) != {max} or v({half}) + v({half} - 1) != {max} \
+                 or v({max}) - v({max}) != 0 or v({max}) * v(1) != {max} {{ return 1; }} return 7;"
+            ),
+        ));
+        for expr in [
+            format!("v({max}) + v(1)"),
+            format!("v({half}) + v({half})"),
+            "v(0) - v(1)".to_owned(),
+            format!("v({max} - 1) - v({max})"),
+        ] {
+            traps.push((ty.clone(), expr));
+        }
+        if width > 1 {
+            traps.push((ty.clone(), format!("v({half}) * v(2)")));
+            traps.push((ty, format!("v({max}) * v({max})")));
+        }
+
+        let (ty, max, min) = (format!("i{width}"), &half - 1, -&half);
+        fits.push((
+            ty.clone(),
+            format!(
+                "if v({max}) + v({min}) != -1 or v({min}) + v({max}) != -1 \
+                 or v({max}) - v({max}) != 0 or v({min}) - v({min}) != 0 or -v({max}) != -({max}) \
+                 or v({max}) * v(-1) != -({max}) {{ return 1; }} return 7;"
+            ),
+        ));
+        for expr in [
+            format!("v({min}) + v(-1)"),
+            format!("v({max}) - v(-1)"),
+            format!("v({min}) * v(-1)"),
+            format!("v({min}) * v({min})"),
+            format!("-v({min})"),
+        ] {
+            traps.push((ty.clone(), expr));
+        }
+        if width > 1 {
+            traps.push((ty.clone(), format!("v({max}) + v(1)")));
+            traps.push((ty, format!("v({min}) - v(1)")));
+        }
+    }
+    // One program holds every case and runs the one the environment names.
+    // `rand` is never negative, which LLVM does not know: nothing is
+    // computed at compile time.
+    let mut src = String::from(
+        "extern fn rand() -> i32;\nextern fn atoi(*u8 s) -> i32;\n\
+         extern fn getenv(*u8 name) -> *u8;\n",
+    );
+    let mut cases = String::new();
+    let traps = traps.into_iter().map(|(ty, expr)| {
+        (
+            ty.clone(),
+            format!("let {ty} r = {expr}; return 9 if r == 0 else 8;"),
+        )
+    });
+    let first_trap = fits.len();
+    for (index, (ty, body)) in fits.into_iter().chain(traps).enumerate() {
+        let body = body.replace("v(", &format!("v_{ty}("));
+        src.push_str(&format!("fn case_{index}() -> u8 {{ {body} }}\n"));
+        cases.push_str(&format!("if c == {index} {{ return case_{index}(); }}\n"));
+        if index < first_trap {
+            src.push_str(&format!(
+                "fn v_{ty}({ty} x) -> {ty} {{ return 0 if rand() < 0 else x; }}\n"
+            ));
+        }
+    }
+    let count = cases.lines().count();
+    // Hundreds of core dumps would take most of the time.
+    let no_dump = if cfg!(target_os = "linux") {
+        src.push_str("extern fn prctl(i32 option, i64 a, i64 b, i64 c, i64 d) -> i32;\n");
+        "prctl(4, 0, 0, 0, 0); // PR_SET_DUMPABLE"
+    } else {
+        ""
+    };
+    src.push_str(&format!(
+        "#[entry] fn main() -> u8 {{ {no_dump}\nlet [5]u8 name = [67, 65, 83, 69, 0];\n\
+         let i32 c = atoi(getenv(@name[0]));\n{cases} return 2; }}"
+    ));
+    for level in ["0", "3"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("edges.xe");
+        std::fs::write(&path, &src).expect("write source");
+        let exe = dir
+            .path()
+            .join(format!("edges{}", std::env::consts::EXE_SUFFIX));
+        xenonc()
+            .args(["compile", path.to_str().expect("utf8 path"), "-O", level])
+            .args(["-o", exe.to_str().expect("utf8 path")])
+            .assert()
+            .success();
+        for index in 0..count {
+            let status = std::process::Command::new(&exe)
+                .env("CASE", index.to_string())
+                .status()
+                .expect("run the program");
+            let case = || {
+                let start = format!("fn case_{index}(");
+                src.lines().find(|line| line.starts_with(&start))
+            };
+            if index < first_trap {
+                assert_eq!(status.code(), Some(7), "-O {level}: {:?}", case());
+            } else {
+                assert!(
+                    !matches!(status.code(), Some(1 | 2 | 7 | 8 | 9)),
+                    "-O {level}: {status:?} {:?}",
+                    case()
+                );
+            }
+        }
+    }
+}
