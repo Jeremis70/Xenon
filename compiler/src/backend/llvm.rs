@@ -1161,11 +1161,16 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         float_type: FloatType<'ctx>,
         value: &BigInt,
     ) -> Result<FloatValue<'ctx>, BackendError> {
-        let width = u32::try_from(value.bits())
-            .ok()
-            .and_then(|bits| bits.checked_add(1))
-            .ok_or_else(|| unsupported("integer bound is too wide".to_owned()))?;
-        let int_type = self.int_type(width)?;
+        // The largest `f128` is below 2^16384.
+        if value.bits() > 16385 {
+            let infinity = if value.sign() == Sign::Minus {
+                f64::NEG_INFINITY
+            } else {
+                f64::INFINITY
+            };
+            return Ok(float_type.const_float(infinity));
+        }
+        let int_type = self.int_type(value.bits() as u32 + 1)?;
         self.builder
             .build_signed_int_to_float(bigint_constant(int_type, value), float_type, "bound")
             .map_err(llvm_error("float bound"))

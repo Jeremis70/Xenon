@@ -60,7 +60,9 @@ use crate::frontend::ast;
 use crate::frontend::modules::{ModuleId, ModuleTree};
 use crate::index::IndexVec;
 use crate::middle::ids::{BindingId, DefId};
+use crate::middle::ops::BinOp;
 use crate::middle::target::TargetSpec;
+use crate::middle::thir::visit::{Visitor, walk_expr, walk_stmt};
 use crate::middle::thir::{self, BindingKind, ThirProgram};
 use crate::source::Span;
 use crate::types::{Mutability, Type};
@@ -105,7 +107,15 @@ pub fn check_modules(
     for def_id in globals.items.indices() {
         functions.push(FnCtxt::new(&globals, def_id).check_function()?);
     }
-    let warnings = globals.resolver.unused_imports();
+    let mut warnings = globals.resolver.unused_imports();
+    let mut wide = WideProducts {
+        target,
+        warnings: Vec::new(),
+    };
+    for function in &functions {
+        wide.visit_function(function);
+    }
+    warnings.append(&mut wide.warnings);
     Ok(Checked {
         program: ThirProgram {
             functions,
@@ -114,6 +124,50 @@ pub fn check_modules(
         },
         warnings,
     })
+}
+
+/// The widest integers multiplied without a warning.
+const MAX_FAST_PRODUCT: u32 = 4096;
+
+/// Collects a warning for every product of integers wider than
+/// [`MAX_FAST_PRODUCT`] bits.
+struct WideProducts<'a> {
+    target: &'a TargetSpec,
+    warnings: Vec<Warning>,
+}
+
+impl WideProducts<'_> {
+    fn check(&mut self, op: BinOp, ty: &Type, span: Span) {
+        let op = match op {
+            BinOp::Mul => "*",
+            BinOp::MulWrapping => "*%",
+            BinOp::Pow => "**",
+            _ => return,
+        };
+        if self.target.int_width(ty) > Some(MAX_FAST_PRODUCT) {
+            self.warnings.push(Warning {
+                code: "wide-multiplication",
+                message: format!("compiling `{op}` on `{ty}` can take minutes"),
+                span,
+            });
+        }
+    }
+}
+
+impl<'thir> Visitor<'thir> for WideProducts<'_> {
+    fn visit_stmt(&mut self, stmt: &'thir thir::Stmt) {
+        if let thir::StmtKind::CompoundAssign { op, place, .. } = &stmt.kind {
+            self.check(*op, &place.ty, stmt.span);
+        }
+        walk_stmt(self, stmt);
+    }
+
+    fn visit_expr(&mut self, expr: &'thir thir::Expr) {
+        if let thir::ExprKind::Binary { op, .. } = &expr.kind {
+            self.check(*op, &expr.ty, expr.span);
+        }
+        walk_expr(self, expr);
+    }
 }
 
 /// The name of the receiver of a method. The parser spells the keyword

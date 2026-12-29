@@ -1203,15 +1203,23 @@ fn known_panics_are_compile_errors() {
         ),
         (
             "#[entry] fn main() { let u8 x = 200 + 100; }",
-            "attempt to add with overflow",
+            "the result of this operation doesn't fit in `u8`: use `+%` if it should wrap around",
+        ),
+        (
+            "#[entry] fn main() { let i8 x = -100; let i8 y = x - 100; }",
+            "the result of this operation doesn't fit in `i8`: use `-%` if it should wrap around",
+        ),
+        (
+            "#[entry] fn main() { let i64 x = 1 << 62; let i64 y = x * 2; }",
+            "the result of this operation doesn't fit in `i64`: use `*%` if it should wrap around",
         ),
         (
             "#[entry] fn main() { let [2]i8 a = [-(-128) repeat 2]; }",
-            "attempt to subtract with overflow",
+            "the result of this operation doesn't fit in `i8`: use `0 -% x` if it should wrap around",
         ),
         (
             "#[entry] fn main() { let [2](i8, i32) a = [(-(-128), 1) repeat 2]; }",
-            "attempt to subtract with overflow",
+            "the result of this operation doesn't fit in `i8`: use `0 -% x` if it should wrap around",
         ),
         (
             "#[entry] fn main() -> u8 { let u8 z = 0; return 7 % z; }",
@@ -3031,7 +3039,7 @@ fn constant_power_overflow_is_a_compile_error() {
     assert_eq!(diagnostic["code"], "known-panic", "{diagnostic}");
     let message = diagnostic["message"].as_str().expect("message");
     assert!(
-        message.ends_with("attempt to compute power with overflow"),
+        message.ends_with("the result of this operation doesn't fit in `u64`"),
         "{message}"
     );
 }
@@ -3770,6 +3778,26 @@ fn unknown_codegen_options_are_errors() {
         compile(option)
             .failure()
             .stderr(predicates::str::contains(message));
+    }
+}
+
+/// Overflow is a compile error with overflow checks off too, and does not
+/// claim a panic.
+#[test]
+fn constant_overflow_is_an_error_whatever_the_option() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("prog.xe");
+    std::fs::write(&path, "#[entry] fn main() { let u8 x = 200 + 100; }").expect("write");
+    for checks in ["on", "off"] {
+        xenonc()
+            .args(["compile", path.to_str().expect("utf8 path")])
+            .args(["-C", &format!("overflow-checks={checks}")])
+            .assert()
+            .failure()
+            .stderr(predicates::str::contains("doesn't fit in `u8`: use `+%`"))
+            .stderr(predicates::function::function(|text: &str| {
+                !text.contains("panic at runtime")
+            }));
     }
 }
 

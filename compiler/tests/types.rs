@@ -19,13 +19,13 @@ fn integer_widths_are_limited_to_the_supported_range() {
                 }
             );
         }
-        for width in [u64::from(MAX_INT_WIDTH) + 1, 1 << 23, 1 << 40] {
+        for width in [u64::from(MAX_INT_WIDTH) + 1, 1 << 24, 1 << 40] {
             let raw = format!("{prefix}{width}");
             let error = raw.parse::<Type>().expect_err("too wide");
             assert!(matches!(error, TypeError::IntegerTooWide { .. }));
             assert_eq!(
                 error.to_string(),
-                format!("`{raw}` is too wide: an integer type has at most 65535 bits")
+                format!("`{raw}` is too wide: an integer type has at most 8388608 bits")
             );
         }
     }

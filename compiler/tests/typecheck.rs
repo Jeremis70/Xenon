@@ -450,40 +450,76 @@ fn mixed_sign_comparison_with_wider_signed_operand_uses_it() {
     );
 }
 
-/// The compiler's own integers may be a little wider than the widest a
-/// program can name, so nothing it does with that one is refused.
+/// The widest integers work wherever the compiler needs none wider, and
+/// one bit less leaves room for all it does.
 #[test]
 fn the_widest_integers_compare_index_and_step() {
-    for (lhs, rhs) in [
-        (format!("i{MAX_INT_WIDTH}"), format!("u{MAX_INT_WIDTH}")),
-        (format!("u{MAX_INT_WIDTH}"), "isize".to_owned()),
-    ] {
-        for (lhs, rhs) in [(&lhs, &rhs), (&rhs, &lhs)] {
-            let dump = thir(&format!("fn f({lhs} a, {rhs} b)->bool {{ return a < b; }}"));
-            assert!(
-                dump.contains(&format!("as i{} [IntToInt]", MAX_INT_WIDTH + 1)),
-                "{dump}"
-            );
-        }
-    }
+    let below = MAX_INT_WIDTH - 1;
     for sign in ["i", "u"] {
-        let wide = format!("{sign}{MAX_INT_WIDTH}");
+        let widest = format!("{sign}{MAX_INT_WIDTH}");
+        assert_checks(&format!(
+            "fn f({widest} a, {widest} b) -> {widest} {{ \
+             var {widest} c = a + b - b; c += a; c -= b; c = c +% a -% b; \
+             if a < b or a == b or a >= b {{ c = a & b; }} return c; }}"
+        ));
+        let wide = format!("{sign}{below}");
         assert_checks(&format!(
             "fn f([]i32 s, i8 b, usize n, {wide} e) {{ \
-             let i32 x = s[e]; \
+             let i32 x = s[e]; let u8 c = u8.checked(e); let bool l = b < e; \
              for i32 x in s[last until e] {{ }} for i32 x in s[n until e by -1] {{ }} \
              for i32 x in s[b to e] {{ }} for i32 x in s[e until b by 3] {{ }} \
              for {wide} i in 0 to e by 3 {{ }} for {wide} i in e to 0 by -3 {{ }} }}"
         ));
     }
+    let dump = thir(&format!("fn f(u{below} a, i8 b)->bool {{ return a < b; }}"));
+    let widened = format!("as i{MAX_INT_WIDTH} [IntToInt]");
+    assert!(dump.contains(&widened), "{dump}");
+}
+
+/// Where the compiler would need an integer wider than any, the expression
+/// is refused.
+#[test]
+fn checks_that_need_too_wide_an_integer_are_refused() {
+    let needs = "an integer wider than 8388608 bits";
+    for (f, message) in [
+        (
+            "fn f(u8388608 a, i8 b) -> bool { return a < b; }",
+            format!("comparison of `u8388608` and `i8` requires {needs}"),
+        ),
+        (
+            "fn f(i8388608 a, u8388608 b) -> bool { return a == b; }",
+            format!("comparison of `i8388608` and `u8388608` requires {needs}"),
+        ),
+        (
+            "fn f(i8388608 e) { for i8388608 i in 0 to e by 3 { } }",
+            format!("cannot check a `i8388608` step here: it takes {needs}"),
+        ),
+        (
+            "fn f(u8388608 a) -> u8 { return u8.checked(a); }",
+            format!("cannot check a `u8388608` conversion here: it takes {needs}"),
+        ),
+        (
+            "fn f(i8 a) -> u8388608 { return u8388608.checked(a); }",
+            format!("cannot check a `u8388608` conversion here: it takes {needs}"),
+        ),
+    ] {
+        let found = error(f).to_string();
+        assert!(found.ends_with(&message), "{f}: {found}");
+    }
+    // These need none.
+    assert_checks(
+        "fn f([]u8 s, u8388608 a) -> u8 { \
+         for u8 x in s with i8388608 n { } for u8388608 i in 0 to a by 3 { } \
+         return u8.truncate(a); }",
+    );
 }
 
 #[test]
 fn a_type_wider_than_the_limit_is_refused_where_it_is_written() {
     for (src, ty) in [
-        ("fn f(u65536 e) { }", "u65536"),
-        ("fn f() { let i65536 x = 0; }", "i65536"),
-        ("struct S { [2]u8388608 a; }", "u8388608"),
+        ("fn f(u8388609 e) { }", "u8388609"),
+        ("fn f() { let i8388609 x = 0; }", "i8388609"),
+        ("struct S { [2]u16777216 a; }", "u16777216"),
         (
             "fn f(i32 x) { let usize y = x as u99999999999; }",
             "u99999999999",
@@ -495,7 +531,7 @@ fn a_type_wider_than_the_limit_is_refused_where_it_is_written() {
             .expect_err("the type is too wide");
         assert_eq!(
             error.message,
-            format!("`{ty}` is too wide: an integer type has at most 65535 bits")
+            format!("`{ty}` is too wide: an integer type has at most 8388608 bits")
         );
         assert_eq!(&src[error.span.start..error.span.end], ty);
     }
@@ -1222,9 +1258,9 @@ fn conversion_functions_are_calls_on_an_integer_type() {
         assert_error(&format!("fn f(i32 a) {{ {call}; }}"), message);
     }
     assert!(
-        error("fn f(i32 a) { u70000.checked(a); }")
+        error("fn f(i32 a) { u9000000.checked(a); }")
             .to_string()
-            .contains("65535"),
+            .contains("8388608"),
     );
 }
 
@@ -2765,4 +2801,45 @@ fn wrapping_operators_are_typed_as_plain_ones() {
         let message = error(src).to_string();
         assert!(message.contains("integer operands required"), "{message}");
     }
+}
+
+/// Each product of integers wider than 4096 bits gets a warning.
+#[test]
+fn wide_products_get_a_warning() {
+    let warnings = |src: &str| -> Vec<(String, String)> {
+        let tokens = lex(src).expect("lexing should succeed");
+        let ast = Parser::new(&tokens).parse_program().expect("parses");
+        let tree = xenonc::frontend::modules::ModuleTree::single(ast);
+        let checked = xenonc::middle::typecheck::check_modules(&tree, &[], &TargetSpec::host());
+        let warnings = checked.expect("checks").warnings;
+        warnings
+            .into_iter()
+            .map(|warning| {
+                assert_eq!(warning.code, "wide-multiplication");
+                let at = src[warning.span.start..warning.span.end].to_owned();
+                (warning.message, at)
+            })
+            .collect()
+    };
+    let expected = |op: &str, at: &str| {
+        let message = format!("compiling `{op}` on `u4097` can take minutes");
+        (message, at.to_owned())
+    };
+    assert_eq!(
+        warnings(
+            "fn f(u4097 a) -> u4097 { var u4097 r = a * a + a; r *= a; r *%= a ** 2; return r; }"
+        ),
+        [
+            expected("*", "a * a"),
+            expected("*", "r *= a;"),
+            expected("*%", "r *%= a ** 2;"),
+            expected("**", "a ** 2"),
+        ]
+    );
+    assert_eq!(
+        warnings(
+            "fn f(u4096 a, u8388608 b) -> u4096 { let u8388608 c = b + b - b / b; return a * a; }"
+        ),
+        []
+    );
 }

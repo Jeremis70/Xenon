@@ -7,8 +7,18 @@ This page documents currently listed primitive and numeric type ideas.
 - Signed forms: `iN` (examples: `i8`, `i16`, `i32`, `i64`, `i128`)
 - Unsigned forms: `uN` (examples: `u8`, `u16`, `u32`, `u64`, `u128`)
 
-Any width from 0 to 65535 bits may be written; a wider type is an error
-where it is named.
+Any width from 0 to 8388608 bits may be written, the widest LLVM supports;
+a wider type is an error where it is named.
+
+Very wide types are allowed, but slow to compile. Multiplying is the worst:
+compiling one `*` takes about a second at 4096 bits, half a minute at 8192,
+and minutes beyond, so `*`, `*%` and `**` on integers wider than 4096 bits
+get a warning.
+
+Some checks need an integer one bit wider than the types they are given:
+comparing or indexing with an unsigned and a signed integer, a `by` step on
+a signed counter, and `T.checked(x)`. At the maximum width there is none,
+and the expression is an error.
 
 ### Special integer notes (draft)
 

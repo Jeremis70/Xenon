@@ -15,7 +15,7 @@ use crate::middle::thir::{
     Stmt, StmtKind,
 };
 use crate::source::Span;
-use crate::types::{Mutability, Type};
+use crate::types::{MAX_INT_WIDTH, Mutability, Type};
 
 use super::FnCtxt;
 use super::expr::needs_context;
@@ -566,6 +566,13 @@ impl FnCtxt<'_, '_> {
                 self.int_literal(direction.magnitude.clone(), ty.clone(), step_span)?;
             }
             let wide = match self.target().int_width(&ty) {
+                Some(MAX_INT_WIDTH) if ty.is_signed_integer() => {
+                    return Err(SemanticError::CheckTooWide {
+                        what: "step",
+                        ty,
+                        span: step_span,
+                    });
+                }
                 Some(width) if ty.is_signed_integer() => Type::Int(width + 1),
                 _ => ty,
             };
@@ -699,12 +706,13 @@ impl FnCtxt<'_, '_> {
     /// width, which still holds one past its largest value. An unsigned
     /// `ty` counts in itself: it would only run out after 2^64 elements,
     /// which no loop reaches, and a wider counter would slow every loop
-    /// that has one.
+    /// that has one. So does the widest signed type, whose conversion could
+    /// not be checked.
     fn counter_type(&self, ty: &Type) -> Type {
         let width = self.target().int_width(ty).unwrap_or(0);
         if width < 64 {
             Type::UInt(width + 1)
-        } else if ty.is_unsigned_integer() {
+        } else if ty.is_unsigned_integer() || width == MAX_INT_WIDTH {
             ty.clone()
         } else {
             Type::UInt(width)
