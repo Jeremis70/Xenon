@@ -14,7 +14,6 @@
 //! Overflow is reported whatever the overflow mode, so that a program is
 //! valid or not whatever the options it is built with.
 
-use std::borrow::Cow;
 use std::fmt;
 
 use thiserror::Error;
@@ -22,18 +21,15 @@ use thiserror::Error;
 use crate::index::IndexVec;
 use crate::middle::ids::DefId;
 use crate::middle::mir::body::{BasicBlock, Body, Local, Location, MirPhase, START_BLOCK};
-use crate::middle::mir::interpret::{EvalResult, eval_rvalue, known_operand};
+use crate::middle::mir::interpret::{EvalResult, KnownTrap, eval_rvalue, known_operand};
 use crate::middle::mir::program::MirProgram;
-use crate::middle::mir::syntax::{
-    AssertKind, ConstValue, Constant, Rvalue, StatementKind, TerminatorKind,
-};
+use crate::middle::mir::syntax::{ConstValue, Constant, Rvalue, StatementKind, TerminatorKind};
 use crate::middle::mir::traversal::reverse_postorder;
 use crate::middle::mir::typing::{TypingError, operand_ty};
 use crate::middle::mir::visit::{MutatingUseContext, NonMutatingUseContext, PlaceContext, Visitor};
-use crate::middle::ops::BinOp;
 use crate::middle::target::TargetSpec;
 use crate::source::Span;
-use crate::types::{StructTable, Type};
+use crate::types::StructTable;
 
 use super::flow::executable_successors_with;
 
@@ -48,29 +44,13 @@ pub struct KnownPanic {
     pub location: Location,
     /// Original source location.
     pub span: Span,
-    /// The runtime check the operation always fails.
-    pub kind: AssertKind,
-    /// For an overflow, the type its result does not fit in.
-    pub overflowed: Option<Type>,
-    /// For an overflow, how to write the operation so that it wraps.
-    pub wrapping: Option<&'static str>,
+    /// The runtime check it always fails, and what to say of it.
+    pub trap: KnownTrap,
 }
 
 impl fmt::Display for KnownPanic {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Whether an overflow panics depends on `-C overflow-checks`.
-        if let Some(ty) = &self.overflowed {
-            write!(f, "the result of this operation doesn't fit in `{ty}`")?;
-            if let Some(wrapping) = self.wrapping {
-                write!(f, ": use `{wrapping}` if it should wrap around")?;
-            }
-            return Ok(());
-        }
-        write!(
-            f,
-            "this operation will panic at runtime: {}",
-            self.kind.description()
-        )
+        self.trap.fmt(f)
     }
 }
 
@@ -145,32 +125,22 @@ fn check_body(
                         block,
                         statement_index,
                     };
-                    let (overflowed, wrapping) = match (kind, rvalue) {
-                        (AssertKind::Overflow(_), Rvalue::BinaryOp(op, operands)) => {
-                            let wrapping = match op {
-                                BinOp::Add => Some("+%"),
-                                BinOp::Sub => Some("-%"),
-                                BinOp::Mul => Some("*%"),
-                                _ => None,
-                            };
-                            (Some(&operands.0), wrapping)
+                    let trap = match rvalue {
+                        Rvalue::BinaryOp(op, operands) => {
+                            let ty = operand_ty(&operands.0, body, structs)?;
+                            KnownTrap::of_binary(kind, *op, &ty)
                         }
-                        (AssertKind::Overflow(_), Rvalue::UnaryOp(_, operand)) => {
-                            (Some(operand), Some("0 -% x"))
+                        Rvalue::UnaryOp(_, operand) => {
+                            KnownTrap::of_unary(kind, &*operand_ty(operand, body, structs)?)
                         }
-                        _ => (None, None),
+                        _ => KnownTrap::new(kind),
                     };
-                    let overflowed = overflowed
-                        .map(|operand| operand_ty(operand, body, structs))
-                        .transpose()?;
                     found.push(KnownPanic {
                         function: String::new(),
                         def_id: body.def_id(),
                         location,
                         span: statement.source_info.span,
-                        kind,
-                        overflowed: overflowed.map(Cow::into_owned),
-                        wrapping,
+                        trap,
                     });
                 }
                 EvalResult::Value(constant) => {
@@ -199,9 +169,7 @@ fn check_body(
                 def_id: body.def_id(),
                 location: data.terminator_location(block),
                 span: data.terminator.source_info.span,
-                kind: *kind,
-                overflowed: None,
-                wrapping: None,
+                trap: KnownTrap::new(*kind),
             });
         }
         for successor in executable_successors_with(&data.terminator.kind, value_of) {

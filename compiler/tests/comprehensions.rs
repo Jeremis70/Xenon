@@ -6,11 +6,13 @@
 use xenonc::error::SemanticError;
 use xenonc::frontend::lexer::lex;
 use xenonc::frontend::parser::Parser;
+use xenonc::middle::mir::analysis::{analyze_program, check_known_panics};
 use xenonc::middle::mir::build_mir;
 use xenonc::middle::mir::pretty::mir_program_to_string;
 use xenonc::middle::target::TargetSpec;
 use xenonc::middle::thir::ThirProgram;
 use xenonc::middle::typecheck::check_program;
+use xenonc::source::Span;
 
 const TARGET: TargetSpec = TargetSpec::new(64);
 
@@ -109,6 +111,217 @@ fn the_count_must_be_a_constant() {
         "`repeat` count must be an integer, found `bool`",
         "true",
     );
+}
+
+/// The message and the place of the first error of the ordinary
+/// expression `src` holds.
+fn ordinary_error(src: &str) -> Option<(String, Span)> {
+    let thir = check(src).unwrap_or_else(|error| panic!("{src}\n{error}"));
+    let mut program = build_mir(&thir).expect("MIR construction should succeed");
+    analyze_program(&mut program, &TARGET).expect("the flow checks should pass");
+    let panics = check_known_panics(&program, &TARGET).expect("typed MIR");
+    panics.first().map(|panic| (panic.to_string(), panic.span))
+}
+
+/// The same of the count `src` holds.
+fn count_error(src: &str) -> Option<(String, Span)> {
+    let error = check(src).err()?;
+    Some((
+        error.to_string(),
+        error.span().expect("the error has a span"),
+    ))
+}
+
+/// Asserts that `expr`, a `ty`, has the value `expected` both as a count
+/// and as an ordinary expression, or that both report the same error at
+/// the same operation. A value is compared with, since few are lengths.
+#[track_caller]
+fn assert_count_agrees(ty: &str, expr: &str, expected: Option<i128>) {
+    // Spans are compared from the start of the expression.
+    let error_in = |before: &str, after: &str, error: fn(&str) -> Option<(String, Span)>| {
+        error(&format!("{before}{expr}{after}"))
+            .map(|(message, span)| (message, span.start - before.len(), span.end - before.len()))
+    };
+    let Some(value) = expected else {
+        let ordinary = error_in(&format!("fn f() {{ let {ty} r = "), "; }", ordinary_error);
+        let count = error_in("fn f() { let [1]u8 a = [0 repeat ", "]; }", count_error);
+        assert!(ordinary.is_some(), "`{expr}` should be an error");
+        assert_eq!(count, ordinary, "{expr}");
+        return;
+    };
+    // Dividing by zero is how a constant that is not `value` shows.
+    let same = format!("1 if ({expr}) == ({value} as {ty}) else 0");
+    let ordinary = ordinary_error(&format!("fn f() {{ let u8 r = 1 / ({same}); }}"));
+    assert_eq!(ordinary, None, "{expr} is not {value}");
+    let count = count_error(&format!("fn f() {{ let [1]u8 a = [0 repeat {same}]; }}"));
+    assert_eq!(count, None, "{expr} is not {value}");
+}
+
+/// Every integer operator, at the edges of its type: a count is what the
+/// same expression is anywhere else. The expected values are computed here.
+#[test]
+fn a_count_is_computed_as_any_expression() {
+    for (width, signed) in [(8, true), (8, false), (7, true), (64, true), (64, false)] {
+        let ty = format!("{}{width}", if signed { "i" } else { "u" });
+        let (min, max) = if signed {
+            (-(1_i128 << (width - 1)), (1_i128 << (width - 1)) - 1)
+        } else {
+            (0, (1_i128 << width) - 1)
+        };
+        let fits = |value: i128| (min <= value && value <= max).then_some(value);
+        // The products of two `u64`s do not fit an `i128`, but their low
+        // bits do.
+        let wrap = |value: i128| {
+            let low = value & ((1_i128 << width) - 1);
+            if low > max {
+                low - (1_i128 << width)
+            } else {
+                low
+            }
+        };
+        let mut edges = vec![min, min + 1, 0, 1, 2, 3, max - 1, max];
+        if signed {
+            edges.push(-1);
+        }
+        for &a in &edges {
+            let lhs = format!("({a} as {ty})");
+            assert_count_agrees(&ty, &format!("-{lhs}"), fits(-a));
+            assert_count_agrees(&ty, &format!("~{lhs}"), Some(wrap(!a)));
+            for &b in &edges {
+                let divides = b != 0 && !(a == min && b == -1);
+                let amount = u32::try_from(b).ok().filter(|b| *b < width);
+                for (op, expected) in [
+                    ("+", fits(a + b)),
+                    ("-", fits(a - b)),
+                    ("*", a.checked_mul(b).and_then(fits)),
+                    ("/", divides.then(|| a / b)),
+                    ("%", divides.then(|| a % b)),
+                    ("+%", Some(wrap(a + b))),
+                    ("-%", Some(wrap(a - b))),
+                    ("*%", Some(wrap(a.wrapping_mul(b)))),
+                    ("&", Some(a & b)),
+                    ("|", Some(a | b)),
+                    ("^", Some(a ^ b)),
+                    ("<<", amount.map(|b| wrap(a.wrapping_shl(b)))),
+                    (">>", amount.map(|b| a >> b)),
+                ] {
+                    assert_count_agrees(&ty, &format!("{lhs} {op} ({b} as {ty})"), expected);
+                }
+            }
+            for exponent in [0, 1, 2, width - 2, width - 1, width, 255] {
+                assert_count_agrees(
+                    &ty,
+                    &format!("{lhs} ** {exponent}"),
+                    a.checked_pow(exponent).and_then(fits),
+                );
+            }
+        }
+    }
+}
+
+/// Conversions, comparisons and logical operators too, whose right side
+/// may not run, and conditional expressions: what does not run traps
+/// nowhere.
+#[test]
+fn a_count_takes_the_branch_its_condition_says() {
+    for (expr, value) in [
+        ("4 if 3 > 2 else 5", Some(4)),
+        ("4 if 3 < 2 else 5", Some(5)),
+        ("4 if true else 1 / 0", Some(4)),
+        ("1 / 0 if false else 5", Some(5)),
+        ("4 if not true else (6 if 1 == 1 else 1 / 0)", Some(6)),
+        ("4 if false and 1 / 0 == 1 else 5", Some(5)),
+        ("4 if true or 1 / 0 == 1 else 5", Some(4)),
+        ("4 if true xor false else 5", Some(4)),
+        ("4 if true and 1 / 0 == 1 else 5", None),
+        ("4 if false or 1 / 0 == 1 else 5", None),
+        ("4 if 1 / 0 == 1 else 5", None),
+        ("4 if false else 1 / 0", None),
+        ("4 if (200 as u8) > (-1 as i8) else 5", Some(4)),
+        ("usize.checked(300)", Some(300)),
+        ("usize.checked(-3 as i8)", None),
+        (
+            "usize.truncate(3 as i64) + u8.truncate(260 as i64) as usize",
+            Some(7),
+        ),
+        ("true as usize + 2", Some(3)),
+        ("2 - 3 + 5", None),
+        ("2 -% 3 +% 5", Some(4)),
+        ("(1 << 3 | 1) ^ ~(~2)", Some(11)),
+    ] {
+        assert_count_agrees("usize", expr, value);
+    }
+}
+
+#[test]
+fn a_count_that_fails_says_why() {
+    for (count, message, at) in [
+        (
+            "(255 as u8) + (5 as u8)",
+            "the result of this operation doesn't fit in `u8`: use `+%` if it should wrap around",
+            "(255 as u8) + (5 as u8)",
+        ),
+        (
+            "2 + 4 / 0",
+            "this operation will panic at runtime: attempt to divide by zero",
+            "4 / 0",
+        ),
+        (
+            "(-128 as i8) % -1 + 2",
+            "this operation will panic at runtime: attempt to calculate remainder with overflow",
+            "(-128 as i8) % -1",
+        ),
+        // Whatever `k` is.
+        (
+            "k / 0",
+            "this operation will panic at runtime: attempt to divide by zero",
+            "k / 0",
+        ),
+        (
+            "(1 as i32) - 2",
+            "`repeat` count cannot be negative",
+            "(1 as i32) - 2",
+        ),
+    ] {
+        assert_error_at(
+            &format!("fn f(usize k) {{ let [2]u8 a = [0 repeat {count}]; }}"),
+            message,
+            at,
+        );
+    }
+    // The bounds of a range are counts too.
+    assert_error_at(
+        "fn f() { let [2]u8 a = [n for u8 n in 0 until 200 + 100]; }",
+        "the result of this operation doesn't fit in `u8`: use `+%` if it should wrap around",
+        "200 + 100",
+    );
+    // A loop's bounds are not: the known panics report them, where it runs.
+    assert_checks("fn f() { for u8 n in 0 until 200 + 100 { } }");
+}
+
+/// No variable is a constant, whatever it holds and wherever it is.
+#[test]
+fn a_count_has_no_variable() {
+    for count in [
+        "n",
+        "n + 1",
+        "4 if true else n",
+        "n if false else 4",
+        "4 if n == 3 else 4",
+        "4 if false and n == 3 else 4",
+        "4 if true or n == 3 else 4",
+        "4 if true else g()",
+        "g()",
+    ] {
+        assert_error_at(
+            &format!(
+                "fn g() -> usize {{ return 4; }} \
+                 fn f() {{ let usize n = 3; let [4]u8 a = [0 repeat {count}]; }}"
+            ),
+            NOT_CONSTANT,
+            count,
+        );
+    }
 }
 
 #[test]

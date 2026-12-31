@@ -262,10 +262,30 @@ as the elements of a literal do. The variables of `for` and `with` exist in
 it only.
 
 The number of elements must be known at compile time, and be the array's
-length. `repeat` takes a constant, made of integer literals, lengths of
-arrays and `+ - * / %`, and `for` a range with such bounds or an `[N]T`
-array. A slice's length is not known, and `where` and `while`
-would skip elements, so those are errors:
+length. `repeat` takes a constant, and `for` a range between constants or an
+`[N]T` array. A constant is made of integer literals and lengths of arrays,
+with any of the integer operators (`+ - * / % **`, `+% -% *%`, `<< >>`,
+`& | ^ ~` and unary `-`), conversions between integers, and `x if c else y`
+where `c` is a constant too. It is computed as the same expression is
+anywhere else, so one that overflows or divides by zero is the same error.
+No variable is a constant, not even `let usize n = 3;`.
+
+```xe
+let [4]u8 mask = [0 repeat 1 << 2];
+let [6]u8 padded = [0 repeat mask.length + (2 if mask.length < 8 else 0)];
+```
+
+```xe fails
+let [4]u8 a = [0 repeat 4 / 0];   // error: this operation will panic at runtime: attempt to divide by zero
+```
+
+```xe fails
+let usize n = 4;
+let [4]u8 a = [0 repeat n];   // error: the number of elements must be a constant
+```
+
+A slice's length is not known, and `where` and `while` would skip
+elements, so those are errors:
 
 ```xe fails
 let [4]u8 a = [0 repeat 3];   // error: array literal expects 4 element(s), found 3

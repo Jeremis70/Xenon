@@ -3,7 +3,9 @@
 //! This module is the single definition of what an operation computes, and
 //! when it traps, given constant operands: compile-time diagnostics and
 //! passes that replace operations by their results all evaluate through
-//! [`eval_rvalue`] instead of re-deriving arithmetic rules.
+//! [`eval_rvalue`] instead of re-deriving arithmetic rules. So does the
+//! type checker, for the constants it needs before there is any MIR, with
+//! the functions `eval_rvalue` is made of.
 //!
 //! Integer results follow the operand's bit width on the target. Traps are
 //! reported with the [`AssertKind`] the runtime guard of
@@ -16,6 +18,8 @@
 //! modelled), as is anything depending on an unknown operand.
 //! An operation that traps whatever its unknown operand holds, such as a
 //! division by a known `0`, is still reported as a trap.
+
+use std::fmt;
 
 use num_bigint::{BigInt, BigUint, Sign};
 use num_traits::{One, Zero};
@@ -38,6 +42,73 @@ pub enum EvalResult {
     Trap(AssertKind),
     /// The result depends on values unknown at compile time.
     Unknown,
+}
+
+/// An operation on constants that always traps, as the user is told of it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct KnownTrap {
+    /// The runtime check the operation always fails.
+    pub kind: AssertKind,
+    /// For an overflow, the type its result does not fit in.
+    pub overflowed: Option<Type>,
+    /// For an overflow, how to write the operation so that it wraps.
+    pub wrapping: Option<&'static str>,
+}
+
+impl KnownTrap {
+    /// A trap whose check says it all.
+    pub fn new(kind: AssertKind) -> Self {
+        Self {
+            kind,
+            overflowed: None,
+            wrapping: None,
+        }
+    }
+
+    /// The trap `kind` of `op` on operands of type `ty`.
+    pub fn of_binary(kind: AssertKind, op: BinOp, ty: &Type) -> Self {
+        let wrapping = match op {
+            BinOp::Add => Some("+%"),
+            BinOp::Sub => Some("-%"),
+            BinOp::Mul => Some("*%"),
+            _ => None,
+        };
+        Self::overflowing(kind, ty, wrapping)
+    }
+
+    /// The trap `kind` of a negation of a `ty`.
+    pub fn of_unary(kind: AssertKind, ty: &Type) -> Self {
+        Self::overflowing(kind, ty, Some("0 -% x"))
+    }
+
+    fn overflowing(kind: AssertKind, ty: &Type, wrapping: Option<&'static str>) -> Self {
+        if !matches!(kind, AssertKind::Overflow(_)) {
+            return Self::new(kind);
+        }
+        Self {
+            kind,
+            overflowed: Some(ty.clone()),
+            wrapping,
+        }
+    }
+}
+
+impl fmt::Display for KnownTrap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        // Whether an overflow panics depends on `-C overflow-checks`.
+        if let Some(ty) = &self.overflowed {
+            write!(f, "the result of this operation doesn't fit in `{ty}`")?;
+            if let Some(wrapping) = self.wrapping {
+                write!(f, ": use `{wrapping}` if it should wrap around")?;
+            }
+            return Ok(());
+        }
+        write!(
+            f,
+            "this operation will panic at runtime: {}",
+            self.kind.description()
+        )
+    }
 }
 
 /// The compile-time value of `operand`, if known.
@@ -126,14 +197,7 @@ pub fn eval_rvalue(
             _ => EvalResult::Unknown,
         },
         Rvalue::Cast(kind, operand, to) => match value_of(operand) {
-            Some(constant) => match eval_cast(*kind, &constant, to, target) {
-                Cast::Exact(Some(value)) => EvalResult::Value(Constant {
-                    value,
-                    ty: to.clone(),
-                }),
-                Cast::Exact(None) | Cast::Unknown => EvalResult::Unknown,
-                Cast::Lossy => EvalResult::Trap(AssertKind::LossyCast),
-            },
+            Some(constant) => eval_conversion(*kind, &constant, to, target),
             None => EvalResult::Unknown,
         },
         Rvalue::CastLoses(kind, operand, to) => match value_of(operand) {
@@ -147,6 +211,23 @@ pub fn eval_rvalue(
         Rvalue::AddressOf(..) | Rvalue::Unfilled(_) | Rvalue::Aggregate(..) => EvalResult::Unknown,
     };
     Ok(result)
+}
+
+/// Evaluates the cast of `constant` to `to`.
+pub(crate) fn eval_conversion(
+    kind: CastKind,
+    constant: &Constant,
+    to: &Type,
+    target: &TargetSpec,
+) -> EvalResult {
+    match eval_cast(kind, constant, to, target) {
+        Cast::Exact(Some(value)) => EvalResult::Value(Constant {
+            value,
+            ty: to.clone(),
+        }),
+        Cast::Exact(None) | Cast::Unknown => EvalResult::Unknown,
+        Cast::Lossy => EvalResult::Trap(AssertKind::LossyCast),
+    }
 }
 
 /// Whether a constant survives a cast.
@@ -338,7 +419,13 @@ fn f64_to_int(value: f64) -> Option<BigInt> {
     })
 }
 
-fn eval_unary(op: UnOp, operand: &ConstValue, ty: &Type, target: &TargetSpec) -> EvalResult {
+/// Evaluates `op operand` on an operand of type `ty`.
+pub(crate) fn eval_unary(
+    op: UnOp,
+    operand: &ConstValue,
+    ty: &Type,
+    target: &TargetSpec,
+) -> EvalResult {
     match (op, operand) {
         (UnOp::Not, ConstValue::Bool(value)) => EvalResult::Value(Constant::bool(!value)),
         // Two's complement: `!x == -x - 1`, within the width of `ty`.
@@ -352,8 +439,8 @@ fn eval_unary(op: UnOp, operand: &ConstValue, ty: &Type, target: &TargetSpec) ->
 }
 
 /// Evaluates `lhs op rhs` on operands of type `ty` (the shift amount may
-/// have another type).
-fn eval_binary(
+/// have another type), `None` for those not known.
+pub(crate) fn eval_binary(
     op: BinOp,
     lhs: Option<&ConstValue>,
     rhs: Option<&ConstValue>,

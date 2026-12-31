@@ -468,7 +468,7 @@ fn known_panics(src: &str) -> Vec<AssertKind> {
     check_known_panics(&mir, &TARGET)
         .expect("the pass should accept Checked MIR")
         .into_iter()
-        .map(|panic| panic.kind)
+        .map(|panic| panic.trap.kind)
         .collect()
 }
 
