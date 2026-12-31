@@ -3886,6 +3886,80 @@ fn repeated_values_without_data() {
     assert_eq!(code, 7);
 }
 
+/// A count is computed by the compiler, and is what the program computes
+/// from values it only knows when it runs. As a length, its low bits.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn a_count_is_what_the_program_computes() {
+    let mut functions = String::new();
+    let mut checks = Vec::new();
+    let mut check = |count: String, run: String| {
+        // Each in its own function: one with them all compiles slowly.
+        let index = checks.len();
+        checks.push(format!(
+            "fn check_{index}() -> bool {{ return [0 repeat u7.truncate({count})].length == u7.truncate({run}); }}\n"
+        ));
+    };
+    for (ty, min, max) in [
+        ("i8", i128::from(i8::MIN), i128::from(i8::MAX)),
+        ("u8", 0, i128::from(u8::MAX)),
+        ("i64", i128::from(i64::MIN), i128::from(i64::MAX)),
+        ("u64", 0, i128::from(u64::MAX)),
+    ] {
+        functions.push_str(&format!("fn v_{ty}({ty} x) -> {ty} {{ return x; }}\n"));
+        let width = 128 - (max - min).leading_zeros();
+        let known = |x: i128| format!("({x} as {ty})");
+        let run = |x: i128| format!("v_{ty}({x})");
+        let fits = |x: Option<i128>| x.is_some_and(|x| min <= x && x <= max);
+        for a in [min, min + 1, 1, 7, max - 1, max] {
+            check(format!("~{}", known(a)), format!("~{}", run(a)));
+            if fits(Some(-a)) {
+                check(format!("-{}", known(a)), format!("-{}", run(a)));
+            }
+            for exponent in [0, 1, 2, 5] {
+                if fits(a.checked_pow(exponent)) {
+                    check(
+                        format!("{} ** {exponent}", known(a)),
+                        format!("{} ** {exponent}", run(a)),
+                    );
+                }
+            }
+            for b in [min, 0, 1, 3, max] {
+                let divides = b != 0 && !(a == min && b == -1);
+                let shifts = 0 <= b && b < i128::from(width);
+                for (op, valid) in [
+                    ("+", fits(Some(a + b))),
+                    ("-", fits(Some(a - b))),
+                    ("*", fits(a.checked_mul(b))),
+                    ("/", divides),
+                    ("%", divides),
+                    ("+%", true),
+                    ("-%", true),
+                    ("*%", true),
+                    ("&", true),
+                    ("|", true),
+                    ("^", true),
+                    ("<<", shifts),
+                    (">>", shifts),
+                ] {
+                    if valid {
+                        check(
+                            format!("({} {op} {})", known(a), known(b)),
+                            format!("({} {op} {})", run(a), run(b)),
+                        );
+                    }
+                }
+            }
+        }
+    }
+    let calls: String = (0..checks.len())
+        .map(|index| format!("if not check_{index}() {{ return 1; }}\n"))
+        .collect();
+    let checks = checks.concat();
+    let src = format!("{functions}{checks}#[entry] fn main() -> u8 {{ {calls} return 7; }}");
+    assert_eq!(compile_and_run_with(&src, &["-O", "0"]), 7);
+}
+
 /// The last results that fit and the first that don't, for every way the
 /// check is computed: `with.overflow` intrinsics for `*` and signed types,
 /// a wider integer for unsigned `+` and `-`.

@@ -20,8 +20,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   [Conversions](../language/types.md#between-integers).
 - `bool as` an integer type: 0 or 1.
 - Arrays from one expression: `[0 repeat 64]`, `[n * n for u64 n in 0 until
-  10]`, and nested. The number of elements must be a constant and the
-  array's length; the expression is evaluated once per element, in order.
+  10]`, and nested. The number of elements must be a constant, with any
+  integer operator in it, and the array's length; the expression is evaluated once per element, in order.
   They are built where they are stored, and constant ones are written at
   once, in debug builds too. See
   [Types](../language/types.md#one-expression-for-every-element).

@@ -1,3 +1,4 @@
+use crate::middle::mir::interpret::KnownTrap;
 use crate::source::Span;
 use crate::types::Type;
 
@@ -57,6 +58,12 @@ pub enum SemanticError {
     },
     #[error("the number of elements must be a constant")]
     ElementCountNotConstant { span: Span },
+    /// An operation of a constant traps, as [`check_known_panics`] reports
+    /// of any other.
+    ///
+    /// [`check_known_panics`]: crate::middle::mir::analysis::check_known_panics
+    #[error("{trap}")]
+    ConstantTraps { trap: Box<KnownTrap>, span: Span },
     #[error(
         "the length of a slice is not known at compile time: build the array from a `[N]T` \
          array, or from a range with constant bounds"
@@ -823,6 +830,7 @@ impl SemanticError {
             SemanticError::ConstantOutOfRange { span, .. }
             | SemanticError::ArrayLengthMismatch { span, .. }
             | SemanticError::ElementCountNotConstant { span }
+            | SemanticError::ConstantTraps { span, .. }
             | SemanticError::ElementsOfSlice { span }
             | SemanticError::ArrayClause { span, .. }
             | SemanticError::EmptyArrayWithoutType { span }

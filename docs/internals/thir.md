@@ -38,6 +38,7 @@ AST ──typecheck::check_program──▶ THIR ──mir::build_mir──▶ M
 | `middle/typecheck/tuple.rs` | Tuple expressions, `.N`, destructuring `let`, parallel assignment, and bare `return`. |
 | `middle/typecheck/array.rs` | Fixed-size array literals, integer indexing, and multi-index assignment. |
 | `middle/typecheck/comprehension.rs` | Arrays whose elements one expression gives: `repeat` and `for`. |
+| `middle/typecheck/constant.rs` | The value of an integer constant, such as the count of `repeat`, computed by `mir/interpret.rs`. |
 | `middle/typecheck/items.rs` | Collection of structs (names, fields, recursion check) and of every function: free functions, `impl` members, and property getters. |
 | `middle/typecheck/structs.rs` | Struct construction, member access `.name`, and method calls. |
 

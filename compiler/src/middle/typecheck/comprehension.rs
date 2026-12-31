@@ -17,7 +17,7 @@ use num_bigint::BigInt;
 use crate::error::{SemanticError, SemanticResult};
 use crate::frontend::ast::{self, ComprehensionHeader as Header};
 use crate::middle::ids::BindingId;
-use crate::middle::ops::{BinOp, CastKind, UnOp};
+use crate::middle::ops::BinOp;
 use crate::middle::thir::visit::{Visitor, walk_expr};
 use crate::middle::thir::{Block, Expr, ExprKind, Stmt, StmtKind};
 use crate::source::Span;
@@ -240,44 +240,11 @@ impl FnCtxt<'_, '_> {
                 span: count.span,
             });
         }
-        match self.constant_int(&checked) {
+        match self.constant_int(&checked)? {
             Some(value) if value < BigInt::ZERO => negative,
             Some(value) => Ok((value, checked)),
             None => Err(SemanticError::ElementCountNotConstant { span: count.span }),
         }
-    }
-
-    /// The value of the integer expression `expr` if it is a constant:
-    /// literals, lengths of arrays, and arithmetic on them that fits its
-    /// type.
-    pub(super) fn constant_int(&self, expr: &Expr) -> Option<BigInt> {
-        if let Some(value) = expr.as_int() {
-            return Some(value.clone());
-        }
-        let value = match &expr.kind {
-            ExprKind::Unary {
-                op: UnOp::Neg,
-                operand,
-            } => -self.constant_int(operand)?,
-            ExprKind::Cast {
-                kind: CastKind::IntToInt,
-                operand,
-            } => self.constant_int(operand)?,
-            ExprKind::Binary { op, lhs, rhs } => {
-                let (lhs, rhs) = (self.constant_int(lhs)?, self.constant_int(rhs)?);
-                match op {
-                    BinOp::Add => lhs + rhs,
-                    BinOp::Sub => lhs - rhs,
-                    BinOp::Mul => lhs * rhs,
-                    BinOp::Div if rhs != BigInt::ZERO => lhs / rhs,
-                    BinOp::Rem if rhs != BigInt::ZERO => lhs % rhs,
-                    _ => return None,
-                }
-            }
-            _ => return None,
-        };
-        let (min, max) = self.target().int_bounds(&expr.ty)?;
-        (min <= value && value <= max).then_some(value)
     }
 }
 

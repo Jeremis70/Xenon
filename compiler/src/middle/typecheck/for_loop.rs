@@ -89,7 +89,10 @@ impl FnCtxt<'_, '_> {
         let bounds_span = range.start.span.to(range.end.span);
         let direction = range_direction(range, bounds_span, false)?;
         let (start, end) = self.check_range_bounds(header, range)?;
-        body.count(match (self.constant_int(&start), self.constant_int(&end)) {
+        let bounds = self
+            .constant_int(&start)
+            .and_then(|start| Ok((start, self.constant_int(&end)?)));
+        body.count(bounds.and_then(|bounds| match bounds {
             (Some(start), Some(end)) => Ok(direction.count(&start, &end, range.inclusive)),
             (start, _) => Err(SemanticError::ElementCountNotConstant {
                 span: if start.is_none() {
@@ -98,7 +101,7 @@ impl FnCtxt<'_, '_> {
                     range.end.span
                 },
             }),
-        })?;
+        }))?;
         let ty = start.ty.clone();
         let counter = self.let_temp(start, out);
         let end = self.let_temp(end, out);
