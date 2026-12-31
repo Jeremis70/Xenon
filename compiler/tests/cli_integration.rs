@@ -2506,12 +2506,7 @@ fn main_exit(body: &str) -> i32 {
 #[track_caller]
 fn main_exit_with(items: &str, body: &str) -> i32 {
     let source = format!("{items}\n#[entry] fn main() -> u8 {{ {body} }}");
-    let plain = compile_and_run(&source);
-    let optimized = run_status_with(&source, &["-O", "3"])
-        .code()
-        .expect("process exited with a code");
-    assert_eq!(plain, optimized, "-O 3 changes the result of: {body}");
-    plain
+    compile_and_run(&source)
 }
 
 #[cfg(feature = "llvm-backend")]

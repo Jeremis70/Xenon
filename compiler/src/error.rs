@@ -416,9 +416,12 @@ pub enum SemanticError {
         first_span: Span,
         span: Span,
     },
+    /// Arguments of `never`'s parameter types all fit `other` too. The two
+    /// are refused together even though an argument typed by its context,
+    /// such as `@x`, could tell them apart.
     #[error(
-        "`{never}` could never be chosen: arguments of its parameter types also fit \
-         `{other}`; give the two functions different names"
+        "`{never}` cannot be declared beside `{other}`: arguments of its parameter types also \
+         fit the other; give the two functions different names"
     )]
     OverloadNeverChosen {
         never: String,

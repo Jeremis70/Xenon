@@ -307,8 +307,8 @@ fn name_overloads(
                 });
             }
         }
-        // When each argument one overload takes passes in the other too, no
-        // call could choose the first.
+        // When arguments of one overload's parameter types all pass in the
+        // other too, the two may not be declared together.
         let hidden_by = |one: &[Type], other: &[Type]| {
             one.len() == other.len()
                 && one

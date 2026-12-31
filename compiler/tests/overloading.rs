@@ -455,7 +455,7 @@ fn the_ambiguity_hint_names_a_type_that_picks_one() {
 }
 
 #[test]
-fn an_overload_no_call_could_choose_is_refused() {
+fn an_overload_whose_arguments_fit_another_is_refused() {
     // Each argument for `never` fits `other` too.
     for (never, other) in [
         ("&mut i32", "&i32"),
@@ -482,8 +482,8 @@ fn an_overload_no_call_could_choose_is_refused() {
             assert_error_at(
                 &format!("fn get({first} a) {{}}\nfn get({second} a) {{}}\n"),
                 &format!(
-                    "{} could never be chosen: arguments of its parameter types also fit {}; \
-                     give the two functions different names",
+                    "{} cannot be declared beside {}: arguments of its parameter types also fit \
+                     the other; give the two functions different names",
                     shown(never),
                     shown(other)
                 ),

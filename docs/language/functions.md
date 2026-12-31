@@ -103,15 +103,16 @@ the receiver: two methods of one name whose parameters differ only by
 `self`, `&self` or `&mut self` are a duplicate, since `x.f()` could not
 tell them apart. Properties cannot be overloaded.
 
-Two overloads are also an error where they are declared when one could
-never be chosen: when, for every parameter, the types are equal or an
-argument for the first one's also passes where the other's is expected.
-That is `&T` beside `T`, `&mut T` beside `&T`, `&[N]T` or `[]mut T` beside
-`[]T`, `&str` beside `str` and `*mut T` beside `*T`. Give them two names:
+Two overloads may not be declared together when, for every parameter, the
+types are equal or an argument of the first one's type also passes where the
+other's is expected. The declaration is an error even though an argument
+typed by its context, such as `@x`, could tell the two apart. That is `&T`
+beside `T`, `&mut T` beside `&T`, `&[N]T` or `[]mut T` beside `[]T`, `&str`
+beside `str` and `*mut T` beside `*T`. Give them two names:
 
 ```xe fails
 fn get(&i32 r) -> i32 { return r; }
-fn get(&mut i32 r) -> i32 { return r; }   // error: `get(&mut i32)` could never be chosen: arguments of its parameter types also fit `get(&i32)`; give the two functions different names
+fn get(&mut i32 r) -> i32 { return r; }   // error: `get(&mut i32)` cannot be declared beside `get(&i32)`: arguments of its parameter types also fit the other; give the two functions different names
 ```
 
 `[N]T` beside `[]T` is fine, since an array is no slice without `@`. So are
