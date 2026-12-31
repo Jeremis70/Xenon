@@ -593,3 +593,103 @@ fn a_call_stores_wherever_a_reference_fits() {
         rejects_exporting(&src, Some("f"), "cannot write `x`");
     }
 }
+
+/// Every type that holds a reference, passed in every way that lets an
+/// exported `f` store into it: `f` may keep `@x` there, and the write of `x`
+/// is what the error is about. Given something else instead of `@x`, the
+/// same program has no error about `x`.
+#[test]
+fn an_exported_call_may_store_into_every_type_that_holds_a_reference() {
+    // Declarations, the type, a value of it holding `@y` and `@z`, and a
+    // read of a reference in `v`. `REF` is the reference's type.
+    let types = [
+        ("", "REF", "@y", "v"),
+        ("", "H", "H(r = @y)", "v.r"),
+        ("", "(i32, REF)", "(1, @y)", "v.1"),
+        ("", "[2]REF", "[@y, @z]", "v[1]"),
+        ("var [2]REF a = [@y, @z];", "[]mut REF", "@a", "v[1]"),
+        ("", "N", "N(k = 1, h = H(r = @y))", "v.h.r"),
+        ("", "[2]H", "[H(r = @y), H(r = @z)]", "v[1].r"),
+        ("", "([2]H, i32)", "([H(r = @y), H(r = @z)], 1)", "v.0[1].r"),
+        (
+            "",
+            "[2](i32, [1]REF)",
+            "[(1, [@y]), (2, [@z])]",
+            "v[1].1[0]",
+        ),
+        (
+            "var [1]H a = [H(r = @y)];",
+            "(i32, []mut H)",
+            "(1, @a)",
+            "v.1[0].r",
+        ),
+    ];
+    // The parameters of `f`, what comes before the call, and its arguments.
+    // `T` is the type, `S` and `ARG` those of the other argument.
+    let ways = [
+        ("&mut T p, S s", "", "@v, ARG"),
+        ("&mut &mut T p, S s", "var &mut T m = @v;", "@m, ARG"),
+        ("(&mut T, S) p", "", "(@v, ARG)"),
+        ("(i32, &mut T) p, S s", "", "(1, @v), ARG"),
+        ("[1]&mut T p, S s", "", "[@v], ARG"),
+        ("[1]&mut &mut T p, S s", "var &mut T m = @v;", "[@m], ARG"),
+    ];
+    for reference in ["&i32", "&mut i32"] {
+        for (before, ty, value, read) in types {
+            for (params, setup, args) in ways {
+                let program = |other: &str, arg: &str| {
+                    let items = format!(
+                        "struct H {{ REF r; }} struct N {{ i32 k; H h; }} fn f({params}) {{}}"
+                    );
+                    let body = format!(
+                        "var i32 x = 1; var i32 y = 2; var i32 z = 3; var i32 w = 4; {before} \
+                         var T v = {value}; {setup} f({args}); x = 5; use_i({read});"
+                    );
+                    main_with(&items, &body)
+                        .replace("(S s", "(OTHER s")
+                        .replace(", S", ", OTHER")
+                        .replace("ARG", arg)
+                        .replace("&mut T", &format!("&mut {ty}"))
+                        .replace("var T", &format!("var {ty}"))
+                        .replace("OTHER", other)
+                        .replace("REF", reference)
+                };
+                for mode in [BorrowMode::Places, BorrowMode::Whole] {
+                    let errors = |src: &str| {
+                        let mut program = built_exporting(src, Some("f"));
+                        match analyze_program_with_mode(&mut program, &TARGET, mode) {
+                            Ok(()) => Vec::new(),
+                            Err(errors) => errors
+                                .0
+                                .iter()
+                                .map(|error| error.kind.to_string())
+                                .collect(),
+                        }
+                    };
+                    // Passed in anything but a plain `&mut`, `v` counts as
+                    // borrowed by itself: a known false positive, see the
+                    // roadmap. Any other error is about `x`.
+                    let about_x = |src: &str| {
+                        let mut errors = errors(src);
+                        if !params.starts_with("&mut T") {
+                            errors.retain(|error| !error.starts_with("cannot read `v"));
+                        }
+                        errors
+                    };
+                    let src = program(reference, "@x");
+                    let borrowed = if reference == "&i32" {
+                        "cannot write `x` while it is borrowed"
+                    } else {
+                        "cannot write `x` while it is borrowed exclusively (`&mut`)"
+                    };
+                    assert_eq!(about_x(&src), [borrowed], "{mode:?}: {src}");
+                    // Another variable, and the value of `x`.
+                    for (other, arg) in [(reference, "@w"), ("i32", "x")] {
+                        let src = program(other, arg);
+                        assert_eq!(about_x(&src), [""; 0], "{mode:?}: {src}");
+                    }
+                }
+            }
+        }
+    }
+}
