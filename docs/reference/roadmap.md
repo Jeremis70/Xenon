@@ -38,7 +38,14 @@ This page tracks long-term goals currently listed in project notes.
    results that copy a stored view, `[0 repeat 64]` and `[.. for ..]`,
    lossless `as` with `T.checked` / `T.truncate`, overflow that traps in
    every build with `+%` for wrapping. Done on the `before-enums` branch.
-5. **Enums and `is` narrowing.**
+5. **Enums and `is` narrowing.** Six functions list every `Type`, so they
+   stop compiling when enums are added: `contains_reference` in `types.rs`,
+   `mut_reference_paths`, `reference_leaves`, `leads_to_mut` and
+   `may_receive_references` in `borrowck/places.rs`, and `contains` in
+   `typecheck/items.rs`. Each is a safety decision, not only a compile error
+   to silence: answering "none" for an enum that holds a reference hides
+   that reference from the borrow check, and answering `false` in `contains`
+   accepts a type of infinite size.
 6. **Generics and traits.**
 7. **Comptime.**
    - Remove the platform stopgap: `std.io.platform` is read from
