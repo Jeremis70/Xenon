@@ -243,8 +243,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
 - An integer type wider than 8388608 bits is an error where it is written,
   that names the limit: `u8388609` "is too wide: an integer type has at most
   8388608 bits".
-- `[value repeat n]` whose size in bytes does not fit in `usize` is an
-  error. The size used to wrap around, and the program wrote past the array.
+- A type whose size in bytes does not fit in `isize` is an error where it
+  is written, even behind a reference. The size used to wrap around, and
+  the program wrote past the value.
 - `*`, `*%` and `**` on integers wider than 4096 bits give a warning:
   compiling them can take minutes.
 - A constant overflow says that the result does not fit in its type, and

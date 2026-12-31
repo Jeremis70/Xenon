@@ -3,6 +3,7 @@
 pub mod cast;
 pub mod effects;
 pub mod ids;
+pub mod layout;
 pub mod mir;
 pub mod ops;
 pub mod target;

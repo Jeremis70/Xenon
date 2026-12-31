@@ -218,6 +218,8 @@ pub enum SemanticError {
         count: num_bigint::BigInt,
         span: Span,
     },
+    #[error("`{ty}` is too large: its size in bytes does not fit in `isize`")]
+    TypeTooLarge { ty: Type, span: Span },
     #[error("`repeat` count cannot be negative")]
     NegativeRepeatCount { span: Span },
     #[error("cannot tell the type of this range; write it: `for i32 i in ..`")]
@@ -895,6 +897,7 @@ impl SemanticError {
             | SemanticError::NonIntegerRepeatCount { span, .. }
             | SemanticError::NegativeRepeatCount { span }
             | SemanticError::ArrayTooLong { span, .. }
+            | SemanticError::TypeTooLarge { span, .. }
             | SemanticError::RangeTypeUnknown { span }
             | SemanticError::NonIntegerRange { span, .. }
             | SemanticError::ZeroRangeStep { span }
