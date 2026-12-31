@@ -1420,6 +1420,33 @@ fn run_status(src: &str) -> std::process::ExitStatus {
     status
 }
 
+/// An array whose size in bytes wraps around `usize` would be given a few
+/// bytes, or none, and be written past them.
+#[cfg(feature = "llvm-backend")]
+#[test]
+fn an_array_larger_than_usize_is_refused() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("prog.xe");
+    // 2^31 * 2^31 * 4 bytes: 2^64, which wraps to 0.
+    std::fs::write(
+        &path,
+        "#[entry] fn main() -> u8 {
+             var [2147483648][2147483648][4]u8 a =
+                 [[[0 repeat 4] repeat 2147483648] repeat 2147483648];
+             return a[1][0][1];
+         }",
+    )
+    .expect("write");
+    xenonc()
+        .args(["compile", path.to_str().expect("utf8 path"), "--out-dir"])
+        .arg(dir.path())
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains(
+            "the size of `[2147483648][2147483648][4]u8` in bytes does not fit in `usize`",
+        ));
+}
+
 /// Compiles `src` with the extra `compile` arguments `args` and runs the
 /// resulting binary, returning how it ended.
 #[cfg(feature = "llvm-backend")]
