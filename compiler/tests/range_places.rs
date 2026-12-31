@@ -556,6 +556,53 @@ fn a_range_compared_inside_an_address_needs_its_direction() {
     }
 }
 
+/// `@` of something reached through a range takes no slice of that range,
+/// which needs its direction as it does without the `@`.
+#[test]
+fn a_range_an_address_goes_through_needs_its_direction() {
+    let program = |range: &str, address: &str, rest: &str, ty: &str| {
+        format!(
+            "struct S {{ i32 x; (i32, [3]i32) t; [3]i32 a; }} \
+             fn f([]S s, usize k) {{ let {ty} q = {address}s[{range}]{rest}; }}"
+        )
+    };
+    for (rest, ty) in [
+        ("[0]", "S"),
+        ("[0].x", "i32"),
+        ("[0].t.0", "i32"),
+        ("[0].t.1[k]", "i32"),
+        ("[0].a[1]", "i32"),
+        ("[0 to k][0]", "S"),
+        ("[0 to k][0].a[1]", "i32"),
+    ] {
+        let reference = format!("&{ty}");
+        for range in ["k to 0", "last - 1 to k"] {
+            for (address, ty) in [("@", reference.as_str()), ("", ty)] {
+                assert_error_at(
+                    &program(range, address, rest, ty),
+                    "these bounds don't show which way the range runs: write `by -1` after them \
+                     to run down, or `by 1` to run up",
+                    range,
+                );
+            }
+        }
+        for range in ["k to 0 by 1", "0 to k"] {
+            assert_checks(&program(range, "@", rest, &reference));
+        }
+    }
+    // A slice of what a range leads to: the last range is the slice.
+    for (rest, ty) in [("[0].a[k to 0]", "[]i32"), ("[0 to k]", "[]S")] {
+        assert_error_at(
+            &program("k to 0", "@", rest, ty),
+            "these bounds don't show which way the range runs: write `by -1` after them to run \
+             down, or `by 1` to run up",
+            "k to 0",
+        );
+        assert_checks(&program("k to 0 by 1", "@", rest, ty));
+    }
+    assert_checks(&program("k to 0", "@", "", "[]S"));
+}
+
 #[test]
 fn a_constant_negative_bound_down_suggests_to_0() {
     for base in ["[]i32", "[3]i32"] {
