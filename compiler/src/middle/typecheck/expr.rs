@@ -32,7 +32,17 @@ pub(super) enum Access {
 impl FnCtxt<'_, '_> {
     /// Checks the `base` of an element or member access, following every
     /// reference to the aggregate or struct it leads to.
+    ///
+    /// `@` takes what is reached through the base, not the base: a range in
+    /// it is no slice.
     pub(super) fn check_base(&mut self, base: &ast::Expr, access: Access) -> SemanticResult<Expr> {
+        let slicing = std::mem::replace(&mut self.slicing, false);
+        let checked = self.check_base_inner(base, access);
+        self.slicing = slicing;
+        checked
+    }
+
+    fn check_base_inner(&mut self, base: &ast::Expr, access: Access) -> SemanticResult<Expr> {
         // A range of elements is no value, but its elements can be reached:
         // `a[1 until 3][0]` reads `a[1]`.
         if let Ast::Index {

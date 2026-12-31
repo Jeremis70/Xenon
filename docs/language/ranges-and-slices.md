@@ -63,7 +63,9 @@ until n` does nothing when `n` is zero or negative. Write `by -1` to count
 down between two runtime bounds.
 
 A slice, `@a[i until j]`, always runs up: it never needs a `by`, and a
-range that shows it runs down is an error.
+range that shows it runs down is an error. That is the range `@` takes: in
+`@a[i to j][0]`, `@` takes the address of an element, so `i to j` follows
+the rule above.
 
 A range never leaves its type: `for u8 i in 0 to 255` visits every `u8`
 without overflowing, and a step stops at the last value it can reach

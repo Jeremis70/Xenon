@@ -662,8 +662,9 @@ struct FnCtxt<'g, 'a> {
     /// Whether the indices of an index list are being checked: `last` in
     /// them reads the length of their base again, see [`LastOf::Length`].
     index_list: bool,
-    /// Whether the place being checked is the operand of an `@`: a range in
-    /// it is a slice, which only runs up.
+    /// Whether the place being checked is the operand of an `@`: a range is
+    /// then a slice, which only runs up. Not so for a range the operand
+    /// goes through, as in `@a[i to j][0]`.
     slicing: bool,
     /// The parts of the arguments of the calls being resolved that have a
     /// type of their own, typed once: by the address of their syntax, and

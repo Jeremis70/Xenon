@@ -254,7 +254,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   an end that is neither a literal, a bare `last` nor `last` and a
   constant (`a[last - 1 to k]`). `a[last - 1 to last - 3]` and `a[last to
   last - 2]` now run down; they used to trap. `a[last - 3 to last - 1]`
-  still runs up. Slices always run up and never need a `by`.
+  still runs up. Slices always run up and never need a `by`; a range that
+  `@` only goes through, as in `@a[k to 0][0]`, is no slice and does.
 - In a `for` range with two literal bounds, a `by` against their
   direction is an error naming the fix: `for u8 i in 10 to 0 by 2` gives
   "this range runs down, but its step is positive: write `by -2`". Such a
