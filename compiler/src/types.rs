@@ -428,7 +428,20 @@ impl Type {
                 memo.insert(struct_ty.id, found);
                 found
             }
-            _ => false,
+            // Every type is listed: the borrow check records no loan in a
+            // type said to hold no reference, so a new one must be decided.
+            Type::Int(_)
+            | Type::UInt(_)
+            | Type::USize
+            | Type::ISize
+            | Type::Float16
+            | Type::BFloat16
+            | Type::Float32
+            | Type::Float64
+            | Type::Float128
+            | Type::Bool
+            | Type::Pointer(..)
+            | Type::Text => false,
         }
     }
 

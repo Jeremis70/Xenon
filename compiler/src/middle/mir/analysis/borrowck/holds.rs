@@ -338,6 +338,14 @@ impl Cx<'_> {
             .is_some_and(|ty| ty.contains_reference(self.structs))
     }
 
+    /// Whether the part of `local` at `path` can hold a reference, as far
+    /// as its type is known.
+    fn may_hold_at(&self, local: Local, path: &[Elem]) -> bool {
+        let ty = &self.body.local_decls()[local].ty;
+        super::places::path_ty(ty, path, self.structs)
+            .is_none_or(|ty| ty.contains_reference(self.structs))
+    }
+
     /// `path` as the state records it: the empty path in
     /// [`BorrowMode::Whole`], where a value is one part.
     pub fn key(&self, path: &[Elem]) -> Path {
@@ -792,13 +800,16 @@ impl Cx<'_> {
 
     /// Adds `value`, the tree of a value stored at `below` in whatever the
     /// loans `into` point into, to that memory: through a deep loan, at the
-    /// root of each part it may point into.
+    /// root of each part it may point into. Memory whose type holds no
+    /// reference is left as it is: `into` may reach an `i32` through a
+    /// `&mut &mut i32`, but no reference is stored there.
     pub fn store(&self, holds: &mut Holds, into: &LoanSet, below: &[Elem], value: &Tree) {
         if value.is_empty() {
             return;
         }
         for (memory, deep) in self.memories(holds, into, true) {
             match memory {
+                Memory::Local(local, path) if !self.may_hold_at(local, &path) => {}
                 Memory::Local(local, path) if deep => {
                     holds.add(local, path, flat(value));
                 }

@@ -518,3 +518,78 @@ fn a_mut_returned_by_a_call_is_exclusive_behind_a_reference() {
         rejects(&src, "borrowed exclusively (`&mut`)");
     }
 }
+
+// ── What an exported function may store, and where ──────────────────────────
+
+/// By its signature, `f` may move the `&mut` stored in `m` within what `r`
+/// reaches: `m`, and the `i32` or elements `m` points to. Those hold no
+/// reference, so they were not given the loan of themselves that made any
+/// read of them an error once `m` was gone.
+#[test]
+fn a_call_stores_nothing_where_no_reference_fits() {
+    for (param, body) in [
+        (
+            "&mut &mut i32",
+            "var &mut i32 m = @x; f(@m); use_i(x); x = x + 1;",
+        ),
+        (
+            "&mut &mut i32",
+            "var &mut i32 m = @x; f(@m); let &mut i32 n = @x; n = 3; use_i(x);",
+        ),
+        ("&mut M", "var M m = M(r = @x); f(@m); use_i(x);"),
+        (
+            "&mut []mut i32",
+            "var [3]i32 a = [1, 2, 3]; var []mut i32 m = @a; f(@m); a[0] = 5; use_i(a[0]);",
+        ),
+    ] {
+        let src = main_with(
+            &format!("fn f({param} r) {{}}"),
+            &format!("var i32 x = 1; {body}"),
+        );
+        for mode in [BorrowMode::Places, BorrowMode::Whole] {
+            let mut program = built_exporting(&src, Some("f"));
+            let checked = analyze_program_with_mode(&mut program, &TARGET, mode);
+            assert!(checked.is_ok(), "rejected in {mode:?}: {checked:?}\n{src}");
+        }
+    }
+}
+
+/// Where a reference fits, what `f` may store there is still counted: from
+/// another argument, from the same one, and from one passed by value.
+#[test]
+fn a_call_stores_wherever_a_reference_fits() {
+    for (param, body) in [
+        (
+            "&mut &i32 r, &i32 s",
+            "var &i32 v = @y; f(@v, @x); x = 5; use_i(v);",
+        ),
+        (
+            "&mut &mut i32 r, &mut i32 s",
+            "var &mut i32 v = @y; f(@v, @x); x = 5; use_i(v);",
+        ),
+        (
+            "&mut S2 r",
+            "var S2 s = S2(w = V(r = @y), v = V(r = @x)); f(@s); s.v.r = @y; x = 5; use_v(s.w);",
+        ),
+        (
+            "&mut &mut C r, &i32 s",
+            "var C c = C(cur = @y); var &mut C v = @c; f(@v, @x); x = 5; use_i(c.cur);",
+        ),
+        // A reference in a struct, in an array, in a tuple.
+        (
+            "&mut &mut ([2]V, i32) r, &i32 s",
+            "var ([2]V, i32) p = ([V(r = @y), V(r = @y)], 1); var &mut ([2]V, i32) v = @p; \
+             f(@v, @x); x = 5; use_v(p.0[1]);",
+        ),
+        (
+            "(&mut &i32, &i32) r",
+            "var &i32 v = @y; f((@v, @x)); x = 5; use_i(v);",
+        ),
+    ] {
+        let src = main_with(
+            &format!("fn f({param}) {{}}"),
+            &format!("var i32 x = 1; var i32 y = 2; {body}"),
+        );
+        rejects_exporting(&src, Some("f"), "cannot write `x`");
+    }
+}
