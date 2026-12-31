@@ -102,11 +102,6 @@ and a named function for the rest: one that traps, and one that rounds.
 
 ## Small fixes
 
-- **Overflow intrinsics for unsigned `+` and `-`.** They are checked by
-  redoing them at twice the width, since `with.overflow` made a sieve 30%
-  slower with LLVM 18. LLVM 23 says otherwise: with the intrinsics, a sieve
-  over a slice runs 11% faster and a small one 24%, Collatz on `u64` 15%,
-  and a `u32` dot product 43%; swapping the ends of an array is 11% slower.
 - **An interrupted build leaves its temporary folder.** The object file it
   links is in a folder deleted at the end, which Ctrl-C skips.
 - **`--out-dir` must already exist.** `xenonc compile main.xe --out-dir
@@ -125,6 +120,8 @@ and a named function for the rest: one that traps, and one that rounds.
   borrows `a[_]` with a runtime index, and the reference stored through
   `out` stays live, so the next iteration's borrow conflicts with it,
   though it is another element. A local instead of `out` works.
+  `[y for &mut i32 y in a]` is refused for the same reason: the array
+  being built keeps each `y`.
 - **Sub-ranges in summaries.** A function returning `@p[0 until 4]` is
   summarized as returning part of all of `p` (`[_]`), so the caller cannot
   touch `p[4]` while the result is used. Summaries could keep constant
