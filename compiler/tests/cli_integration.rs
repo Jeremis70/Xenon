@@ -3955,9 +3955,8 @@ fn a_count_is_what_the_program_computes() {
     assert_eq!(compile_and_run_with(&src, &["-O", "0"]), 7);
 }
 
-/// The last results that fit and the first that don't, for every way the
-/// check is computed: `with.overflow` intrinsics for `*` and signed types,
-/// a wider integer for unsigned `+` and `-`.
+/// The last results that fit and the first that don't, at widths LLVM has
+/// instructions for and others.
 #[cfg(feature = "llvm-backend")]
 #[test]
 fn overflow_is_found_at_the_edges_of_each_type() {

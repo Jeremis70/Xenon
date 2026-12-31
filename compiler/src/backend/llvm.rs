@@ -38,7 +38,7 @@ use crate::middle::mir::{
     TerminatorKind, UnOp,
 };
 use crate::middle::target::TargetSpec;
-use crate::types::{MAX_INT_WIDTH, StructId, StructTable, Type};
+use crate::types::{StructId, StructTable, Type};
 
 /// Native LLVM backend.
 #[derive(Debug, Default, Clone, Copy)]
@@ -663,7 +663,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 let lhs = self.operand(lhs, body)?.into_int_value();
                 let rhs = self.operand(rhs, body)?.into_int_value();
                 let (result, overflows) = self.overflows(*op, lhs, rhs, &ty)?;
-                self.computed.set(result.map(|result| Computed {
+                self.computed.set(Some(Computed {
                     op: *op,
                     operands: (**operands).clone(),
                     result,
@@ -860,29 +860,23 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         value.map_err(llvm_error("binary operation"))
     }
 
-    /// Whether `op` overflows the integer type `ty`, and its wrapped result
-    /// if that was computed on the way.
-    ///
-    /// LLVM's `with.overflow` intrinsics do both, for `*` and signed `+`
-    /// and `-`. Unsigned `+` and `-` are redone at twice the width instead:
-    /// with the intrinsics, a sieve ran 30% slower on LLVM 18. (LLVM 23 no
-    /// longer shows it: see the roadmap.)
+    /// The wrapped result of `op` on the integer type `ty`, and whether it
+    /// overflows: LLVM's `with.overflow` intrinsics give both.
     fn overflows(
         &self,
         op: BinOp,
         lhs: IntValue<'ctx>,
         rhs: IntValue<'ctx>,
         ty: &Type,
-    ) -> Result<(Option<IntValue<'ctx>>, IntValue<'ctx>), BackendError> {
+    ) -> Result<(IntValue<'ctx>, IntValue<'ctx>), BackendError> {
         let signed = ty.is_signed_integer();
         let name = match (op, signed) {
             (BinOp::Add, true) => "llvm.sadd.with.overflow",
+            (BinOp::Add, false) => "llvm.uadd.with.overflow",
             (BinOp::Sub, true) => "llvm.ssub.with.overflow",
+            (BinOp::Sub, false) => "llvm.usub.with.overflow",
             (BinOp::Mul, true) => "llvm.smul.with.overflow",
             (BinOp::Mul, false) => "llvm.umul.with.overflow",
-            (BinOp::Add | BinOp::Sub, false) => {
-                return Ok((None, self.unsigned_overflows(op, lhs, rhs)?));
-            }
             _ => return Err(invalid_mir(format!("overflow check for {op:?}"))),
         };
         let intrinsic = Intrinsic::find(name)
@@ -902,51 +896,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
                 .map(BasicValueEnum::into_int_value)
                 .map_err(llvm_error("checked result"))
         };
-        Ok((Some(part(0, "result")?), part(1, "overflow")?))
-    }
-
-    /// Whether the unsigned `lhs + rhs` or `lhs - rhs` overflows: the
-    /// operation is redone at twice the width and compared with the
-    /// narrowed result. Without an integer that wide, the wrapped sum is
-    /// compared with an operand.
-    fn unsigned_overflows(
-        &self,
-        op: BinOp,
-        lhs: IntValue<'ctx>,
-        rhs: IntValue<'ctx>,
-    ) -> Result<IntValue<'ctx>, BackendError> {
-        let builder = &self.builder;
-        let compute = |lhs, rhs| {
-            if op == BinOp::Add {
-                builder.build_int_add(lhs, rhs, "overflow.add")
-            } else {
-                builder.build_int_sub(lhs, rhs, "overflow.sub")
-            }
-            .map_err(llvm_error("overflow operation"))
-        };
-        let compare = |predicate, lhs, rhs| {
-            builder
-                .build_int_compare(predicate, lhs, rhs, "overflow")
-                .map_err(llvm_error("overflow comparison"))
-        };
-        let width = lhs.get_type().get_bit_width();
-        if width > MAX_INT_WIDTH / 2 {
-            return match op {
-                BinOp::Add => compare(IntPredicate::ULT, compute(lhs, rhs)?, lhs),
-                _ => compare(IntPredicate::ULT, lhs, rhs),
-            };
-        }
-        let wide_type = self.int_type(width * 2)?;
-        let extend = |value| {
-            builder
-                .build_int_z_extend(value, wide_type, "overflow.extend")
-                .map_err(llvm_error("overflow operand extension"))
-        };
-        let wide_result = compute(extend(lhs)?, extend(rhs)?)?;
-        let narrowed = builder
-            .build_int_truncate(wide_result, lhs.get_type(), "overflow.narrow")
-            .map_err(llvm_error("overflow truncation"))?;
-        compare(IntPredicate::NE, wide_result, extend(narrowed)?)
+        Ok((part(0, "result")?, part(1, "overflow")?))
     }
 
     /// The raw conversion of `value` from `source` to `target`; the

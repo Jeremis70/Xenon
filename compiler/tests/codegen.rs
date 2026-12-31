@@ -753,9 +753,11 @@ fn optimized_ir(source: &str) -> String {
 }
 
 /// The body of the function `name` in `ir`, from its `define` line to its
-/// closing brace, with the name replaced by `f` and every value and block
-/// renamed in order of appearance: LLVM numbers the names it invents
-/// across the whole module, so equal code can differ in them.
+/// closing brace, with the name replaced by `f`, its blocks in the order
+/// branches reach them from the entry, and every value and block renamed in
+/// order of appearance: LLVM numbers the names it invents across the whole
+/// module, and places blocks as it made them, so equal code can differ in
+/// both.
 fn function_body(ir: &str, name: &str) -> String {
     let marker = if ir.contains(&format!("@xe.app.{name}(")) {
         format!("@xe.app.{name}(")
@@ -775,21 +777,41 @@ fn function_body(ir: &str, name: &str) -> String {
     // comment, and referred to as `%name`. Spelling definitions like
     // references renames both alike, so a branch still leads to the same
     // block after renaming.
-    let body = body
-        .iter()
-        .map(|line| match line.split_once(':') {
+    let mut blocks: Vec<(String, Vec<&str>)> = Vec::new();
+    for line in &body[1..] {
+        match line.split_once(':') {
             Some((label, rest))
                 if !label.is_empty()
                     && !label.starts_with(' ')
                     && (rest.trim().is_empty() || rest.trim_start().starts_with("; preds")) =>
             {
-                format!("%{label}:")
+                blocks.push((format!("%{label}"), Vec::new()));
             }
-            _ => (*line).to_owned(),
-        })
-        .collect::<Vec<_>>()
-        .join("\n")
-        .replace(&marker, "@f(");
+            _ if line.trim().is_empty() => {}
+            _ => blocks.last_mut().expect("a labelled entry").1.push(line),
+        }
+    }
+    let mut ordered = vec![body[0].to_owned()];
+    let mut pending = vec![blocks[0].0.clone()];
+    while let Some(label) = pending.pop() {
+        // Each block once, the first target of a branch before the others.
+        let Some(at) = blocks.iter().position(|(name, _)| *name == label) else {
+            continue;
+        };
+        let (_, lines) = blocks.remove(at);
+        ordered.push(format!("{label}:"));
+        ordered.extend(lines.iter().map(|line| (*line).to_owned()));
+        let targets = lines.iter().flat_map(|line| line.split("label ").skip(1));
+        let targets: Vec<String> = targets
+            .map(|target| {
+                let end = target.find([',', ' ', ']']).unwrap_or(target.len());
+                target[..end].to_owned()
+            })
+            .collect();
+        pending.extend(targets.into_iter().rev());
+    }
+    assert!(blocks.is_empty(), "blocks no branch reaches: {blocks:?}");
+    let body = ordered.join("\n").replace(&marker, "@f(");
 
     let mut names: Vec<&str> = Vec::new();
     let mut renamed = String::with_capacity(body.len());
@@ -892,6 +914,13 @@ zero:                                             ; preds = %entry
 }
 ";
     assert_ne!(function_body(ir, "a"), function_body(ir, "b"));
+    // Where a block is written does not matter.
+    let (before, zero) = ir.split_once("zero:").expect("two blocks");
+    let (zero, after) = zero.split_once("}\n").expect("the end of `a`");
+    let (head, one) = before.split_once("one:").expect("two blocks");
+    let moved = format!("{head}zero:{zero}\none:{one}}}\n{after}");
+    assert_ne!(moved, ir);
+    assert_eq!(function_body(ir, "a"), function_body(&moved, "a"));
 }
 
 /// A `usize` counter costs nothing over a hand-written one, which hands out
@@ -1096,8 +1125,8 @@ fn a_large_array_in_a_repeated_value_is_filled() {
     }
 }
 
-/// `*` and signed `+` and `-` are checked by LLVM's intrinsics, which give
-/// the result too: nothing is computed twice.
+/// `+`, `-` and `*` are checked by LLVM's intrinsics, which give the result
+/// too: nothing is computed twice, at any width.
 #[test]
 fn overflow_intrinsics_give_the_result() {
     for (ty, expr, intrinsic, plain) in [
@@ -1106,6 +1135,44 @@ fn overflow_intrinsics_give_the_result() {
         ("i32", "a + b", "llvm.sadd.with.overflow.i32", " add "),
         ("i10", "a - b", "llvm.ssub.with.overflow.i10", " sub "),
         ("i32", "-a", "llvm.ssub.with.overflow.i32", " sub "),
+        ("u64", "a + b", "llvm.uadd.with.overflow.i64", " add "),
+        ("u10", "a - b", "llvm.usub.with.overflow.i10", " sub "),
+        (
+            "u8388607",
+            "a + b",
+            "llvm.uadd.with.overflow.i8388607",
+            " add ",
+        ),
+        (
+            "u8388607",
+            "a - b",
+            "llvm.usub.with.overflow.i8388607",
+            " sub ",
+        ),
+        (
+            "u8388608",
+            "a + b",
+            "llvm.uadd.with.overflow.i8388608",
+            " add ",
+        ),
+        (
+            "u8388608",
+            "a - b",
+            "llvm.usub.with.overflow.i8388608",
+            " sub ",
+        ),
+        (
+            "i8388608",
+            "a + b",
+            "llvm.sadd.with.overflow.i8388608",
+            " add ",
+        ),
+        (
+            "i8388608",
+            "a - b",
+            "llvm.ssub.with.overflow.i8388608",
+            " sub ",
+        ),
     ] {
         let ir = ir_for(&format!(
             "fn f({ty} a, {ty} b) -> {ty} {{ return {expr}; }}"
@@ -1114,9 +1181,4 @@ fn overflow_intrinsics_give_the_result() {
         assert!(body.contains(intrinsic), "{ty} {expr}: {body}");
         assert!(!body.contains(plain), "{ty} {expr}: {body}");
     }
-    let ir = ir_for("fn f(u64 a, u64 b) -> u64 { return a + b - b; }");
-    assert!(!ir.contains("with.overflow"), "{ir}");
-    // No integer is twice as wide as these.
-    let ir = ir_for("fn f(u8388608 a, u8388608 b) -> u8388608 { return a + b - b; }");
-    assert_eq!(ir.matches("icmp ult i8388608").count(), 2, "{ir}");
 }
