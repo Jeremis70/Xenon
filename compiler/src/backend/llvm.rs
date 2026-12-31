@@ -1362,7 +1362,16 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         let ty = self.llvm_type(&constant.ty)?;
         let layout = self.module.get_data_layout();
         let layout = inkwell::targets::TargetData::create(&layout.as_str().to_string_lossy());
-        let bytes = layout.get_abi_size(&ty);
+        let bytes = layout
+            .get_abi_size(&self.llvm_type(&elem.ty)?)
+            .checked_mul(len.into())
+            .filter(|bytes| *bytes <= u64::MAX >> (64 - self.target.pointer_width()))
+            .ok_or_else(|| {
+                unsupported(format!(
+                    "the size of `{}` in bytes does not fit in `usize`",
+                    constant.ty
+                ))
+            })?;
         if bytes == 0 {
             return Ok(());
         }
