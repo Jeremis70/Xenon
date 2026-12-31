@@ -453,7 +453,21 @@ impl<'a> StructItems<'a> {
                         .any(|field| self.contains(&field.ty, target, visited))
                 })
             }
-            _ => false,
+            Type::Struct(_)
+            | Type::Reference(..)
+            | Type::Elements(_)
+            | Type::Int(_)
+            | Type::UInt(_)
+            | Type::USize
+            | Type::ISize
+            | Type::Float16
+            | Type::BFloat16
+            | Type::Float32
+            | Type::Float64
+            | Type::Float128
+            | Type::Bool
+            | Type::Pointer(..)
+            | Type::Text => false,
         }
     }
 

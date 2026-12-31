@@ -338,7 +338,20 @@ pub(super) fn mut_reference_paths(ty: &Type, structs: &StructTable) -> Vec<Vec<E
             })
             .collect(),
         // A struct cannot contain itself by value, so this terminates.
-        _ => Vec::new(),
+        Type::Reference(..)
+        | Type::Array(..)
+        | Type::Int(_)
+        | Type::UInt(_)
+        | Type::USize
+        | Type::ISize
+        | Type::Float16
+        | Type::BFloat16
+        | Type::Float32
+        | Type::Float64
+        | Type::Float128
+        | Type::Bool
+        | Type::Pointer(..)
+        | Type::Text => Vec::new(),
     }
 }
 
@@ -374,7 +387,22 @@ pub(super) fn reference_leaves(ty: &Type, structs: &StructTable) -> Option<Vec<R
                     path.pop();
                 }
             }
-            _ => leaves.push(ReferenceLeaf {
+            // Only a type that holds a reference gets here.
+            Type::Reference(..)
+            | Type::Array(..)
+            | Type::Elements(_)
+            | Type::Int(_)
+            | Type::UInt(_)
+            | Type::USize
+            | Type::ISize
+            | Type::Float16
+            | Type::BFloat16
+            | Type::Float32
+            | Type::Float64
+            | Type::Float128
+            | Type::Bool
+            | Type::Pointer(..)
+            | Type::Text => leaves.push(ReferenceLeaf {
                 path: path.clone(),
                 shared_view: matches!(ty, Type::Reference(inner, mutability)
                     if !mutability.is_mut() && !leads_to_mut(inner, structs, &mut BTreeSet::new())),
@@ -402,7 +430,18 @@ fn leads_to_mut(ty: &Type, structs: &StructTable, seen: &mut BTreeSet<StructId>)
             .unwrap_or_default()
             .iter()
             .any(|field| leads_to_mut(field, structs, seen)),
-        _ => false,
+        Type::Int(_)
+        | Type::UInt(_)
+        | Type::USize
+        | Type::ISize
+        | Type::Float16
+        | Type::BFloat16
+        | Type::Float32
+        | Type::Float64
+        | Type::Float128
+        | Type::Bool
+        | Type::Pointer(..)
+        | Type::Text => false,
     }
 }
 
@@ -423,7 +462,18 @@ pub(super) fn may_receive_references(ty: &Type, structs: &StructTable) -> bool {
             .unwrap_or_default()
             .iter()
             .any(|field| may_receive_references(field, structs)),
-        _ => false,
+        Type::Int(_)
+        | Type::UInt(_)
+        | Type::USize
+        | Type::ISize
+        | Type::Float16
+        | Type::BFloat16
+        | Type::Float32
+        | Type::Float64
+        | Type::Float128
+        | Type::Bool
+        | Type::Pointer(..)
+        | Type::Text => false,
     }
 }
 
