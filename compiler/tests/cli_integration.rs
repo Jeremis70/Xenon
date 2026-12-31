@@ -1420,31 +1420,21 @@ fn run_status(src: &str) -> std::process::ExitStatus {
     status
 }
 
-/// An array whose size in bytes wraps around `usize` would be given a few
-/// bytes, or none, and be written past them.
+/// Compiling a type of the largest size, 2^63 - 1 bytes, costs nothing
+/// where it is only behind a reference.
 #[cfg(feature = "llvm-backend")]
 #[test]
-fn an_array_larger_than_usize_is_refused() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("prog.xe");
-    // 2^31 * 2^31 * 4 bytes: 2^64, which wraps to 0.
-    std::fs::write(
-        &path,
-        "#[entry] fn main() -> u8 {
-             var [2147483648][2147483648][4]u8 a =
-                 [[[0 repeat 4] repeat 2147483648] repeat 2147483648];
-             return a[1][0][1];
-         }",
-    )
-    .expect("write");
-    xenonc()
-        .args(["compile", path.to_str().expect("utf8 path"), "--out-dir"])
-        .arg(dir.path())
-        .assert()
-        .failure()
-        .stderr(predicates::str::contains(
-            "the size of `[2147483648][2147483648][4]u8` in bytes does not fit in `usize`",
-        ));
+fn a_type_of_the_largest_size_compiles_behind_a_reference() {
+    let source = "struct Most { [2281422937][4042815511]u8 a; }
+         fn read(&Most m, usize i) -> u8 { return m.a[0][i]; }
+         #[entry] fn main() -> u8 {
+             let [8]u8 bytes = [0, 1, 2, 3, 4, 5, 6, 7];
+             let *[8]u8 p = @bytes;
+             let *Most m = p as usize as *Most;
+             let &Most r = @*m;
+             return read(r, 7);
+         }";
+    assert_eq!(compile_and_run(source), 7);
 }
 
 /// Compiles `src` with the extra `compile` arguments `args` and runs the

@@ -31,6 +31,7 @@
 //! - `literal`: classification of untyped literal expressions;
 //! - `expr`: expressions and places;
 //! - `operator`: unary, binary, and compound-assignment operators;
+//! - `size`: refuses types too large for `isize`;
 //! - `stmt`: statements, blocks, and loops;
 //! - `tuple`: tuple expressions, element access, destructuring `let`,
 //!   parallel assignment, and bare `return`.
@@ -50,6 +51,7 @@ mod place;
 mod range_place;
 mod resolve;
 mod scope;
+mod size;
 mod stmt;
 mod structs;
 mod tuple;
@@ -61,6 +63,7 @@ use crate::frontend::ast;
 use crate::frontend::modules::{ModuleId, ModuleTree};
 use crate::index::IndexVec;
 use crate::middle::ids::{BindingId, DefId};
+use crate::middle::layout::Layouts;
 use crate::middle::ops::BinOp;
 use crate::middle::target::TargetSpec;
 use crate::middle::thir::visit::{Visitor, walk_expr, walk_stmt};
@@ -106,7 +109,9 @@ pub fn check_modules(
     let globals = GlobalCtxt::collect(tree, std_exports, target)?;
     let mut functions = IndexVec::with_capacity(globals.items.len());
     for def_id in globals.items.indices() {
-        functions.push(FnCtxt::new(&globals, def_id).check_function()?);
+        let function = FnCtxt::new(&globals, def_id).check_function()?;
+        size::check_expressions(&globals.layouts, &function)?;
+        functions.push(function);
     }
     let mut warnings = globals.resolver.unused_imports();
     let mut wide = WideProducts {
@@ -414,6 +419,7 @@ struct GlobalCtxt<'a> {
     /// The function marked `#[entry]` in the entry file, if any.
     entry: Option<DefId>,
     structs: StructItems<'a>,
+    layouts: Layouts,
     /// Every function, free or member of an `impl`.
     items: IndexVec<DefId, FnItem<'a>>,
     /// The functions other packages see.
@@ -438,16 +444,20 @@ impl<'a> GlobalCtxt<'a> {
         resolver.build_apis()?;
         resolver.build_scopes()?;
         structs.define_all(&resolver)?;
+        let layouts = Layouts::new(*target, &structs.table);
+        structs.check_sizes(&layouts)?;
         structs.collect_members(&resolver, &mut items)?;
+        let resolve = |module: ModuleId, ty: &ast::TypeExpr| -> SemanticResult<Type> {
+            let resolved = structs.resolve(&resolver, module, ty)?;
+            size::check_written(&layouts, ty, &resolved)?;
+            Ok(resolved)
+        };
         let mut signatures: IndexVec<DefId, Signature> = IndexVec::with_capacity(items.len());
         let mut entry: Option<DefId> = None;
         for function in items.iter() {
             let module = function.module;
             let resolve_all = |bindings: &[ast::Binding]| -> SemanticResult<Vec<Type>> {
-                bindings
-                    .iter()
-                    .map(|b| structs.resolve(&resolver, module, &b.ty))
-                    .collect()
+                bindings.iter().map(|b| resolve(module, &b.ty)).collect()
             };
             // A method receives the value it is called on first.
             let mut params = Vec::with_capacity(function.params.len() + 1);
@@ -456,7 +466,7 @@ impl<'a> GlobalCtxt<'a> {
             }
             params.extend(resolve_all(function.params)?);
             let results = match function.property_ty {
-                Some(ty) => vec![structs.resolve(&resolver, module, ty)?],
+                Some(ty) => vec![resolve(module, ty)?],
                 None => resolve_all(function.returns)?,
             };
             if function.is_extern {
@@ -470,13 +480,18 @@ impl<'a> GlobalCtxt<'a> {
                 };
                 validate_extern_type(&return_ty, true, function.span)?;
             }
+            let return_ty = match results.as_slice() {
+                [] => Type::unit(),
+                [single] => single.clone(),
+                results => Type::Tuple(results.to_vec()),
+            };
+            // Several results are one tuple, which is not written.
+            if let [first, .., last] = function.returns {
+                size::check_size(&layouts, &return_ty, first.ty.span.to(last.ty.span))?;
+            }
             let def_id = signatures.push(Signature {
                 params,
-                return_ty: match results.as_slice() {
-                    [] => Type::unit(),
-                    [single] => single.clone(),
-                    results => Type::Tuple(results.to_vec()),
-                },
+                return_ty,
                 results,
             });
             // Members are named within their struct, which checked them.
@@ -545,7 +560,7 @@ impl<'a> GlobalCtxt<'a> {
             let resolve_all = |bindings: &[ast::Binding]| -> SemanticResult<Vec<Type>> {
                 bindings
                     .iter()
-                    .map(|b| structs.resolve(&resolver, repeat.module, &b.ty))
+                    .map(|b| resolve(repeat.module, &b.ty))
                     .collect()
             };
             let params = resolve_all(&repeat.function.params)?;
@@ -582,13 +597,16 @@ impl<'a> GlobalCtxt<'a> {
             resolver,
             entry,
             structs,
+            layouts,
             items,
         })
     }
 
     /// Resolves a type written in a file of `module` to the type it names.
     fn resolve(&self, module: ModuleId, ty: &ast::TypeExpr) -> SemanticResult<Type> {
-        self.structs.resolve(&self.resolver, module, ty)
+        let resolved = self.structs.resolve(&self.resolver, module, ty)?;
+        size::check_written(&self.layouts, ty, &resolved)?;
+        Ok(resolved)
     }
 
     /// What `name`, used at `span` in a file of `module`, denotes.

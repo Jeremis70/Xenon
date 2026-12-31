@@ -30,6 +30,8 @@ use crate::backend::contract::{
 use crate::backend::prepare::{Symbols, prepare_program};
 use crate::index::Idx;
 use crate::middle::ids::DefId;
+#[cfg(debug_assertions)]
+use crate::middle::layout::{Layout, Layouts};
 use crate::middle::mir::typing;
 use crate::middle::mir::verify::verify_program;
 use crate::middle::mir::{
@@ -429,6 +431,8 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
 
         self.builder.position_at_end(entry);
         self.local_slots.clear();
+        #[cfg(debug_assertions)]
+        self.check_layouts(body)?;
         for (local, decl) in body.local_decls().iter_enumerated() {
             let slot = self
                 .builder
@@ -1362,16 +1366,7 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         let ty = self.llvm_type(&constant.ty)?;
         let layout = self.module.get_data_layout();
         let layout = inkwell::targets::TargetData::create(&layout.as_str().to_string_lossy());
-        let bytes = layout
-            .get_abi_size(&self.llvm_type(&elem.ty)?)
-            .checked_mul(len.into())
-            .filter(|bytes| *bytes <= u64::MAX >> (64 - self.target.pointer_width()))
-            .ok_or_else(|| {
-                unsupported(format!(
-                    "the size of `{}` in bytes does not fit in `usize`",
-                    constant.ty
-                ))
-            })?;
+        let bytes = layout.get_abi_size(&ty);
         if bytes == 0 {
             return Ok(());
         }
@@ -1759,6 +1754,24 @@ impl<'ctx, 'a> MirCodegen<'ctx, 'a> {
         self.context
             .custom_width_int_type(width)
             .map_err(|error| unsupported(error.to_string()))
+    }
+
+    /// Checks that LLVM lays out the locals of `body` as [`Layouts`] does,
+    /// which the type checker relies on to refuse types that are too large.
+    #[cfg(debug_assertions)]
+    fn check_layouts(&self, body: &Body) -> Result<(), BackendError> {
+        let layouts = Layouts::new(*self.target, &self.structs);
+        let data = self.module.get_data_layout();
+        let data = inkwell::targets::TargetData::create(&data.as_str().to_string_lossy());
+        for decl in body.local_decls().iter() {
+            let ty = self.llvm_type(&decl.ty)?;
+            let llvm = Layout {
+                size: data.get_abi_size(&ty),
+                align: data.get_abi_alignment(&ty).into(),
+            };
+            assert_eq!(layouts.of(&decl.ty), Some(llvm), "layout of `{}`", decl.ty);
+        }
+        Ok(())
     }
 
     fn llvm_type(&self, ty: &Type) -> Result<BasicTypeEnum<'ctx>, BackendError> {

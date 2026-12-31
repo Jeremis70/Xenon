@@ -14,6 +14,7 @@ use crate::frontend::ast;
 use crate::frontend::modules::{ModPath, ModuleId};
 use crate::index::IndexVec;
 use crate::middle::ids::DefId;
+use crate::middle::layout::Layouts;
 
 use super::resolve::{Decl, FnSet, NsEntry, Resolver};
 use crate::source::Span;
@@ -186,6 +187,21 @@ impl<'a> StructItems<'a> {
         }
         for id in self.decls.indices() {
             self.check_not_recursive(id, self.decls[id])?;
+        }
+        Ok(())
+    }
+
+    /// Rejects structs that are too large, and fields of such a type.
+    pub(super) fn check_sizes(&self, layouts: &Layouts) -> SemanticResult<()> {
+        for (id, decl) in self.decls.iter_enumerated() {
+            let fields = &self.table.get(id).expect("the struct was declared").fields;
+            for (field, written) in fields.iter().zip(&decl.fields) {
+                super::size::check_written(layouts, &written.ty, &field.ty)?;
+            }
+            // A field that is itself too large is blamed on its struct.
+            if fields.iter().all(|field| layouts.of(&field.ty).is_some()) {
+                super::size::check_size(layouts, &self.table.ty(id), decl.name_span)?;
+            }
         }
         Ok(())
     }

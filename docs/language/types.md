@@ -20,6 +20,13 @@ comparing or indexing with an unsigned and a signed integer, a `by` step on
 a signed counter, and `T.checked(x)`. At the maximum width there is none,
 and the expression is an error.
 
+## Size of a type
+
+A type whose size in bytes does not fit in `isize` is an error wherever it
+is written, even behind a reference: `[4294967295][4294967295]u8` is too
+large. So is a struct whose fields are too large together, or an
+expression of such a type.
+
 ### Special integer notes (draft)
 
 - `u1` and `i1` are described as equivalent one-bit integer forms.

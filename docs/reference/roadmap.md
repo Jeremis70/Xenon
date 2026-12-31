@@ -107,6 +107,10 @@ and a named function for the rest: one that traps, and one that rounds.
 - **`--out-dir` must already exist.** `xenonc compile main.xe --out-dir
   build` fails with "No such file or directory" when `build` is missing;
   the compiler should create it.
+- **Large values passed by value.** Compiling a by-value `[100000]u8`
+  parameter takes 6 s, and LLVM runs out of memory on a `[4294967295]u8`
+  one: it takes the array apart byte by byte. By reference both take
+  30 ms. Large values should be passed by a hidden reference.
 - **Known panics in code that never runs.** `for i32 i in 0 until 0 { let
   i32 x = 1 / 0; }` is an error that says the division "will panic at
   runtime", which it won't. The same goes for a function never called, and,
