@@ -196,13 +196,10 @@ fn arrays_trap_on_runtime_bounds_failures() {
                  #[entry] fn main()->u8 {{ return access({value}); }}"
             );
             let status = run_status(&source);
-            let trapped = if cfg!(windows) {
-                // Windows reports LLVM's trap as STATUS_ILLEGAL_INSTRUCTION.
-                status.code() == Some(0xC000_001D_u32 as i32)
-            } else {
-                status.code().is_none()
-            };
-            assert!(trapped, "{ty}: {operation} should trap: {status:?}");
+            assert!(
+                trapped(&status),
+                "{ty}: {operation} should trap: {status:?}"
+            );
         }
     }
 }
@@ -431,15 +428,15 @@ fn std_windows_write_buffer_with_stand_ins() {
     );
 }
 
-/// Whether a program ended by LLVM's trap.
+/// Whether a program ended by LLVM's trap: killed by a signal, or on
+/// Windows by STATUS_ILLEGAL_INSTRUCTION. A test that a program traps asks
+/// this, not that its exit code is some other one.
 #[cfg(feature = "llvm-backend")]
 fn trapped(status: &std::process::ExitStatus) -> bool {
-    if cfg!(windows) {
-        // Windows reports LLVM's trap as STATUS_ILLEGAL_INSTRUCTION.
-        status.code() == Some(0xC000_001D_u32 as i32)
-    } else {
-        status.code().is_none()
-    }
+    #[cfg(unix)]
+    return std::os::unix::process::ExitStatusExt::signal(status).is_some();
+    #[cfg(windows)]
+    return status.code() == Some(0xC000_001D_u32 as i32);
 }
 
 /// `s until e` down starts at `e + 1`, which must not wrap to 0 for the
@@ -2210,7 +2207,7 @@ fn lossy_casts_trap_at_runtime() {
         let status = run_status(&format!(
             "#[entry] fn main() -> u8 {{ {call}; return 0; }}\n{helpers}"
         ));
-        assert!(status.code().is_none(), "`{call}` should trap: {status:?}");
+        assert!(trapped(&status), "`{call}` should trap: {status:?}");
     }
     for call in [
         "to_int(-2147483648.0)",
@@ -2818,13 +2815,8 @@ fn with_counter_overflow() {
     let source = "#[entry] fn main() -> u8 { for u16 v in 0 until 257 with u8 i { } return 0; }";
     for args in [&[][..], &["-O", "3"][..]] {
         let status = run_status_with(source, args);
-        let trapped = if cfg!(windows) {
-            status.code() == Some(0xC000_001D_u32 as i32)
-        } else {
-            status.code().is_none()
-        };
         assert!(
-            trapped,
+            trapped(&status),
             "{args:?}: counting past a `u8` should trap: {status:?}"
         );
     }
@@ -2866,13 +2858,8 @@ fn tiny_with_counters() {
         );
         for args in [&[][..], &["-O", "3"][..]] {
             let status = run_status_with(&source, args);
-            let trapped = if cfg!(windows) {
-                status.code() == Some(0xC000_001D_u32 as i32)
-            } else {
-                status.code().is_none()
-            };
             assert!(
-                trapped,
+                trapped(&status),
                 "{counter} {args:?}: a second element should trap: {status:?}"
             );
         }
@@ -3016,12 +3003,7 @@ fn power_overflow_traps_at_runtime() {
              #[entry] fn main() -> u8 {{ let i32 r = {call}; return 0; }}"
         );
         let status = run_status(&source);
-        let trapped = if cfg!(windows) {
-            status.code() == Some(0xC000_001D_u32 as i32)
-        } else {
-            status.code().is_none()
-        };
-        assert!(trapped, "`{call}` should trap: {status:?}");
+        assert!(trapped(&status), "`{call}` should trap: {status:?}");
     }
 }
 
@@ -3059,10 +3041,7 @@ fn powers_in_types_that_cannot_hold_one() {
         let source =
             format!("{items} #[entry] fn main() -> u8 {{ var {ty} r = {call}; return 0; }}");
         let checked = run_status(&source);
-        assert!(
-            checked.code() != Some(0),
-            "`{call}` should trap: {checked:?}"
-        );
+        assert!(trapped(&checked), "`{call}` should trap: {checked:?}");
         // Wrapping: `1` truncates to the type's minimum.
         assert_eq!(
             run_status_with(&source, &["-C", "overflow-checks=off"]).code(),
@@ -3435,7 +3414,7 @@ fn ranges_run_the_way_their_bounds_show() {
              #[entry] fn main() { let [5]i32 a = [1, 2, 3, 4, 5]; f(@a, 1); }\n",
             &["-O", level],
         );
-        assert!(!status.success(), "`3 to 1` is out of range");
+        assert!(trapped(&status), "`3 to 1` is out of range: {status:?}");
     }
 }
 
@@ -3540,7 +3519,7 @@ fn integer_conversions_run() {
                  #[entry] fn main() {{ {call}; }}\n"
             );
             let status = run_status_with(&src, &["-O", level]);
-            assert!(!status.success(), "`{call}` traps at -O {level}");
+            assert!(trapped(&status), "`{call}` traps at -O {level}: {status:?}");
         }
     }
 }
@@ -3582,10 +3561,7 @@ fn integer_overflow_traps_unless_turned_off() {
         );
         for level in ["0", "1", "2", "3"] {
             let status = run_status_with(&src, &["-O", level]);
-            assert!(
-                !matches!(status.code(), Some(1 | 7)),
-                "`{call}` traps at -O {level}: {status:?}"
-            );
+            assert!(trapped(&status), "`{call}` traps at -O {level}: {status:?}");
             let off = ["-O", level, "-C", "overflow-checks=off"];
             assert_eq!(
                 run_status_with(&src, &off).code(),
@@ -3602,7 +3578,7 @@ fn integer_overflow_traps_unless_turned_off() {
         for level in ["0", "3"] {
             let args = ["-O", level, "-C", "overflow-checks=off"];
             let status = run_status_with(&src, &args);
-            assert_ne!(status.code(), Some(7), "`{call}` traps at -O {level}");
+            assert!(trapped(&status), "`{call}` traps at -O {level}: {status:?}");
         }
     }
 }
@@ -3749,10 +3725,7 @@ fn compiler_arithmetic_does_not_depend_on_the_mode() {
         let src = format!("{items}#[entry] fn main() {{ let [4]i32 a = [1, 2, 3, 4]; {call}; }}");
         for args in modes {
             let status = run_status_with(&src, args);
-            assert!(
-                !matches!(status.code(), Some(0 | 3 | 4)),
-                "`{call}` traps with {args:?}: {status:?}"
-            );
+            assert!(trapped(&status), "`{call}` traps with {args:?}: {status:?}");
         }
     }
 }
@@ -4070,11 +4043,7 @@ fn overflow_is_found_at_the_edges_of_each_type() {
             if index < first_trap {
                 assert_eq!(status.code(), Some(7), "-O {level}: {:?}", case());
             } else {
-                assert!(
-                    !matches!(status.code(), Some(1 | 2 | 7 | 8 | 9)),
-                    "-O {level}: {status:?} {:?}",
-                    case()
-                );
+                assert!(trapped(&status), "-O {level}: {status:?} {:?}", case());
             }
         }
     }

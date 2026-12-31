@@ -230,7 +230,8 @@ Files: `tokens.rs`, `parser.rs`, `ops.rs`, `operator.rs`, `overload.rs`,
   `out.o` and `out.ll` are written only when `--emit` asks for them: today a
   plain build writes both. Two builds with `--emit obj` and the same output
   path still overwrite each other, as with any compiler.
-- **Widths.** `MAX_INT_WIDTH` becomes 65535 for written types.
+- **Widths.** `MAX_INT_WIDTH` becomes 8388608, the widest LLVM supports,
+  for written types.
   `IndexTooWide` and `RangeStepUnsupported` can then no longer happen and
   are removed. The comparison limit in `operator.rs:325` is checked for the
   same reason.

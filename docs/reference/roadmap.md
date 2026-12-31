@@ -107,6 +107,12 @@ and a named function for the rest: one that traps, and one that rounds.
 - **`--out-dir` must already exist.** `xenonc compile main.xe --out-dir
   build` fails with "No such file or directory" when `build` is missing;
   the compiler should create it.
+- **Known panics in code that never runs.** `for i32 i in 0 until 0 { let
+  i32 x = 1 / 0; }` is an error that says the division "will panic at
+  runtime", which it won't. The same goes for a function never called, and,
+  under `if false`, for what is found while typing: a constant index out of
+  bounds (`a[9]`) or a constant count that panics (`[0 repeat 4 / 0]`).
+  Such code should be left alone, or the message should not say it runs.
 
 ## Borrow check, later
 
@@ -122,6 +128,12 @@ and a named function for the rest: one that traps, and one that rounds.
   though it is another element. A local instead of `out` works.
   `[y for &mut i32 y in a]` is refused for the same reason: the array
   being built keeps each `y`.
+- **An exported call given a `&mut` inside something.** After `f((@v,
+  2))` with an exported `fn f((&mut H, i32) p)`, or `f(@m)` with a `&mut
+  &mut H p` where `m` is `@v`, `v` cannot be read if `H` holds a
+  reference: by its signature alone, `f` may have stored `@v` in `v`. The
+  check of `f` refuses that, which only a plain `&mut H` counts on. Only
+  std can `export` for now, and exports no such function.
 - **Sub-ranges in summaries.** A function returning `@p[0 until 4]` is
   summarized as returning part of all of `p` (`[_]`), so the caller cannot
   touch `p[4]` while the result is used. Summaries could keep constant
