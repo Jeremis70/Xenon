@@ -40,7 +40,8 @@ lex → parse → typecheck (item collection, semantic validation) → THIR
 `check` follows the same frontend and MIR correctness pipeline but does not
 initialize LLVM. `check --emit=mir` prints Runtime MIR. `compile --emit=mir`
 writes `out.mir`; `compile --emit=ir,obj` requests LLVM IR and/or a native
-object file. `compile` defaults to emitting IR and an object before linking.
+object file. By default `compile` keeps only the executable;
+`--emit=link,obj,ir` asks for the executable, the object and the IR.
 The current LLVM target is the host; explicit `--target` values are rejected
 until target-machine selection is implemented.
 `check --stage` defaults to `mir`; `compile --stage mir --emit mir` writes

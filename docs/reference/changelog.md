@@ -32,8 +32,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/).
   error lists the candidates, or says the call is ambiguous. A string
   literal's default type is `str`, and what it holds never picks a
   function (but a `[N]u8` needs `N` bytes). Two overloads
-  are an error when one could never be chosen, because its arguments all
-  fit the other: `&T` beside `T`, `&mut T` beside `&T`, `&[N]T` or
+  may not be declared together when arguments of one's parameter types all
+  fit the other, even if `@x` could tell them apart: `&T` beside `T`, `&mut T` beside `&T`, `&[N]T` or
   `[]mut T` beside `[]T`, `&str` beside `str`, `*mut T` beside `*T`. Sets never merge across modules, a
   Xenon function may overload an `extern fn`'s name, and the symbols of a
   set carry the parameter types: `xe.std.io.print(i128)`. See
